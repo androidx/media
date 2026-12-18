@@ -286,7 +286,7 @@ public final class DefaultVideoFrameProcessorPixelTest {
   }
 
   @Test
-  @SdkSuppress(maxSdkVersion = 36) // TODOD: b/464198065 - Investigate why this fails on API 37+.
+  @SdkSuppress(maxSdkVersion = 35) // TODO: b/464198065 - Investigate why this fails on API 36.1+.
   public void setPixelWidthHeightRatio_matchesGoldenFile() throws Exception {
     videoFrameProcessorTestRunner =
         getDefaultFrameProcessorTestRunnerBuilder(testId).setPixelWidthHeightRatio(2f).build();

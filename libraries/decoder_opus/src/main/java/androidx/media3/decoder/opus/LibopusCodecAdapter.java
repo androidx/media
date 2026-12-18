@@ -49,12 +49,18 @@ public final class LibopusCodecAdapter extends ExtensionCodecAdapter {
     private int initialInputBufferSize;
     private @Nullable Boolean outputFloat;
 
+    // LINT.IfChange(factory_constructor)
     /** Creates a factory for {@link LibopusCodecAdapter} instances with default settings. */
     public Factory() {
       numInputBuffers = DEFAULT_NUM_BUFFERS;
       numOutputBuffers = DEFAULT_NUM_BUFFERS;
       initialInputBufferSize = DEFAULT_INPUT_BUFFER_SIZE;
     }
+
+    // LINT.ThenChange(
+    //     ../../../../../../../../exoplayer/proguard-rules.txt,
+    //
+    // ../../../../../../../../exoplayer/src/main/java/androidx/media3/exoplayer/mediacodec/DefaultMediaCodecAdapterFactory.java:libopus_adapter_factory)
 
     /**
      * Sets the number of input buffers. The default value is {@link #DEFAULT_NUM_BUFFERS}.

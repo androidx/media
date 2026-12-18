@@ -2727,7 +2727,7 @@ public class FrameAggregatorTest {
         new DefaultHardwareBufferFrame.Builder(
                 checkNotNull(placeholderBuffer),
                 directExecutor(),
-                releaseFence -> releasedFrameTimestamps.add(presentationTimeUs))
+                /* releaseCallback= */ () -> releasedFrameTimestamps.add(presentationTimeUs))
             .setContentTimeUs(sequencePresentationTimeUs)
             .setMetadata(
                 createFrameMetadata(
@@ -2746,7 +2746,7 @@ public class FrameAggregatorTest {
                 ImmutableList.of(plane),
                 IMAGE_PLANES_FORMAT,
                 directExecutor(),
-                releaseFence -> releasedFrameTimestamps.add(presentationTimeUs))
+                /* releaseCallback= */ () -> releasedFrameTimestamps.add(presentationTimeUs))
             .setContentTimeUs(sequencePresentationTimeUs)
             .setMetadata(
                 createFrameMetadata(

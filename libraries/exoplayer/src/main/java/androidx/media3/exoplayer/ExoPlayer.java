@@ -641,14 +641,12 @@ public interface ExoPlayer extends Player {
      * @param bandwidthMeter A {@link BandwidthMeter}.
      * @return This builder.
      * @throws IllegalStateException If {@link #build()} has already been called.
-     * @throws IllegalArgumentException If {@code bandwidthMeter} is {@link BandwidthMeter#NO_OP}.
      */
     @CanIgnoreReturnValue
     @UnstableApi
     public Builder setBandwidthMeter(BandwidthMeter bandwidthMeter) {
       checkState(!buildCalled);
       checkNotNull(bandwidthMeter);
-      checkArgument(bandwidthMeter != BandwidthMeter.NO_OP);
       this.bandwidthMeterSupplier = () -> bandwidthMeter;
       return this;
     }
@@ -791,6 +789,13 @@ public interface ExoPlayer extends Player {
      * device speakers. See the <a
      * href="https://developer.android.com/media/platform/output#becoming-noisy">audio becoming
      * noisy</a> documentation for more information.
+     *
+     * <p>When enabled, the player only handles audio becoming noisy events while it is in the
+     * {@link Player#STATE_READY} or {@link Player#STATE_BUFFERING} states with {@code playWhenReady
+     * = true}, a non-zero {@link Player#getVolume() volume}, audio not disabled via {@link
+     * Player#setTrackSelectionParameters(TrackSelectionParameters)}, and a selected audio track
+     * (assuming audio is present initially before tracks load, and carrying over the previous audio
+     * track state across {@link Tracks#EMPTY} transitions).
      *
      * @param handleAudioBecomingNoisy Whether the player should pause automatically when audio is
      *     rerouted from a headset to device speakers.
@@ -2018,6 +2023,13 @@ public interface ExoPlayer extends Player {
    * device speakers. See the <a
    * href="https://developer.android.com/guide/topics/media-apps/volume-and-earphones#becoming-noisy">audio
    * becoming noisy</a> documentation for more information.
+   *
+   * <p>When enabled, the player only handles audio becoming noisy events while it is in the {@link
+   * #STATE_READY} or {@link #STATE_BUFFERING} states with {@code playWhenReady = true}, a non-zero
+   * {@link #getVolume() volume}, audio not disabled via {@link
+   * #setTrackSelectionParameters(TrackSelectionParameters)}, and a selected audio track (assuming
+   * audio is present initially before tracks load, and carrying over the previous audio track state
+   * across {@link Tracks#EMPTY} transitions).
    *
    * @param handleAudioBecomingNoisy Whether the player should pause automatically when audio is
    *     rerouted from a headset to device speakers.

@@ -15,13 +15,14 @@
  */
 package androidx.media3.effect;
 
+import static androidx.media3.effect.BitmapFrameWriter.hasPixelFormatOrUnset;
 import static androidx.media3.effect.EffectsTestUtil.createPlanarYuv420Planes;
 import static androidx.media3.effect.FrameProcessorUtils.RGBA_8888_BYTES_PER_PIXEL;
 import static androidx.media3.effect.FrameProcessorUtils.validatePlanarYuv420Planes;
 import static androidx.media3.test.utils.BitmapPixelTestUtil.createArgb8888BitmapFromRgba8888ImageBuffer;
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
-import static com.google.common.base.Preconditions.checkState;
+import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
 import static java.lang.Math.max;
 import static java.lang.Math.min;
 import static java.lang.Math.round;
@@ -45,6 +46,7 @@ import androidx.media3.common.video.HardwareBufferFrame;
 import androidx.media3.common.video.ImagePlanesFrame;
 import androidx.media3.common.video.ImagePlanesFrame.Plane;
 import androidx.media3.common.video.SyncFenceWrapper;
+import androidx.media3.effect.BitmapFrameWriter.FrameBackend;
 import androidx.media3.test.utils.BitmapPixelTestUtil.ImageBuffer;
 import com.google.common.collect.ImmutableList;
 import java.nio.ByteBuffer;
@@ -52,18 +54,16 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executor;
-import java.util.concurrent.atomic.AtomicReference;
 import org.jspecify.annotations.Nullable;
 
 /**
- * A {@link FrameWriter} that saves rendered {@link Frame} instances as bitmaps.
+ * A test-only {@link FrameWriter} built on {@link BitmapFrameWriter} that saves rendered {@link
+ * Frame} instances as bitmaps and records their metadata and configured format.
  *
- * <p>This writer has capacity for one dequeued frame at a time (decremented upon {@link
- * #dequeueInputFrame} and restored upon {@link #queueInputFrame}).
- *
- * <p>All {@link FrameWriter} methods must be called on the same thread, which may differ from the
- * thread that constructs the instance. {@link #outputBitmaps}, {@link #outputMetadata} and {@link
- * #configuredFormat} can be safely read from any thread.
+ * <p>All {@link FrameWriter} methods except {@link #getInfo()} and {@link #close()} must be called
+ * on the same thread, which may differ from the thread that constructs the instance. {@link
+ * #outputBitmaps}, {@link #outputMetadata} and {@link #configuredFormat} can be safely read from
+ * any thread.
  */
 /* package */ final class BitmapSavingFrameWriter implements FrameWriter {
 
@@ -92,14 +92,8 @@ import org.jspecify.annotations.Nullable;
    */
   public volatile Format configuredFormat;
 
-  private final FrameWriter.Info info;
-  private final long fenceTimeoutMs;
-  private final FrameBackend frameBackend;
-  private final AtomicReference<@Nullable Thread> callingThread;
-
-  private boolean hasCapacity;
-  private @Nullable Runnable pendingWakeupListener;
-  private @Nullable Executor pendingWakeupExecutor;
+  private final BitmapFrameWriter bitmapFrameWriter;
+  private @Nullable Map<String, Object> pendingMetadata;
 
   /**
    * Creates an instance backed by a {@link HardwareBufferFrame}.
@@ -124,13 +118,16 @@ import org.jspecify.annotations.Nullable;
   }
 
   /**
-   * Creates an instance backed by {@link PixelFormat#RGBA_8888} {@link ImagePlanesFrame} instances.
+   * Creates an instance backed by {@link PixelFormat#RGBA_8888} {@link ImagePlanesFrame} instances
+   * using {@link BitmapFrameWriter}'s default SDR backend.
    *
    * @param fenceTimeoutMs The timeout in milliseconds when awaiting write-complete fences.
    */
   /* package */ static BitmapSavingFrameWriter createForRgbaImagePlanes(long fenceTimeoutMs) {
-    return createForRgbaImagePlanes(
-        fenceTimeoutMs, /* rgbaRowPaddingBytes= */ 0, /* rgbaBufferPositionOffset= */ 0);
+    return new BitmapSavingFrameWriter(
+        /* info= */ (format, usage) -> true,
+        fenceTimeoutMs,
+        new BitmapFrameWriter.RgbaImagePlanesFrameBackend());
   }
 
   /**
@@ -164,116 +161,52 @@ import org.jspecify.annotations.Nullable;
     this.outputBitmaps = new CopyOnWriteArrayList<>();
     this.outputMetadata = new CopyOnWriteArrayList<>();
     this.configuredFormat = new Format.Builder().build();
-    this.info =
-        (format, usage) ->
-            frameBackend.isFormatSupported(format) && info.isSupported(format, usage);
-    this.fenceTimeoutMs = fenceTimeoutMs;
-    this.frameBackend = frameBackend;
-    this.callingThread = new AtomicReference<>();
-    this.hasCapacity = true;
+    this.bitmapFrameWriter =
+        new BitmapFrameWriter(
+            directExecutor(),
+            /* bitmapConsumer= */ bitmap -> {
+              this.outputBitmaps.add(bitmap);
+              this.outputMetadata.add(checkNotNull(pendingMetadata));
+            },
+            info,
+            fenceTimeoutMs,
+            frameBackend);
   }
 
   @Override
   public Info getInfo() {
-    verifyCallingThread();
-    return info;
+    return bitmapFrameWriter.getInfo();
   }
 
   @Override
   public void configure(Format format, long usage) {
-    verifyCallingThread();
-    checkArgument(info.isSupported(format, usage));
-    this.configuredFormat = format;
-    frameBackend.configure(format);
+    bitmapFrameWriter.configure(format, usage);
+    configuredFormat = format;
   }
 
   @Override
   public @Nullable AsyncFrame dequeueInputFrame(Executor wakeupExecutor, Runnable wakeupListener) {
-    verifyCallingThread();
-    checkState(
-        configuredFormat.width != Format.NO_VALUE && configuredFormat.height != Format.NO_VALUE,
-        "configure() must be called before dequeueInputFrame()");
-    if (!hasCapacity) {
-      pendingWakeupListener = wakeupListener;
-      pendingWakeupExecutor = wakeupExecutor;
-      return null;
-    }
-    hasCapacity = false;
-    return new AsyncFrame(frameBackend.createFrame(configuredFormat), /* acquireFence= */ null);
+    return bitmapFrameWriter.dequeueInputFrame(wakeupExecutor, wakeupListener);
   }
 
   @Override
   public void queueInputFrame(Frame frame, @Nullable SyncFenceWrapper writeCompleteFence) {
-    verifyCallingThread();
-    if (writeCompleteFence != null) {
-      try {
-        checkState(writeCompleteFence.awaitMs(fenceTimeoutMs), "Fence wait timeout");
-      } finally {
-        writeCompleteFence.close();
-      }
-    }
-    outputBitmaps.add(frameBackend.createBitmap(frame));
-    outputMetadata.add(frame.getMetadata());
-    hasCapacity = true;
-    if (pendingWakeupListener != null && pendingWakeupExecutor != null) {
-      Runnable wakeupListener = pendingWakeupListener;
-      Executor wakeupExecutor = pendingWakeupExecutor;
-      pendingWakeupListener = null;
-      pendingWakeupExecutor = null;
-      wakeupExecutor.execute(wakeupListener);
+    pendingMetadata = frame.getMetadata();
+    try {
+      bitmapFrameWriter.queueInputFrame(frame, writeCompleteFence);
+    } finally {
+      pendingMetadata = null;
     }
   }
 
   @Override
   public void signalEndOfStream() {
-    verifyCallingThread();
-    throw new UnsupportedOperationException();
+    bitmapFrameWriter.signalEndOfStream();
   }
 
   @Override
   public void close() {
-    verifyCallingThread();
-    frameBackend.close();
-  }
-
-  /**
-   * Returns whether {@link Format#pixelFormat} equals {@code pixelFormat} or is unset.
-   *
-   * <p>Callers can leave {@link Format#pixelFormat} unset ({@link Format#NO_VALUE}) when they have
-   * no pixel-format constraint and do not need to know the {@link FrameWriter}'s default format,
-   * letting it use its native format.
-   */
-  private static boolean hasPixelFormatOrUnset(Format format, int pixelFormat) {
-    return format.pixelFormat == pixelFormat || format.pixelFormat == Format.NO_VALUE;
-  }
-
-  private void verifyCallingThread() {
-    Thread expectedThread =
-        checkNotNull(
-            callingThread.updateAndGet(thread -> thread == null ? Thread.currentThread() : thread));
-    checkState(
-        Thread.currentThread() == expectedThread,
-        "BitmapSavingFrameWriter must be accessed on a single thread. Expected: %s, actual: %s",
-        expectedThread.getName(),
-        Thread.currentThread().getName());
-  }
-
-  /** Backend that manages frame allocation and converts rendered frames to {@link Bitmap}s. */
-  private interface FrameBackend {
-    /** Returns whether the given {@link Format} is supported by the backend. */
-    boolean isFormatSupported(Format format);
-
-    /** Configures the backend for the given {@link Format}. */
-    default void configure(Format format) {}
-
-    /** Creates a writable {@link Frame} for the configured format. */
-    Frame createFrame(Format configuredFormat);
-
-    /** Creates a {@link Bitmap} from the rendered {@code frame}. */
-    Bitmap createBitmap(Frame frame);
-
-    /** Releases any resources held by the backend. */
-    default void close() {}
+    bitmapFrameWriter.close();
   }
 
   /** Implementation of {@link FrameBackend} backed by a {@link HardwareBufferFrame}. */

@@ -221,6 +221,19 @@ public final class DefaultMediaCodecAdapterFactory implements MediaCodecAdapter.
         // ../../../../../../../../decoder_av1/src/main/java/androidx/media3/decoder/av1/Dav1dCodecInfo.java:codec_name,
         //
         // ../../../../../../../../decoder_av1/src/main/java/androidx/media3/decoder/av1/Dav1dCodecAdapter.java:factory_constructor)
+        // LINT.IfChange(libopus_adapter_factory)
+      } else if (configuration.codecInfo.name.equals("c2.media3.opus.libopus.decoder")) {
+        defaultFactory =
+            Class.forName("androidx.media3.decoder.opus.LibopusCodecAdapter$Factory")
+                .asSubclass(MediaCodecAdapter.Factory.class)
+                .getConstructor()
+                .newInstance();
+        // LINT.ThenChange(
+        //     ../../../../../../../proguard-rules.txt,
+        //
+        // ../../../../../../../../decoder_opus/src/main/java/androidx/media3/decoder/opus/LibopusCodecInfo.java:codec_name,
+        //
+        // ../../../../../../../../decoder_opus/src/main/java/androidx/media3/decoder/opus/LibopusCodecAdapter.java:factory_constructor)
       } else {
         throw new IllegalArgumentException(
             "Unsupported extension decoder: " + configuration.codecInfo.name);

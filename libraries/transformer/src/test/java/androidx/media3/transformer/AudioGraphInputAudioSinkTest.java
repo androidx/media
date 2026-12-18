@@ -29,11 +29,14 @@ import androidx.media3.common.audio.AudioProcessor.AudioFormat;
 import androidx.media3.common.audio.AudioProcessor.UnhandledAudioFormatException;
 import androidx.media3.exoplayer.audio.AudioSink;
 import androidx.media3.exoplayer.audio.AudioSink.AudioSinkConfig;
+import androidx.media3.exoplayer.audio.DefaultAudioSink;
+import androidx.media3.exoplayer.audio.ForwardingAudioSink;
 import androidx.media3.exoplayer.source.ConcatenatingMediaSource2;
 import androidx.media3.exoplayer.source.MediaSource.MediaPeriodId;
 import androidx.media3.test.utils.FakeTimeline;
 import androidx.media3.transformer.AudioGraphInputAudioSink.Controller;
 import androidx.media3.transformer.CompositionPlayer.CompositionForwardingTimeline;
+import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.collect.ImmutableList;
 import java.nio.ByteBuffer;
@@ -337,6 +340,49 @@ public class AudioGraphInputAudioSinkTest {
     assertThat(isInputReleased.get()).isTrue();
   }
 
+  @Test
+  public void hasAudibleOutput_delegatesToController() {
+    AtomicBoolean hasAudibleOutput = new AtomicBoolean();
+    MockController mockController =
+        new MockController() {
+          @Override
+          public boolean hasAudibleOutput() {
+            return hasAudibleOutput.get();
+          }
+        };
+    AudioGraphInputAudioSink sink = new AudioGraphInputAudioSink(mockController);
+
+    assertThat(sink.hasAudibleOutput()).isFalse();
+
+    hasAudibleOutput.set(true);
+
+    assertThat(sink.hasAudibleOutput()).isTrue();
+  }
+
+  @Test
+  public void hasAudibleOutput_viaPlaybackAudioGraphWrapper_delegatesToFinalAudioSink() {
+    AudioSink audibleFinalSink =
+        new DefaultAudioSink.Builder(ApplicationProvider.getApplicationContext()).build();
+    PlaybackAudioGraphWrapper audibleWrapper =
+        new PlaybackAudioGraphWrapper(new DefaultAudioMixer.Factory(), audibleFinalSink);
+    AudioGraphInputAudioSink audibleInputSink = audibleWrapper.createInput(/* inputIndex= */ 0);
+
+    AudioSink nonAudibleFinalSink =
+        new ForwardingAudioSink(audibleFinalSink) {
+          @Override
+          public boolean hasAudibleOutput() {
+            return false;
+          }
+        };
+    PlaybackAudioGraphWrapper nonAudibleWrapper =
+        new PlaybackAudioGraphWrapper(new DefaultAudioMixer.Factory(), nonAudibleFinalSink);
+    AudioGraphInputAudioSink nonAudibleInputSink =
+        nonAudibleWrapper.createInput(/* inputIndex= */ 0);
+
+    assertThat(audibleInputSink.hasAudibleOutput()).isTrue();
+    assertThat(nonAudibleInputSink.hasAudibleOutput()).isFalse();
+  }
+
   private static void drainOutput(AudioGraphInput input) throws UnhandledAudioFormatException {
     while (!input.isEnded()) {
       ByteBuffer output = input.getOutput();
@@ -373,6 +419,11 @@ public class AudioGraphInputAudioSinkTest {
 
     @Override
     public boolean shouldEnd() {
+      return false;
+    }
+
+    @Override
+    public boolean hasAudibleOutput() {
       return false;
     }
   }

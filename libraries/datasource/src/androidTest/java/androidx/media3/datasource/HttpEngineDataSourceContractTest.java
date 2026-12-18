@@ -68,7 +68,8 @@ public class HttpEngineDataSourceContractTest extends HttpDataSourceContractTest
   @Override
   protected HttpDataSource.Factory createHttpDataSourceFactory() {
     return new HttpEngineDataSource.Factory(Objects.requireNonNull(httpEngine), executorService)
-        // Ensure that 'resource not found' tests fail fast (b/403179253).
-        .setConnectionTimeoutMs(400);
+        // Ensure that 'resource not found' tests fail fast (b/403179253) while leaving headroom
+        // for HTTPS handshakes under emulator load.
+        .setConnectionTimeoutMs(2_000);
   }
 }

@@ -23,6 +23,7 @@ import static java.lang.Math.min;
 
 import android.net.Uri;
 import androidx.media3.common.C;
+import androidx.media3.common.Flags;
 import androidx.media3.common.MediaLibraryInfo;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.util.UnstableApi;
@@ -34,7 +35,9 @@ import androidx.media3.datasource.DataSpec;
 import androidx.media3.datasource.HttpDataSource;
 import androidx.media3.datasource.HttpUtil;
 import androidx.media3.datasource.RedirectedUriCache;
+import androidx.media3.datasource.RedirectedUriCache.PermanentRedirectTracker;
 import androidx.media3.datasource.TransferListener;
+import androidx.media3.datasource.UnexpectedEndOfInputTracker;
 import com.google.common.base.Predicate;
 import com.google.common.io.ByteStreams;
 import com.google.common.net.HttpHeaders;
@@ -43,6 +46,7 @@ import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InterruptedIOException;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -207,7 +211,9 @@ public class OkHttpDataSource extends BaseDataSource implements HttpDataSource {
      *       for CDN steering or failover.
      * </ul>
      *
-     * <p>The default is {@code false}.
+     * <p>The default is {@code false}. Even when {@code false}, cacheable permanent redirects
+     * ({@code 301} and {@code 308}) are reused when {@link
+     * Flags#FLAG_REUSE_PERMANENT_REDIRECTED_URI} is enabled.
      *
      * @param reuseRedirectedUri Whether to reuse the resolved redirected {@link Uri} on consecutive
      *     {@code GET}/{@code HEAD} requests for the same {@link Uri}.
@@ -238,6 +244,8 @@ public class OkHttpDataSource extends BaseDataSource implements HttpDataSource {
     }
   }
 
+  private static final String TAG = "OkHttpDataSource";
+
   private final Call.Factory callFactory;
   private final RequestProperties requestProperties;
 
@@ -246,10 +254,12 @@ public class OkHttpDataSource extends BaseDataSource implements HttpDataSource {
   private final @Nullable RequestProperties defaultRequestProperties;
   private final @Nullable Predicate<String> contentTypePredicate;
   private final RedirectedUriCache redirectedUriCache;
+  private final UnexpectedEndOfInputTracker unexpectedEndOfInputTracker;
 
   private @Nullable DataSpec dataSpec;
   private @Nullable Response response;
   private @Nullable InputStream responseByteStream;
+
   private boolean connectionEstablished;
   private long bytesToRead;
   private long bytesRead;
@@ -268,6 +278,7 @@ public class OkHttpDataSource extends BaseDataSource implements HttpDataSource {
     this.defaultRequestProperties = defaultRequestProperties;
     this.contentTypePredicate = contentTypePredicate;
     this.redirectedUriCache = new RedirectedUriCache(reuseRedirectedUri);
+    this.unexpectedEndOfInputTracker = new UnexpectedEndOfInputTracker(TAG);
     this.requestProperties = new RequestProperties();
   }
 
@@ -331,10 +342,13 @@ public class OkHttpDataSource extends BaseDataSource implements HttpDataSource {
     this.dataSpec = dataSpec;
     bytesRead = 0;
     bytesToRead = 0;
+    unexpectedEndOfInputTracker.reset();
     transferInitializing(dataSpec);
 
     Map<String, String> requestHeaders = buildRequestHeaders(dataSpec);
     Uri requestUri = redirectedUriCache.prepareOpen(dataSpec, requestHeaders);
+    @Nullable PermanentRedirectTracker permanentRedirectTracker =
+        redirectedUriCache.createPermanentRedirectTracker(dataSpec);
     Request request = makeRequest(dataSpec, requestUri, requestHeaders);
     Response response;
     ResponseBody responseBody;
@@ -349,6 +363,10 @@ public class OkHttpDataSource extends BaseDataSource implements HttpDataSource {
           e, dataSpec, HttpDataSourceException.TYPE_OPEN);
     }
 
+    if (permanentRedirectTracker != null) {
+      recordPermanentRedirects(response, permanentRedirectTracker);
+    }
+
     int responseCode = response.code();
 
     // Check for a valid response code.
@@ -357,7 +375,8 @@ public class OkHttpDataSource extends BaseDataSource implements HttpDataSource {
         long documentSize =
             HttpUtil.getDocumentSize(response.headers().get(HttpHeaders.CONTENT_RANGE));
         if (dataSpec.position == documentSize) {
-          redirectedUriCache.onOpenSuccess(dataSpec, response.request().url().toString());
+          redirectedUriCache.onOpenSuccess(
+              dataSpec, response.request().url().toString(), permanentRedirectTracker);
           connectionEstablished = true;
           transferStarted(dataSpec);
           return dataSpec.length != C.LENGTH_UNSET ? dataSpec.length : 0;
@@ -397,15 +416,21 @@ public class OkHttpDataSource extends BaseDataSource implements HttpDataSource {
     long bytesToSkip = responseCode != 206 && dataSpec.position != 0 ? dataSpec.position : 0;
 
     // Determine the length of the data to be read, after skipping.
+    long contentLength =
+        HttpUtil.getContentLength(
+            response.header(HttpHeaders.CONTENT_LENGTH),
+            response.header(HttpHeaders.CONTENT_RANGE));
     if (dataSpec.length != C.LENGTH_UNSET) {
       bytesToRead = dataSpec.length;
     } else {
-      long contentLength =
-          HttpUtil.getContentLength(
-              response.header(HttpHeaders.CONTENT_LENGTH),
-              response.header(HttpHeaders.CONTENT_RANGE));
       bytesToRead = contentLength != -1 ? (contentLength - bytesToSkip) : C.LENGTH_UNSET;
     }
+    unexpectedEndOfInputTracker.onOpen(
+        dataSpec,
+        responseCode,
+        contentLength,
+        bytesToSkip,
+        /* hasTransferEncoding= */ response.header(HttpHeaders.TRANSFER_ENCODING) != null);
 
     connectionEstablished = true;
     transferStarted(dataSpec);
@@ -417,9 +442,30 @@ public class OkHttpDataSource extends BaseDataSource implements HttpDataSource {
       throw e;
     }
 
-    redirectedUriCache.onOpenSuccess(dataSpec, response.request().url().toString());
+    redirectedUriCache.onOpenSuccess(
+        dataSpec, response.request().url().toString(), permanentRedirectTracker);
 
     return bytesToRead;
+  }
+
+  private static void recordPermanentRedirects(
+      Response response, PermanentRedirectTracker permanentRedirectTracker) {
+    if (response.priorResponse() == null) {
+      return;
+    }
+    List<Response> chain = new ArrayList<>();
+    for (@Nullable Response current = response;
+        current != null;
+        current = current.priorResponse()) {
+      chain.add(current);
+    }
+    for (int i = chain.size() - 1; i > 0; i--) {
+      Response redirectResponse = chain.get(i);
+      permanentRedirectTracker.onRedirect(
+          redirectResponse.code(),
+          redirectResponse.headers(HttpHeaders.CACHE_CONTROL),
+          chain.get(i - 1).request().url().toString());
+    }
   }
 
   @UnstableApi
@@ -445,6 +491,7 @@ public class OkHttpDataSource extends BaseDataSource implements HttpDataSource {
     redirectedUriCache.onClose();
     response = null;
     dataSpec = null;
+    unexpectedEndOfInputTracker.reset();
   }
 
   private Map<String, String> buildRequestHeaders(DataSpec dataSpec) {
@@ -610,6 +657,7 @@ public class OkHttpDataSource extends BaseDataSource implements HttpDataSource {
 
     int read = castNonNull(responseByteStream).read(buffer, offset, readLength);
     if (read == -1) {
+      unexpectedEndOfInputTracker.onEndOfInput(bytesRead);
       return C.RESULT_END_OF_INPUT;
     }
 

@@ -833,6 +833,63 @@ public final class QueuedOperationTest {
   }
 
   @Test
+  public void setMediaItems_requiresCompleteTimeline_returnsFalse() {
+    SetMediaItemsOperation operation =
+        new SetMediaItemsOperation(
+            ImmutableList.of(createMediaItem("A")), /* startIndex= */ 0, /* startPositionMs= */ 0L);
+
+    assertThat(operation.requiresCompleteTimeline()).isFalse();
+  }
+
+  @Test
+  public void seek_requiresCompleteTimeline_sameWindow_returnsFalse() {
+    SeekOperation operation =
+        new SeekOperation(
+            /* positionMs= */ 1_000L,
+            /* targetPeriodUid= */ ItemUid.of("uid-0"),
+            /* isWindowChange= */ false);
+
+    assertThat(operation.requiresCompleteTimeline()).isFalse();
+  }
+
+  @Test
+  public void seek_requiresCompleteTimeline_windowChange_returnsTrue() {
+    SeekOperation operation =
+        new SeekOperation(
+            /* positionMs= */ 1_000L,
+            /* targetPeriodUid= */ ItemUid.of("uid-1"),
+            /* isWindowChange= */ true);
+
+    assertThat(operation.requiresCompleteTimeline()).isTrue();
+  }
+
+  @Test
+  public void addMediaItems_requiresCompleteTimeline_returnsTrue() {
+    AddMediaItemsOperation operation =
+        new AddMediaItemsOperation(
+            /* insertBeforePeriodUid= */ null, ImmutableList.of(createMediaItem("A")));
+
+    assertThat(operation.requiresCompleteTimeline()).isTrue();
+  }
+
+  @Test
+  public void moveMediaItems_requiresCompleteTimeline_returnsTrue() {
+    MoveMediaItemsOperation operation =
+        new MoveMediaItemsOperation(
+            ImmutableList.of(ItemUid.of("uid-0")), /* insertBeforePeriodUid= */ null);
+
+    assertThat(operation.requiresCompleteTimeline()).isTrue();
+  }
+
+  @Test
+  public void removeMediaItems_requiresCompleteTimeline_returnsTrue() {
+    RemoveMediaItemsOperation operation =
+        new RemoveMediaItemsOperation(ImmutableList.of(ItemUid.of("uid-0")));
+
+    assertThat(operation.requiresCompleteTimeline()).isTrue();
+  }
+
+  @Test
   public void setMediaItems_getReloadStartPositionMs_returnsStartPosition() {
     SetMediaItemsOperation unsetOperation =
         new SetMediaItemsOperation(

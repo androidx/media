@@ -19,19 +19,35 @@ package androidx.media3.test.utils;
 import static androidx.media3.datasource.DataSpec.HTTP_METHOD_POST;
 import static androidx.media3.test.utils.WebServerDispatcher.getRequestPath;
 
+import android.content.Context;
 import android.net.Uri;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
 import androidx.media3.datasource.HttpDataSource;
+import androidx.test.core.app.ApplicationProvider;
 import com.google.common.base.Joiner;
+import com.google.common.base.Supplier;
+import com.google.common.base.Suppliers;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableListMultimap;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Maps;
+import com.google.common.io.ByteStreams;
 import com.google.common.net.HttpHeaders;
 import java.io.IOException;
+import java.io.InputStream;
+import java.security.GeneralSecurityException;
+import java.security.KeyFactory;
+import java.security.KeyStore;
+import java.security.PrivateKey;
+import java.security.cert.Certificate;
+import java.security.cert.CertificateFactory;
+import java.security.spec.PKCS8EncodedKeySpec;
 import java.util.List;
+import javax.net.ssl.KeyManagerFactory;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLSocketFactory;
 import okhttp3.mockwebserver.Dispatcher;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
@@ -137,8 +153,91 @@ public class HttpDataSourceTestEnv extends ExternalResource {
   public static final WebServerDispatcher.Resource REDIRECTS_TO_RANGE_SUPPORTED =
       RANGE_SUPPORTED.buildUpon().setPath("/redirects/to/range/supported").build();
 
+  private static final Supplier<SSLSocketFactory> LOCALHOST_SSL_SOCKET_FACTORY =
+      Suppliers.memoize(HttpDataSourceTestEnv::createLocalhostSslSocketFactory);
+
   private final MockWebServer originServer = new MockWebServer();
   private final MockWebServer redirectionServer = new MockWebServer();
+  private final boolean useHttps;
+
+  /**
+   * @deprecated Use {@link #createHttp()} instead.
+   */
+  @Deprecated
+  public HttpDataSourceTestEnv() {
+    this(/* useHttps= */ false);
+  }
+
+  private HttpDataSourceTestEnv(boolean useHttps) {
+    this.useHttps = useHttps;
+  }
+
+  /** Creates a cleartext HTTP/1.1 instance. */
+  public static HttpDataSourceTestEnv createHttp() {
+    return new HttpDataSourceTestEnv(/* useHttps= */ false);
+  }
+
+  /**
+   * Creates an HTTPS instance (with ALPN for HTTP/2 negotiation) using the bundled localhost
+   * certificate.
+   *
+   * <p>The test manifest must trust the certificate via
+   * {@code @xml/media3_test_network_security_config} or {@code @raw/media3_test_localhost_cert}.
+   */
+  public static HttpDataSourceTestEnv createHttps() {
+    return new HttpDataSourceTestEnv(/* useHttps= */ true);
+  }
+
+  /**
+   * Returns a cached server {@link SSLSocketFactory} backed by the bundled self-signed localhost
+   * test certificate ({@code R.raw.media3_test_localhost_cert}).
+   */
+  public static SSLSocketFactory getLocalhostSslSocketFactory() {
+    return LOCALHOST_SSL_SOCKET_FACTORY.get();
+  }
+
+  private static SSLSocketFactory createLocalhostSslSocketFactory() {
+    Context context = ApplicationProvider.getApplicationContext();
+    /*
+    Regenerated with (valid 2025-01-01 to 2037-12-31, leaf-only without CA:TRUE/keyCertSign; keep
+    this command out of the .pem file for older Conscrypt compatibility):
+
+    openssl req -x509 -newkey rsa:2048 -nodes -keyout localhost_key.pem \
+      -subj "/CN=localhost" -not_before 20250101000000Z -not_after 20371231235959Z \
+      -addext "basicConstraints=critical,CA:FALSE" \
+      -addext "keyUsage=critical,digitalSignature,keyEncipherment" \
+      -addext "extendedKeyUsage=serverAuth" \
+      -addext "subjectAltName=DNS:localhost,IP:127.0.0.1,IP:::1" \
+      -out media3_test_localhost_cert.pem
+    openssl pkcs8 -topk8 -inform PEM -outform DER -nocrypt \
+      -in localhost_key.pem -out media3_test_localhost_key.key
+    */
+    try {
+      Certificate certificate;
+      try (InputStream certStream =
+          context.getResources().openRawResource(R.raw.media3_test_localhost_cert)) {
+        certificate = CertificateFactory.getInstance("X.509").generateCertificate(certStream);
+      }
+      PrivateKey privateKey;
+      try (InputStream keyStream =
+          context.getResources().openRawResource(R.raw.media3_test_localhost_key)) {
+        PKCS8EncodedKeySpec keySpec = new PKCS8EncodedKeySpec(ByteStreams.toByteArray(keyStream));
+        privateKey = KeyFactory.getInstance("RSA").generatePrivate(keySpec);
+      }
+      char[] emptyPassword = new char[0];
+      KeyStore keyStore = KeyStore.getInstance(KeyStore.getDefaultType());
+      keyStore.load(/* stream= */ null, emptyPassword);
+      keyStore.setKeyEntry("localhost", privateKey, emptyPassword, new Certificate[] {certificate});
+      KeyManagerFactory keyManagerFactory =
+          KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
+      keyManagerFactory.init(keyStore, emptyPassword);
+      SSLContext sslContext = SSLContext.getInstance("TLS");
+      sslContext.init(keyManagerFactory.getKeyManagers(), /* tm= */ null, /* random= */ null);
+      return sslContext.getSocketFactory();
+    } catch (GeneralSecurityException | IOException e) {
+      throw new IllegalStateException("Failed to initialize localhost SSLSocketFactory", e);
+    }
+  }
 
   public ImmutableList<DataSourceContractTest.TestResource> getServedResources() {
     return ImmutableList.of(
@@ -156,7 +255,7 @@ public class HttpDataSourceTestEnv extends ExternalResource {
         createTestResource("post empty request", POST_EMPTY_REQUEST_BODY),
         createTestResource("post with body", POST_WITH_REQUEST_BODY),
         new DataSourceContractTest.TestResource.Builder()
-            .setName("302 redirect")
+            .setName(formatResourceName("302 redirect"))
             .setUri(
                 Uri.parse(redirectionServer.url(REDIRECTS_TO_RANGE_SUPPORTED.getPath()).toString()))
             .setResolvedUri(originServer.url(RANGE_SUPPORTED.getPath()).toString())
@@ -167,7 +266,7 @@ public class HttpDataSourceTestEnv extends ExternalResource {
   public ImmutableList<DataSourceContractTest.TestResource> getNotFoundResources() {
     return ImmutableList.of(
         new DataSourceContractTest.TestResource.Builder()
-            .setName("404")
+            .setName(formatResourceName("404"))
             .setUri(Uri.parse(originServer.url("/not/a/real/path").toString()))
             .setResponseHeaders(
                 ImmutableMap.of(
@@ -176,19 +275,24 @@ public class HttpDataSourceTestEnv extends ExternalResource {
             .setExpectedBytes(Util.getUtf8Bytes(WebServerDispatcher.NOT_FOUND_BODY))
             .build(),
         new DataSourceContractTest.TestResource.Builder()
-            .setName("no-connection")
+            .setName(formatResourceName("no-connection"))
             // We use an IP address in order to bypass slow DNS timeouts in some test environments
             // (b/413664259#comment2). This is an IPv4 address that shouldn't resolve to an HTTP
             // server because
             //   a) It is in a block reserved for documentation by RFC 5737.
             //   b) It is using the SSH port (HTTP would conventionally be on 80).
-            .setUri(Uri.parse("http://192.0.2.1:22/path"))
+            .setUri(Uri.parse((useHttps ? "https" : "http") + "://192.0.2.1:22/path"))
             .setUnexpectedResponseHeaderKeys(ImmutableSet.of(HttpHeaders.CONTENT_LENGTH))
             .build());
   }
 
   @Override
   protected void before() throws Throwable {
+    if (useHttps) {
+      SSLSocketFactory sslSocketFactory = getLocalhostSslSocketFactory();
+      originServer.useHttps(sslSocketFactory, /* tunnelProxy= */ false);
+      redirectionServer.useHttps(sslSocketFactory, /* tunnelProxy= */ false);
+    }
     originServer.start();
     originServer.setDispatcher(
         WebServerDispatcher.forResources(
@@ -240,7 +344,7 @@ public class HttpDataSourceTestEnv extends ExternalResource {
       String name, WebServerDispatcher.Resource resource, boolean mayResolveToUnknownLength) {
     DataSourceContractTest.TestResource.Builder testResource =
         new DataSourceContractTest.TestResource.Builder()
-            .setName(name)
+            .setName(formatResourceName(name))
             .setUri(Uri.parse(originServer.url(resource.getPath()).toString()))
             .setHttpMethod(resource.getHttpMethod())
             .setRequestHeaders(
@@ -254,5 +358,9 @@ public class HttpDataSourceTestEnv extends ExternalResource {
       testResource.setUnexpectedResponseHeaderKeys(ImmutableSet.of(HttpHeaders.CONTENT_LENGTH));
     }
     return testResource.build();
+  }
+
+  private String formatResourceName(String name) {
+    return useHttps ? name + " (HTTPS)" : name;
   }
 }

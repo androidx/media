@@ -157,7 +157,6 @@ public final class Dav1dCodecAdapter extends VideoExtensionCodecAdapter {
      * @return This factory, for convenience.
      * @throws IllegalArgumentException If {@code maxFrameDelay} is outside {@code [0, 256]}.
      */
-    @SuppressWarnings({"ApiWithNumericTimeUnit", "GoodTime-ApiWithNumericTimeUnit"}) // Frame count.
     @CanIgnoreReturnValue
     public Factory setMaxFrameDelay(@IntRange(from = 0, to = 256) int maxFrameDelay) {
       checkArgument(maxFrameDelay >= 0 && maxFrameDelay <= 256);
@@ -293,7 +292,6 @@ public final class Dav1dCodecAdapter extends VideoExtensionCodecAdapter {
   public static final int DEFAULT_NUM_OUTPUT_BUFFERS = 4;
 
   /** Default maximum frame delay. */
-  @SuppressWarnings({"ApiWithNumericTimeUnit", "GoodTime-ApiWithNumericTimeUnit"}) // Frame count.
   public static final int DEFAULT_MAX_FRAME_DELAY = 2;
 
   private Dav1dCodecAdapter(Format format, Dav1dDecoder decoder, @Nullable Surface surface) {

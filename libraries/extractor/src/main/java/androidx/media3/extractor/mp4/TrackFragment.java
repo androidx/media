@@ -110,6 +110,7 @@ import org.jspecify.annotations.Nullable;
    */
   public void reset() {
     trunCount = 0;
+    sampleCount = 0;
     nextFragmentDecodeTime = 0;
     nextFragmentDecodeTimeIncludesMoov = false;
     definesEncryptionData = false;

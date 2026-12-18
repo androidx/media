@@ -20,6 +20,7 @@ import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
 
+import androidx.media3.common.ParserException;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.container.ObuParser;
 import java.nio.ByteBuffer;
@@ -50,8 +51,10 @@ import org.jspecify.annotations.Nullable;
    *     href=https://aomediacodec.github.io/av1-isobmff/#sampleformat>AV1 Codec ISO Media File
    *     Format Binding</a>.
    * @return The initialization data.
+   * @throws ParserException If the sample contains a malformed LEB128 OBU size.
    */
-  public static byte[] createAv1CodecConfigurationRecord(ByteBuffer byteBuffer) {
+  public static byte[] createAv1CodecConfigurationRecord(ByteBuffer byteBuffer)
+      throws ParserException {
     @Nullable ByteBuffer csdHeader = null;
     @Nullable ByteBuffer configSequenceObu = null;
     List<ByteBuffer> configMetadataObusList = new ArrayList<>();

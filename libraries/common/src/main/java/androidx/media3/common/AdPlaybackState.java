@@ -255,7 +255,7 @@ public final class AdPlaybackState {
     }
 
     /**
-     * Returns whether this is a is a placeholder ad group.
+     * Returns whether this is a placeholder ad group.
      *
      * @param isServerSideInserted Whether the postroll placeholder must be server-side inserted.
      * @return true only if this ad group has a matching {@link #isServerSideInserted} flag.
@@ -1298,16 +1298,6 @@ public final class AdPlaybackState {
     }
     return new AdPlaybackState(
         adsId, adGroups, adResumePositionUs, contentDurationUs, removedAdGroupCount);
-  }
-
-  /**
-   * @deprecated Use {@link #withAvailableAdMediaItem} instead.
-   */
-  @Deprecated
-  @CheckResult
-  public AdPlaybackState withAvailableAdUri(
-      @IntRange(from = 0) int adGroupIndex, @IntRange(from = 0) int adIndexInAdGroup, Uri uri) {
-    return withAvailableAdMediaItem(adGroupIndex, adIndexInAdGroup, MediaItem.fromUri(uri));
   }
 
   /**

@@ -389,7 +389,7 @@ public final class DelegatingSubtitleDecoderWithWebvttParserTest {
     assertThat(thirdCue.text.toString()).isEqualTo("Absolute font-size expressed in px unit!");
     assertThat((Spanned) thirdCue.text)
         .hasAbsoluteSizeSpanBetween(0, "Absolute font-size expressed in px unit!".length())
-        .withAbsoluteSize(2);
+        .withSizeDp(2);
     assertThat(subtitle.getEventTime(6)).isEqualTo(4_500_000L);
     assertThat(subtitle.getEventTime(7)).isEqualTo(6_000_000L);
     Cue fourthCue = Iterables.getOnlyElement(subtitle.getCues(subtitle.getEventTime(6)));
@@ -409,7 +409,7 @@ public final class DelegatingSubtitleDecoderWithWebvttParserTest {
         .isEqualTo("Upper and lower case letters in font-size unit.");
     assertThat((Spanned) sixthCue.text)
         .hasAbsoluteSizeSpanBetween(0, "Upper and lower case letters in font-size unit.".length())
-        .withAbsoluteSize(2);
+        .withSizeDp(2);
   }
 
   @Test

@@ -15,13 +15,11 @@ import androidx.media3.buildlogic.configureCommonConfig
 
 plugins { id("com.android.application") }
 
-group = "androidx.media3"
-
 val libs: VersionCatalog = extensions.getByType<VersionCatalogsExtension>().named("libs")
 
-android {
-  configureCommonConfig(android = this, libs)
+configureCommonConfig(android, libs)
 
+android {
   buildTypes { getByName("debug") { isJniDebuggable = true } }
 
   defaultConfig {
@@ -30,5 +28,3 @@ android {
     targetSdk = libs.findVersion("appTargetSdkVersion").get().requiredVersion.toInt()
   }
 }
-
-dependencies { "androidTestUtil"(libs.findLibrary("androidx-test-orchestrator").get()) }

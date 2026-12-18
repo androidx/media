@@ -21,7 +21,6 @@ import static androidx.media3.test.utils.BitmapPixelTestUtil.maybeSaveTestBitmap
 import static androidx.media3.test.utils.PlayerFence.futureWhen;
 import static com.google.common.base.Preconditions.checkState;
 import static com.google.common.truth.Truth.assertThat;
-import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static org.junit.Assume.assumeTrue;
 
 import android.app.Instrumentation;
@@ -31,16 +30,18 @@ import android.graphics.Rect;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
+import androidx.media3.common.Flags;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.util.ConditionVariable;
+import androidx.media3.test.utils.Media3FlagsRule;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.rules.ActivityScenarioRule;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
+import androidx.test.filters.SdkSuppress;
 import androidx.test.platform.app.InstrumentationRegistry;
 import com.google.common.collect.ImmutableList;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.SettableFuture;
-import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -69,6 +70,8 @@ public final class CompositionPlayerSurfaceViewDisplayTest {
   private static final long TEST_TIMEOUT_MS = isRunningOnEmulator() ? 30_000 : 10_000;
   private static final long DISPLAY_TIMEOUT_MS = isRunningOnEmulator() ? 20_000 : 10_000;
   private static final long DISPLAY_POLL_INTERVAL_MS = 100;
+
+  @Rule public final Media3FlagsRule flagsRule = new Media3FlagsRule(this);
 
   @Rule
   public final ActivityScenarioRule<SurfaceTestActivity> activityRule =
@@ -104,40 +107,52 @@ public final class CompositionPlayerSurfaceViewDisplayTest {
 
   @Test
   public void prepare_withFrameProcessorAndSurfaceView_displaysFrameOnScreen() throws Exception {
-    SettableFuture<Void> firstFrameRenderedFuture = SettableFuture.create();
-    instrumentation.runOnMainSync(() -> {
-      compositionPlayer = glFrameProcessorTestRule.createCompositionPlayerBuilder(context).build();
-      compositionPlayer.setVideoSurfaceView(surfaceView);
-      firstFrameRenderedFuture.setFuture(futureWhen(compositionPlayer).rendersFirstFrame());
-      compositionPlayer.setComposition(createSingleItemComposition());
-      compositionPlayer.prepare();
-    });
-    awaitOrAssumeWindowFocused(firstFrameRenderedFuture);
+    prepareAndAwaitFirstFrame();
 
     assertSurfaceViewDisplaysContent();
   }
 
   @Test
   public void experimentalRedrawLastFrame_surfaceRecreated_displaysFrame() throws Exception {
-    SettableFuture<Void> firstFrameRenderedFuture = SettableFuture.create();
-    ConditionVariable redrawnFrameRendered = new ConditionVariable();
-    instrumentation.runOnMainSync(() -> {
-      compositionPlayer = glFrameProcessorTestRule.createCompositionPlayerBuilder(context).build();
-      compositionPlayer.setVideoSurfaceView(surfaceView);
-      firstFrameRenderedFuture.setFuture(futureWhen(compositionPlayer).rendersFirstFrame());
-      compositionPlayer.setComposition(createSingleItemComposition());
-      compositionPlayer.prepare();
-    });
-    awaitOrAssumeWindowFocused(firstFrameRenderedFuture);
-    // Recreate the SurfaceView while paused so no new playback frames arrive to repopulate it.
+    prepareAndAwaitFirstFrame();
+    ConditionVariable redrawnFrameRendered = recreateSurfaceViewAndPrepareRedrawListener();
+
+    instrumentation.runOnMainSync(() -> compositionPlayer.experimentalRedrawLastFrame());
+
+    assertThat(redrawnFrameRendered.block(TEST_TIMEOUT_MS)).isTrue();
+    assertSurfaceViewDisplaysContent();
+  }
+
+  @Test
+  @SdkSuppress(minSdkVersion = 35)
+  public void prepare_withSurfaceControl_displaysFrameOnScreen() throws Exception {
+    Flags.enableFlag(Flags.FLAG_USE_SURFACE_CONTROL_IN_COMPOSITION_PLAYER);
+
+    prepareAndAwaitFirstFrame();
+
+    assertSurfaceViewDisplaysContent();
+  }
+
+  @Test
+  @SdkSuppress(minSdkVersion = 35)
+  public void prepare_withSurfaceControlAndSurfaceRecreated_displaysLastFrame() throws Exception {
+    Flags.enableFlag(Flags.FLAG_USE_SURFACE_CONTROL_IN_COMPOSITION_PLAYER);
+    prepareAndAwaitFirstFrame();
+
     recreateSurfaceView(
         surfaceView,
         MP4_ASSET_WITH_INCREASING_TIMESTAMPS_320W_240H_5S.videoFormat.width,
         MP4_ASSET_WITH_INCREASING_TIMESTAMPS_320W_240H_5S.videoFormat.height);
-    instrumentation.runOnMainSync(() ->
-        compositionPlayer.setVideoFrameMetadataListener(
-            (presentationTimeUs, releaseTimeNs, format, mediaFormat) ->
-                redrawnFrameRendered.open()));
+
+    assertSurfaceViewDisplaysContent();
+  }
+
+  @Test
+  @SdkSuppress(minSdkVersion = 35)
+  public void experimentalRedrawLastFrame_withSurfaceControl_displaysFrame() throws Exception {
+    Flags.enableFlag(Flags.FLAG_USE_SURFACE_CONTROL_IN_COMPOSITION_PLAYER);
+    prepareAndAwaitFirstFrame();
+    ConditionVariable redrawnFrameRendered = recreateSurfaceViewAndPrepareRedrawListener();
 
     instrumentation.runOnMainSync(() -> compositionPlayer.experimentalRedrawLastFrame());
 
@@ -195,19 +210,47 @@ public final class CompositionPlayerSurfaceViewDisplayTest {
     }
   }
 
+  private void prepareAndAwaitFirstFrame() throws Exception {
+    SettableFuture<Void> firstFrameRenderedFuture = SettableFuture.create();
+    instrumentation.runOnMainSync(() -> {
+      compositionPlayer = glFrameProcessorTestRule.createCompositionPlayerBuilder(context).build();
+      compositionPlayer.setVideoSurfaceView(surfaceView);
+      firstFrameRenderedFuture.setFuture(futureWhen(compositionPlayer).rendersFirstFrame());
+      compositionPlayer.setComposition(createSingleItemComposition());
+      compositionPlayer.prepare();
+    });
+    awaitOrAssumeWindowFocused(firstFrameRenderedFuture);
+  }
+
+  private ConditionVariable recreateSurfaceViewAndPrepareRedrawListener()
+      throws InterruptedException {
+    // Recreate the SurfaceView while paused so no new playback frames arrive to repopulate it.
+    recreateSurfaceView(
+        surfaceView,
+        MP4_ASSET_WITH_INCREASING_TIMESTAMPS_320W_240H_5S.videoFormat.width,
+        MP4_ASSET_WITH_INCREASING_TIMESTAMPS_320W_240H_5S.videoFormat.height);
+    ConditionVariable redrawnFrameRendered = new ConditionVariable();
+    instrumentation.runOnMainSync(() ->
+        compositionPlayer.setVideoFrameMetadataListener(
+            (presentationTimeUs, releaseTimeNs, format, mediaFormat) ->
+                redrawnFrameRendered.open()));
+    return redrawnFrameRendered;
+  }
+
   /**
-   * Waits for {@code future} to complete within {@link #TEST_TIMEOUT_MS}.
+   * Waits for {@code future} to complete.
    *
    * <p>If waiting times out because {@link #surfaceView} lost window focus (for example, due to a
    * system dialog on the test device), skips the test via a JUnit assumption.
    */
   private void awaitOrAssumeWindowFocused(ListenableFuture<?> future)
-      throws ExecutionException, InterruptedException, TimeoutException {
+      throws ExecutionException, InterruptedException {
     try {
-      future.get(TEST_TIMEOUT_MS, MILLISECONDS);
-    } catch (TimeoutException | CancellationException e) {
-      // PlayerFence surfaces its internal timeout as CancellationException.
-      assumeSurfaceViewHasWindowFocus();
+      future.get();
+    } catch (ExecutionException e) {
+      if (e.getCause() instanceof TimeoutException) {
+        assumeSurfaceViewHasWindowFocus();
+      }
       throw e;
     }
   }

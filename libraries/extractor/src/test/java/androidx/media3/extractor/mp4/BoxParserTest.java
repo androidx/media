@@ -33,19 +33,21 @@ import androidx.media3.container.Mp4TrackReferenceData;
 import androidx.media3.container.OpusUtil;
 import androidx.media3.extractor.GaplessInfoHolder;
 import androidx.media3.extractor.metadata.Chapter;
-import androidx.test.ext.junit.runners.AndroidJUnit4;
+import androidx.media3.extractor.metadata.id3.TextInformationFrame;
 import com.google.common.collect.ImmutableList;
 import com.google.common.primitives.Bytes;
 import com.google.common.primitives.ImmutableLongArray;
 import com.google.common.primitives.Ints;
+import com.google.testing.junit.testparameterinjector.TestParameter;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import org.jspecify.annotations.Nullable;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestParameterInjector;
 
 /** Tests for {@link BoxParser}. */
-@RunWith(AndroidJUnit4.class)
+@RunWith(RobolectricTestParameterInjector.class)
 public final class BoxParserTest {
 
   private static final String ATOM_HEADER = "000000000000000000000000";
@@ -272,19 +274,79 @@ public final class BoxParserTest {
   }
 
   @Test
-  public void stz2Parsing4BitFieldSize() {
+  public void stz2Parsing4BitFieldSize() throws Exception {
     verifyStz2Parsing(new Mp4Box.LeafBox(Mp4Box.TYPE_stsz, new ParsableByteArray(FOUR_BIT_STZ2)));
   }
 
   @Test
-  public void stz2Parsing8BitFieldSize() {
+  public void stz2Parsing8BitFieldSize() throws Exception {
     verifyStz2Parsing(new Mp4Box.LeafBox(Mp4Box.TYPE_stsz, new ParsableByteArray(EIGHT_BIT_STZ2)));
   }
 
   @Test
-  public void stz2Parsing16BitFieldSize() {
+  public void stz2Parsing16BitFieldSize() throws Exception {
     verifyStz2Parsing(
         new Mp4Box.LeafBox(Mp4Box.TYPE_stsz, new ParsableByteArray(SIXTEEN_BIT_STZ2)));
+  }
+
+  @Test
+  public void stz2Parsing_odd4BitSampleCount_succeeds() throws Exception {
+    byte[] oddFourBitStz2 =
+        Util.getBytesFromHexString(ATOM_HEADER + "00000004" + "00000003" + "1230");
+
+    BoxParser.Stz2SampleSizeBox box =
+        new BoxParser.Stz2SampleSizeBox(
+            new Mp4Box.LeafBox(Mp4Box.TYPE_stz2, new ParsableByteArray(oddFourBitStz2)));
+
+    assertThat(box.getSampleCount()).isEqualTo(3);
+    assertThat(box.readNextSampleSize()).isEqualTo(1);
+    assertThat(box.readNextSampleSize()).isEqualTo(2);
+    assertThat(box.readNextSampleSize()).isEqualTo(3);
+  }
+
+  @Test
+  public void stz2Parsing_sampleCountExceedsBoxSize_throwsParserException(
+      @TestParameter({"4", "8", "16"}) int fieldSize) {
+    int entryBytes = 2;
+    int oversizedSampleCount = (entryBytes * 8) / fieldSize + 1;
+    byte[] truncatedStz2 =
+        ByteBuffer.allocate(Mp4Box.FULL_HEADER_SIZE + 8 + entryBytes)
+            .put(new byte[Mp4Box.FULL_HEADER_SIZE])
+            .putInt(fieldSize)
+            .putInt(oversizedSampleCount)
+            .put(new byte[entryBytes])
+            .array();
+
+    ParserException exception =
+        assertThrows(
+            ParserException.class,
+            () ->
+                new BoxParser.Stz2SampleSizeBox(
+                    new Mp4Box.LeafBox(Mp4Box.TYPE_stz2, new ParsableByteArray(truncatedStz2))));
+
+    assertThat(exception.contentIsMalformed).isTrue();
+  }
+
+  @Test
+  public void stz2Parsing_invalidFieldSize_throwsParserException(
+      @TestParameter({"0", "1", "12", "32"}) int fieldSize) {
+    byte[] invalidFieldSizeStz2 =
+        ByteBuffer.allocate(Mp4Box.FULL_HEADER_SIZE + 10)
+            .put(new byte[Mp4Box.FULL_HEADER_SIZE])
+            .putInt(fieldSize)
+            .putInt(1)
+            .put(new byte[2])
+            .array();
+
+    ParserException exception =
+        assertThrows(
+            ParserException.class,
+            () ->
+                new BoxParser.Stz2SampleSizeBox(
+                    new Mp4Box.LeafBox(
+                        Mp4Box.TYPE_stz2, new ParsableByteArray(invalidFieldSizeStz2))));
+
+    assertThat(exception.contentIsMalformed).isTrue();
   }
 
   @Test
@@ -326,7 +388,7 @@ public final class BoxParserTest {
             .put("Chapter 3".getBytes(UTF_8))
             .array();
 
-    Metadata metadata = BoxParser.parseChpl(new ParsableByteArray(data));
+    Metadata metadata = BoxParser.parseChpl(new ParsableByteArray(data), data.length);
 
     assertThat(metadata.length()).isEqualTo(3);
     Chapter chapter1 = (Chapter) metadata.get(0);
@@ -355,7 +417,7 @@ public final class BoxParserTest {
             .put("Chapter 1".getBytes(UTF_8))
             .array();
 
-    Metadata metadata = BoxParser.parseChpl(new ParsableByteArray(data));
+    Metadata metadata = BoxParser.parseChpl(new ParsableByteArray(data), data.length);
 
     assertThat(metadata.length()).isEqualTo(1);
     Chapter chapter = (Chapter) metadata.get(0);
@@ -375,15 +437,223 @@ public final class BoxParserTest {
             .put("Title".getBytes(UTF_8))
             .array();
 
-    Metadata metadata = BoxParser.parseChpl(new ParsableByteArray(data));
+    Metadata metadata = BoxParser.parseChpl(new ParsableByteArray(data), data.length);
+
     assertThat(metadata).isNull();
+  }
+
+  @Test
+  public void parseChpl_emptyData_returnsNull() {
+    Metadata metadata = BoxParser.parseChpl(new ParsableByteArray(new byte[0]), /* limit= */ 0);
+
+    assertThat(metadata).isNull();
+  }
+
+  @Test
+  public void parseChpl_shortHeader_returnsNull() {
+    byte[] data = new byte[8];
+
+    Metadata metadata = BoxParser.parseChpl(new ParsableByteArray(data), data.length);
+
+    assertThat(metadata).isNull();
+  }
+
+  @Test
+  public void parseChpl_nonPositiveChapterCount_returnsNull(
+      @TestParameter({"0", "-1"}) int chapterCount) {
+    byte[] data = ByteBuffer.allocate(9).put(new byte[5]).putInt(chapterCount).array();
+
+    Metadata metadata = BoxParser.parseChpl(new ParsableByteArray(data), data.length);
+
+    assertThat(metadata).isNull();
+  }
+
+  @Test
+  public void parseChpl_truncatedSecondChapterHeader_returnsNull() {
+    // 22 bytes after the 9-byte header pass the upfront chapterCount check (22 / 9 >= 2),
+    // but chapter 1 consumes 14 bytes, leaving only 8 bytes (< 9) for chapter 2's header.
+    byte[] data =
+        ByteBuffer.allocate(31)
+            .put(new byte[5]) // version (1), flags (3), reserved byte (1)
+            .putInt(2) // chapter count
+            .putLong(1000)
+            .put((byte) 5)
+            .put("Title".getBytes(UTF_8))
+            .putLong(2000) // Truncated second chapter (missing title length byte)
+            .array();
+
+    Metadata metadata = BoxParser.parseChpl(new ParsableByteArray(data), data.length);
+
+    assertThat(metadata).isNull();
+  }
+
+  @Test
+  public void parseChpl_truncatedTitle_returnsNull() {
+    byte[] data =
+        ByteBuffer.allocate(23)
+            .put(new byte[5]) // version (1), flags (3), reserved byte (1)
+            .putInt(1) // chapter count
+            .putLong(1000)
+            .put((byte) 10) // Claims 10-byte title, but only 5 bytes remain
+            .put("Title".getBytes(UTF_8))
+            .array();
+
+    Metadata metadata = BoxParser.parseChpl(new ParsableByteArray(data), data.length);
+
+    assertThat(metadata).isNull();
+  }
+
+  @Test
+  public void parseChpl_titleExceedsLimitWithTrailingBytes_returnsNull() {
+    byte[] data =
+        ByteBuffer.allocate(28)
+            .put(new byte[5]) // version (1), flags (3), reserved byte (1)
+            .putInt(1) // chapter count
+            .putLong(1000)
+            .put((byte) 10) // Claims 10-byte title, but limit cuts off after 5 bytes
+            .put("Title12345".getBytes(UTF_8))
+            .array();
+
+    Metadata metadata = BoxParser.parseChpl(new ParsableByteArray(data), /* limit= */ 23);
+
+    assertThat(metadata).isNull();
+  }
+
+  @Test
+  public void parseChpl_limitBeforePosition_returnsNull(
+      @TestParameter({"2", "-2147483648"}) int limit) {
+    byte[] data =
+        ByteBuffer.allocate(27)
+            .put(new byte[4]) // prefix before position
+            .put(new byte[5]) // version (1), flags (3), reserved byte (1)
+            .putInt(1) // chapter count
+            .putLong(1000)
+            .put((byte) 5)
+            .put("Title".getBytes(UTF_8))
+            .array();
+    ParsableByteArray chplData = new ParsableByteArray(data);
+    chplData.setPosition(4);
+
+    Metadata metadata = BoxParser.parseChpl(chplData, limit);
+
+    assertThat(metadata).isNull();
+  }
+
+  @Test
+  public void parseChpl_limitExceedsBufferLimit_returnsNull() {
+    byte[] data =
+        ByteBuffer.allocate(23)
+            .put(new byte[5]) // version (1), flags (3), reserved byte (1)
+            .putInt(2) // Claims 2 chapters, but only has data for 1
+            .putLong(1000)
+            .put((byte) 5)
+            .put("Title".getBytes(UTF_8))
+            .array();
+
+    Metadata metadata = BoxParser.parseChpl(new ParsableByteArray(data), data.length + 100);
+
+    assertThat(metadata).isNull();
+  }
+
+  @Test
+  public void parseUdta_emptyTrailingChpl_returnsEmptyMetadata() {
+    byte[] data = BoxUtils.wrapIntoBox("udta", BoxUtils.wrapIntoBox("chpl"));
+
+    Metadata metadata =
+        BoxParser.parseUdta(
+            new Mp4Box.LeafBox(Mp4Box.TYPE_udta, new ParsableByteArray(data)),
+            /* ignoreArtwork= */ false);
+
+    assertThat(metadata).isEqualTo(new Metadata());
+  }
+
+  @Test
+  public void parseUdta_nonTrailingEmptyChpl_ignoresChplAndParsesXyz() {
+    // Unknown sibling crafted so bytes 5..18 decode as 1 chapter if chpl overruns its boundary.
+    byte[] siblingPayload =
+        ByteBuffer.allocate(10)
+            .put((byte) 1) // Low byte of chapterCount = 1 when paired with 3 zero bytes of type
+            .put(new byte[9]) // 8-byte start time (0) + 1-byte title length (0)
+            .array();
+    byte[] siblingBox =
+        BoxUtils.wrapIntoBox(Ints.toByteArray(0x78000000), ByteBuffer.wrap(siblingPayload)).array();
+    byte[] xyzBox =
+        BoxUtils.wrapIntoBox(
+                Ints.toByteArray(Mp4Box.TYPE_xyz),
+                ByteBuffer.wrap(createXyzBox("+35.1345-15.1020/").getData()))
+            .array();
+    byte[] data = BoxUtils.wrapIntoBox("udta", BoxUtils.wrapIntoBox("chpl"), siblingBox, xyzBox);
+
+    Metadata metadata =
+        BoxParser.parseUdta(
+            new Mp4Box.LeafBox(Mp4Box.TYPE_udta, new ParsableByteArray(data)),
+            /* ignoreArtwork= */ false);
+
+    assertThat(metadata)
+        .isEqualTo(
+            new Metadata(
+                new Mp4LocationData(/* latitude= */ 35.1345f, /* longitude= */ -15.1020f)));
+  }
+
+  @Test
+  public void parseUdta_nonTrailingTruncatedChpl_ignoresChplAndParsesXyz() {
+    byte[] chplPayload =
+        ByteBuffer.allocate(23)
+            .put(new byte[5]) // version (1), flags (3), reserved byte (1)
+            .putInt(2) // Claims 2 chapters, but only has data for 1
+            .putLong(1000)
+            .put((byte) 5)
+            .put("Title".getBytes(UTF_8))
+            .array();
+    byte[] xyzBox =
+        BoxUtils.wrapIntoBox(
+                Ints.toByteArray(Mp4Box.TYPE_xyz),
+                ByteBuffer.wrap(createXyzBox("+35.1345-15.1020/").getData()))
+            .array();
+    byte[] data = BoxUtils.wrapIntoBox("udta", BoxUtils.wrapIntoBox("chpl", chplPayload), xyzBox);
+
+    Metadata metadata =
+        BoxParser.parseUdta(
+            new Mp4Box.LeafBox(Mp4Box.TYPE_udta, new ParsableByteArray(data)),
+            /* ignoreArtwork= */ false);
+
+    assertThat(metadata)
+        .isEqualTo(
+            new Metadata(
+                new Mp4LocationData(/* latitude= */ 35.1345f, /* longitude= */ -15.1020f)));
+  }
+
+  @Test
+  public void parseUdta_invalidChildAtomSize_returnsPrecedingMetadata(
+      @TestParameter({"0", "-29", "4", "100", "2147483647"}) int invalidAtomSize) {
+    byte[] xyzBox =
+        BoxUtils.wrapIntoBox(
+                Ints.toByteArray(Mp4Box.TYPE_xyz),
+                ByteBuffer.wrap(createXyzBox("+35.1345-15.1020/").getData()))
+            .array();
+    byte[] malformedChpl =
+        ByteBuffer.allocate(Mp4Box.HEADER_SIZE)
+            .putInt(invalidAtomSize)
+            .putInt(Mp4Box.TYPE_chpl)
+            .array();
+    byte[] data = BoxUtils.wrapIntoBox("udta", xyzBox, malformedChpl);
+
+    Metadata metadata =
+        BoxParser.parseUdta(
+            new Mp4Box.LeafBox(Mp4Box.TYPE_udta, new ParsableByteArray(data)),
+            /* ignoreArtwork= */ false);
+
+    assertThat(metadata)
+        .isEqualTo(
+            new Metadata(
+                new Mp4LocationData(/* latitude= */ 35.1345f, /* longitude= */ -15.1020f)));
   }
 
   @Test
   public void parseXyz_withTwoCoordinates_returnsLocationData() {
     ParsableByteArray xyzBox = createXyzBox("+35.1345-15.1020/");
 
-    Metadata metadata = BoxParser.parseXyz(xyzBox);
+    Metadata metadata = BoxParser.parseXyz(xyzBox, xyzBox.limit());
 
     assertThat(metadata)
         .isEqualTo(
@@ -395,7 +665,7 @@ public final class BoxParserTest {
   public void parseXyz_withThreeCoordinates_returnsLocationDataWithAltitude() {
     ParsableByteArray xyzBox = createXyzBox("+37.7749-122.4194+15.0000/");
 
-    Metadata metadata = BoxParser.parseXyz(xyzBox);
+    Metadata metadata = BoxParser.parseXyz(xyzBox, xyzBox.limit());
 
     assertThat(metadata)
         .isEqualTo(
@@ -408,7 +678,7 @@ public final class BoxParserTest {
   public void parseXyz_withNegativeAltitudeAndCrs_returnsLocationData() {
     ParsableByteArray xyzBox = createXyzBox("-12.3456+78.9012-100.5CRSWGS_84/");
 
-    Metadata metadata = BoxParser.parseXyz(xyzBox);
+    Metadata metadata = BoxParser.parseXyz(xyzBox, xyzBox.limit());
 
     assertThat(metadata)
         .isEqualTo(
@@ -423,7 +693,7 @@ public final class BoxParserTest {
   public void parseXyz_withTwoCoordinatesAndCrs_returnsLocationData() {
     ParsableByteArray xyzBox = createXyzBox("+37.7749-122.4194CRSWGS_84/");
 
-    Metadata metadata = BoxParser.parseXyz(xyzBox);
+    Metadata metadata = BoxParser.parseXyz(xyzBox, xyzBox.limit());
 
     assertThat(metadata)
         .isEqualTo(
@@ -435,7 +705,7 @@ public final class BoxParserTest {
   public void parseXyz_withInvalidFormat_returnsNull() {
     ParsableByteArray xyzBox = createXyzBox("invalid-location");
 
-    Metadata metadata = BoxParser.parseXyz(xyzBox);
+    Metadata metadata = BoxParser.parseXyz(xyzBox, xyzBox.limit());
 
     assertThat(metadata).isNull();
   }
@@ -444,7 +714,7 @@ public final class BoxParserTest {
   public void parseXyz_withCoordinatesOutOfRange_returnsNull() {
     ParsableByteArray xyzBox = createXyzBox("+95.0000-122.4194/");
 
-    Metadata metadata = BoxParser.parseXyz(xyzBox);
+    Metadata metadata = BoxParser.parseXyz(xyzBox, xyzBox.limit());
 
     assertThat(metadata).isNull();
   }
@@ -453,7 +723,7 @@ public final class BoxParserTest {
   public void parseXyz_withoutTerminatingSlash_returnsNull() {
     ParsableByteArray xyzBox = createXyzBox("+37.7749-122.4194+15.0000");
 
-    Metadata metadata = BoxParser.parseXyz(xyzBox);
+    Metadata metadata = BoxParser.parseXyz(xyzBox, xyzBox.limit());
 
     assertThat(metadata).isNull();
   }
@@ -462,9 +732,183 @@ public final class BoxParserTest {
   public void parseXyz_withExtraCoordinates_returnsNull() {
     ParsableByteArray xyzBox = createXyzBox("+10-20+30-40/");
 
-    Metadata metadata = BoxParser.parseXyz(xyzBox);
+    Metadata metadata = BoxParser.parseXyz(xyzBox, xyzBox.limit());
 
     assertThat(metadata).isNull();
+  }
+
+  @Test
+  public void parseXyz_shortBox_returnsNull(@TestParameter({"0", "3"}) int size) {
+    ParsableByteArray xyzBox = new ParsableByteArray(new byte[size]);
+
+    Metadata metadata = BoxParser.parseXyz(xyzBox, xyzBox.limit());
+
+    assertThat(metadata).isNull();
+  }
+
+  @Test
+  public void parseXyz_lengthExceedsLimit_returnsNull() {
+    ParsableByteArray xyzBox = createXyzBox("+35.1345-15.1020/");
+
+    Metadata metadata = BoxParser.parseXyz(xyzBox, /* limit= */ xyzBox.limit() - 1);
+
+    assertThat(metadata).isNull();
+  }
+
+  @Test
+  public void parseXyz_highBitLength_returnsNull() {
+    byte[] data =
+        ByteBuffer.allocate(8)
+            .putShort((short) 0x8000) // unsigned 32768 (negative if read as signed short)
+            .putShort((short) 0x15C7)
+            .put(new byte[4])
+            .array();
+    ParsableByteArray xyzBox = new ParsableByteArray(data);
+
+    Metadata metadata = BoxParser.parseXyz(xyzBox, xyzBox.limit());
+
+    assertThat(metadata).isNull();
+  }
+
+  @Test
+  public void parseXyz_limitBeforePosition_returnsNull(
+      @TestParameter({"2", "-2147483648"}) int limit) {
+    byte[] payload = createXyzBox("+35.1345-15.1020/").getData();
+    byte[] data = Bytes.concat(new byte[4], payload);
+    ParsableByteArray xyzBox = new ParsableByteArray(data);
+    xyzBox.setPosition(4);
+
+    Metadata metadata = BoxParser.parseXyz(xyzBox, limit);
+
+    assertThat(metadata).isNull();
+  }
+
+  @Test
+  public void parseUdta_shortUdtaBox_returnsEmptyMetadata(@TestParameter({"0", "7"}) int size) {
+    Metadata metadata =
+        BoxParser.parseUdta(
+            new Mp4Box.LeafBox(Mp4Box.TYPE_udta, new ParsableByteArray(new byte[size])),
+            /* ignoreArtwork= */ false);
+
+    assertThat(metadata).isEqualTo(new Metadata());
+  }
+
+  @Test
+  public void parseUdta_shortXyzBox_returnsEmptyMetadata(@TestParameter({"0", "2"}) int payload) {
+    byte[] xyzBox =
+        BoxUtils.wrapIntoBox(Ints.toByteArray(Mp4Box.TYPE_xyz), ByteBuffer.wrap(new byte[payload]))
+            .array();
+    byte[] data = BoxUtils.wrapIntoBox("udta", xyzBox);
+
+    Metadata metadata =
+        BoxParser.parseUdta(
+            new Mp4Box.LeafBox(Mp4Box.TYPE_udta, new ParsableByteArray(data)),
+            /* ignoreArtwork= */ false);
+
+    assertThat(metadata).isEqualTo(new Metadata());
+  }
+
+  @Test
+  public void parseUdta_nonTrailingTruncatedXyz_ignoresXyzAndParsesFollowingXyz() {
+    byte[] validPayload = createXyzBox("+35.1345-15.1020/").getData();
+    // Claims an 18-byte string while only 17 bytes fit in this xyz box; an unbounded read spills
+    // 1 byte into validXyzBox and would match XYZ_PATTERN as "+10.0000-20.0000/\0".
+    byte[] truncatedPayload =
+        ByteBuffer.allocate(21)
+            .putShort((short) 18)
+            .putShort((short) 0x15C7)
+            .put("+10.0000-20.0000/".getBytes(UTF_8))
+            .array();
+    byte[] truncatedXyzBox =
+        BoxUtils.wrapIntoBox(Ints.toByteArray(Mp4Box.TYPE_xyz), ByteBuffer.wrap(truncatedPayload))
+            .array();
+    byte[] validXyzBox =
+        BoxUtils.wrapIntoBox(Ints.toByteArray(Mp4Box.TYPE_xyz), ByteBuffer.wrap(validPayload))
+            .array();
+    byte[] data = BoxUtils.wrapIntoBox("udta", truncatedXyzBox, validXyzBox);
+
+    Metadata metadata =
+        BoxParser.parseUdta(
+            new Mp4Box.LeafBox(Mp4Box.TYPE_udta, new ParsableByteArray(data)),
+            /* ignoreArtwork= */ false);
+
+    assertThat(metadata)
+        .isEqualTo(
+            new Metadata(
+                new Mp4LocationData(/* latitude= */ 35.1345f, /* longitude= */ -15.1020f)));
+  }
+
+  @Test
+  public void parseUdta_shortMetaBox_returnsEmptyMetadata(
+      @TestParameter({"0", "4", "7"}) int payloadSize) {
+    byte[] data = BoxUtils.wrapIntoBox("udta", BoxUtils.wrapIntoBox("meta", new byte[payloadSize]));
+
+    Metadata metadata =
+        BoxParser.parseUdta(
+            new Mp4Box.LeafBox(Mp4Box.TYPE_udta, new ParsableByteArray(data)),
+            /* ignoreArtwork= */ false);
+
+    assertThat(metadata).isEqualTo(new Metadata());
+  }
+
+  @Test
+  public void parseUdta_metaWithInvalidChildSize_ignoresMetaAndParsesFollowingXyz(
+      @TestParameter({"0", "-12", "4", "100", "2147483647"}) int invalidAtomSize) {
+    byte[] malformedChild =
+        ByteBuffer.allocate(Mp4Box.HEADER_SIZE)
+            .putInt(invalidAtomSize)
+            .putInt(0x78787878) // 'xxxx'
+            .array();
+    byte[] metaBox = BoxUtils.wrapIntoBox("meta", new byte[4], malformedChild);
+    byte[] xyzBox =
+        BoxUtils.wrapIntoBox(
+                Ints.toByteArray(Mp4Box.TYPE_xyz),
+                ByteBuffer.wrap(createXyzBox("+35.1345-15.1020/").getData()))
+            .array();
+    byte[] data = BoxUtils.wrapIntoBox("udta", metaBox, xyzBox);
+
+    Metadata metadata =
+        BoxParser.parseUdta(
+            new Mp4Box.LeafBox(Mp4Box.TYPE_udta, new ParsableByteArray(data)),
+            /* ignoreArtwork= */ false);
+
+    assertThat(metadata)
+        .isEqualTo(
+            new Metadata(
+                new Mp4LocationData(/* latitude= */ 35.1345f, /* longitude= */ -15.1020f)));
+  }
+
+  @Test
+  public void parseUdta_metaWithTruncatedIlstEntry_returnsPrecedingEntries() {
+    byte[] titleData =
+        ByteBuffer.allocate(21)
+            .putInt(21)
+            .putInt(Mp4Box.TYPE_data)
+            .put(new byte[8]) // version (1), flags (3), empty (4)
+            .put("Title".getBytes(UTF_8))
+            .array();
+    byte[] validNamBox =
+        BoxUtils.wrapIntoBox(new byte[] {(byte) 0xA9, 'n', 'a', 'm'}, ByteBuffer.wrap(titleData))
+            .array();
+    byte[] truncatedEntry =
+        ByteBuffer.allocate(8)
+            .putInt(100) // Exceeds remaining ilst bytes
+            .put(new byte[] {(byte) 0xA9, 'a', 'l', 'b'})
+            .array();
+    byte[] ilstBox = BoxUtils.wrapIntoBox("ilst", validNamBox, truncatedEntry);
+    byte[] metaBox = BoxUtils.wrapIntoBox("meta", new byte[4], ilstBox);
+    byte[] data = BoxUtils.wrapIntoBox("udta", metaBox);
+
+    Metadata metadata =
+        BoxParser.parseUdta(
+            new Mp4Box.LeafBox(Mp4Box.TYPE_udta, new ParsableByteArray(data)),
+            /* ignoreArtwork= */ false);
+
+    assertThat(metadata)
+        .isEqualTo(
+            new Metadata(
+                new TextInformationFrame(
+                    "TIT2", /* description= */ null, ImmutableList.of("Title"))));
   }
 
   @Test
@@ -670,6 +1114,108 @@ public final class BoxParserTest {
     assertThat(gaplessInfoHolder.encoderPadding).isEqualTo(0);
   }
 
+  @Test
+  public void parseStbl_coarseMovieTimescaleWithinOneUnit_appliesGaplessInfo() throws Exception {
+    // Edit ends 48 ticks (1 movie unit) past the track.
+    Track track =
+        createAudioTrack(
+            MimeTypes.AUDIO_AAC,
+            /* timescale= */ 48_000,
+            /* movieTimescale= */ 1_000,
+            /* editListMediaTime= */ 1_024,
+            /* editListDuration= */ 193);
+    Mp4Box.ContainerBox stblBox = createAudioStblBox(/* sampleCount= */ 10, 10, 1_024);
+    GaplessInfoHolder gaplessInfoHolder = new GaplessInfoHolder();
+
+    TrackSampleTable sampleTable =
+        BoxParser.parseStbl(track, stblBox, gaplessInfoHolder, /* omitTrackSampleTable= */ false);
+
+    assertThat(sampleTable.sampleCount).isEqualTo(10);
+    assertThat(gaplessInfoHolder.encoderDelay).isEqualTo(1_024);
+    assertThat(gaplessInfoHolder.encoderPadding).isEqualTo(0);
+  }
+
+  @Test
+  public void parseStbl_coarseMovieTimescalePastOneUnit_skipsGaplessInfo() throws Exception {
+    // Edit ends 49 ticks (> 1 movie unit) past the track.
+    Track track =
+        createAudioTrack(
+            MimeTypes.AUDIO_AAC,
+            /* timescale= */ 48_000,
+            /* movieTimescale= */ 1_000,
+            /* editListMediaTime= */ 1_025,
+            /* editListDuration= */ 193);
+    Mp4Box.ContainerBox stblBox = createAudioStblBox(/* sampleCount= */ 10, 10, 1_024);
+    GaplessInfoHolder gaplessInfoHolder = new GaplessInfoHolder();
+
+    TrackSampleTable sampleTable =
+        BoxParser.parseStbl(track, stblBox, gaplessInfoHolder, /* omitTrackSampleTable= */ false);
+
+    assertThat(gaplessInfoHolder.hasGaplessInfo()).isFalse();
+    assertThat(sampleTable.sampleCount).isEqualTo(9);
+  }
+
+  @Test
+  public void parseStbl_finerMovieTimescaleWithinTwoTicks_appliesGaplessInfo() throws Exception {
+    // Edit ends 2 ticks past the track (1 movie unit is 0 ticks).
+    Track track =
+        createAudioTrack(
+            MimeTypes.AUDIO_AAC,
+            /* timescale= */ 48_000,
+            /* movieTimescale= */ 90_000,
+            /* editListMediaTime= */ 1_024,
+            /* editListDuration= */ 3_844);
+    Mp4Box.ContainerBox stblBox = createAudioStblBox(/* sampleCount= */ 3, 3, 1_024);
+    GaplessInfoHolder gaplessInfoHolder = new GaplessInfoHolder();
+
+    TrackSampleTable sampleTable =
+        BoxParser.parseStbl(track, stblBox, gaplessInfoHolder, /* omitTrackSampleTable= */ false);
+
+    assertThat(sampleTable.sampleCount).isEqualTo(3);
+    assertThat(gaplessInfoHolder.encoderDelay).isEqualTo(1_024);
+    assertThat(gaplessInfoHolder.encoderPadding).isEqualTo(0);
+  }
+
+  @Test
+  public void parseStbl_unsetAudioSampleRate_skipsGaplessInfo() throws Exception {
+    Track track =
+        new Track.Builder()
+            .setType(C.TRACK_TYPE_AUDIO)
+            .setTimescale(48_000)
+            .setMovieTimescale(1_000)
+            .setFormat(new Format.Builder().setSampleMimeType(MimeTypes.AUDIO_IAMF).build())
+            .setEditListDurations(ImmutableLongArray.of(4_000))
+            .setEditListMediaTimes(ImmutableLongArray.of(96_000))
+            .build();
+    Mp4Box.ContainerBox stblBox = createAudioStblBox(/* sampleCount= */ 6, 6, 48_000);
+    GaplessInfoHolder gaplessInfoHolder = new GaplessInfoHolder();
+
+    TrackSampleTable sampleTable =
+        BoxParser.parseStbl(track, stblBox, gaplessInfoHolder, /* omitTrackSampleTable= */ false);
+
+    assertThat(gaplessInfoHolder.hasGaplessInfo()).isFalse();
+    assertThat(sampleTable.sampleCount).isEqualTo(4);
+  }
+
+  @Test
+  public void parseStbl_zeroMovieTimescaleAndZeroEditDuration_skipsGaplessInfo() throws Exception {
+    Track track =
+        createAudioTrack(
+            MimeTypes.AUDIO_AAC,
+            /* timescale= */ 48_000,
+            /* movieTimescale= */ 0,
+            /* editListMediaTime= */ 1_024,
+            /* editListDuration= */ 0);
+    Mp4Box.ContainerBox stblBox = createAudioStblBox(/* sampleCount= */ 6, 6, 1_024);
+    GaplessInfoHolder gaplessInfoHolder = new GaplessInfoHolder();
+
+    TrackSampleTable sampleTable =
+        BoxParser.parseStbl(track, stblBox, gaplessInfoHolder, /* omitTrackSampleTable= */ false);
+
+    assertThat(gaplessInfoHolder.hasGaplessInfo()).isFalse();
+    assertThat(sampleTable.sampleCount).isEqualTo(6);
+  }
+
   private static Track createAudioTrack(
       String sampleMimeType,
       int timescale,
@@ -738,15 +1284,11 @@ public final class BoxParserTest {
             .put((byte) 0) // ChannelMappingFamily
             .array();
     Mp4Box.ContainerBox trak = createOpusTrakWithDopsBox(dOpsBody);
-    Mp4Box.LeafBox mvhd =
-        new Mp4Box.LeafBox(
-            Mp4Box.TYPE_mvhd,
-            new ParsableByteArray(ByteBuffer.allocate(24).putInt(/* index= */ 20, 1000).array()));
 
     Track track =
         BoxParser.parseTrak(
             trak,
-            mvhd,
+            createSimpleMvhd(),
             /* duration= */ C.TIME_UNSET,
             /* drmInitData= */ null,
             /* ignoreEditLists= */ false,
@@ -769,35 +1311,214 @@ public final class BoxParserTest {
   public void parseTrak_withTruncatedOpusDopsBox_throwsParserException() {
     byte[] truncatedDopsBody = new byte[10]; // Minimum valid dOps payload size is 11 bytes.
     Mp4Box.ContainerBox trak = createOpusTrakWithDopsBox(truncatedDopsBody);
-    Mp4Box.LeafBox mvhd =
-        new Mp4Box.LeafBox(
-            Mp4Box.TYPE_mvhd,
-            new ParsableByteArray(ByteBuffer.allocate(24).putInt(/* index= */ 20, 1000).array()));
 
     assertThrows(
         ParserException.class,
         () ->
             BoxParser.parseTrak(
                 trak,
-                mvhd,
+                createSimpleMvhd(),
                 /* duration= */ C.TIME_UNSET,
                 /* drmInitData= */ null,
                 /* ignoreEditLists= */ false,
                 /* isQuickTime= */ false));
   }
 
+  @Test
+  public void parseTrak_mpeghMhaPWithoutMhaC_padsEmptyConfig() throws ParserException {
+    byte[] mhaPBox = BoxUtils.wrapIntoBox("mhaP", new byte[] {2, 0x10, 0x12});
+    Mp4Box.ContainerBox trak = createAudioTrak(Mp4Box.TYPE_mhm1, mhaPBox);
+
+    Track track =
+        BoxParser.parseTrak(
+            trak,
+            createSimpleMvhd(),
+            /* duration= */ C.TIME_UNSET,
+            /* drmInitData= */ null,
+            /* ignoreEditLists= */ false,
+            /* isQuickTime= */ false);
+
+    assertThat(track).isNotNull();
+    assertThat(track.format.sampleMimeType).isEqualTo(MimeTypes.AUDIO_MPEGH_MHM1);
+    assertThat(track.format.initializationData).hasSize(2);
+    assertThat(track.format.initializationData.get(0)).isEmpty();
+    assertThat(track.format.initializationData.get(1)).isEqualTo(new byte[] {0x10, 0x12});
+  }
+
+  @Test
+  public void parseTrak_mpeghZeroCompatibleSets_leavesInitDataEmpty() throws ParserException {
+    byte[] mhaPBox = BoxUtils.wrapIntoBox("mhaP", new byte[] {0});
+    Mp4Box.ContainerBox trak = createAudioTrak(Mp4Box.TYPE_mhm1, mhaPBox);
+
+    Track track =
+        BoxParser.parseTrak(
+            trak,
+            createSimpleMvhd(),
+            /* duration= */ C.TIME_UNSET,
+            /* drmInitData= */ null,
+            /* ignoreEditLists= */ false,
+            /* isQuickTime= */ false);
+
+    assertThat(track).isNotNull();
+    assertThat(track.format.initializationData).isEmpty();
+  }
+
+  @Test
+  public void parseTrak_mpeghMhaCAndMhaP_placesConfigFirst(
+      @TestParameter({"mha1", "mhm1"}) String sampleEntryType,
+      @TestParameter boolean mhaPBeforeMhaC)
+      throws ParserException {
+    int atomType = sampleEntryType.equals("mha1") ? Mp4Box.TYPE_mha1 : Mp4Box.TYPE_mhm1;
+    byte[] mpeghConfig = new byte[] {0x0D, 0x19, 0x00, 0x4C};
+    byte[] mhaCBox = createMhaCBox(/* profileLevelIndication= */ 0x0D, mpeghConfig);
+    byte[] mhaPBox = BoxUtils.wrapIntoBox("mhaP", new byte[] {1, 0x12});
+    Mp4Box.ContainerBox trak =
+        mhaPBeforeMhaC
+            ? createAudioTrak(atomType, mhaPBox, mhaCBox)
+            : createAudioTrak(atomType, mhaCBox, mhaPBox);
+
+    Track track =
+        BoxParser.parseTrak(
+            trak,
+            createSimpleMvhd(),
+            /* duration= */ C.TIME_UNSET,
+            /* drmInitData= */ null,
+            /* ignoreEditLists= */ false,
+            /* isQuickTime= */ false);
+
+    assertThat(track).isNotNull();
+    assertThat(track.format.sampleMimeType)
+        .isEqualTo(
+            sampleEntryType.equals("mha1")
+                ? MimeTypes.AUDIO_MPEGH_MHA1
+                : MimeTypes.AUDIO_MPEGH_MHM1);
+    assertThat(track.format.codecs).isEqualTo(sampleEntryType + ".0D");
+    assertThat(track.format.initializationData).hasSize(2);
+    assertThat(track.format.initializationData.get(0)).isEqualTo(mpeghConfig);
+    assertThat(track.format.initializationData.get(1)).isEqualTo(new byte[] {0x12});
+  }
+
+  @Test
+  public void parseTrak_nonMpeghWithMhaBoxes_preservesCodecInitData() throws ParserException {
+    byte[] dOpsBox =
+        BoxUtils.wrapIntoBox(
+            "dOps",
+            ByteBuffer.allocate(11)
+                .order(ByteOrder.BIG_ENDIAN)
+                .put((byte) 0) // Version
+                .put((byte) 2) // OutputChannelCount
+                .putShort((short) 312) // PreSkip
+                .putInt(48_000) // InputSampleRate
+                .putShort((short) 0) // OutputGain
+                .put((byte) 0) // ChannelMappingFamily
+                .array());
+    byte[] mhaCBox = createMhaCBox(/* profileLevelIndication= */ 0x0D, new byte[] {0x0D, 0x19});
+    byte[] mhaPBox = BoxUtils.wrapIntoBox("mhaP", new byte[] {1, 0x12});
+    Mp4Box.ContainerBox trak = createAudioTrak(Mp4Box.TYPE_Opus, dOpsBox, mhaCBox, mhaPBox);
+
+    Track track =
+        BoxParser.parseTrak(
+            trak,
+            createSimpleMvhd(),
+            /* duration= */ C.TIME_UNSET,
+            /* drmInitData= */ null,
+            /* ignoreEditLists= */ false,
+            /* isQuickTime= */ false);
+
+    assertThat(track).isNotNull();
+    assertThat(track.format.sampleMimeType).isEqualTo(MimeTypes.AUDIO_OPUS);
+    assertThat(track.format.codecs).isNull();
+    assertThat(track.format.initializationData).hasSize(3);
+    assertThat(OpusUtil.getPreSkipSamples(track.format.initializationData.get(0))).isEqualTo(312);
+  }
+
+  @Test
+  public void parseTrak_truncatedMhaC_throwsParserException(
+      // Short header (< 5 bytes) and declared mpegh3daConfigLength (10) exceeding box body (2).
+      @TestParameter({"010D", "010D13000A0102"}) String mhaCBodyHex) {
+    byte[] truncatedMhaC = BoxUtils.wrapIntoBox("mhaC", Util.getBytesFromHexString(mhaCBodyHex));
+    Mp4Box.ContainerBox trak = createAudioTrak(Mp4Box.TYPE_mhm1, truncatedMhaC);
+
+    ParserException exception =
+        assertThrows(
+            ParserException.class,
+            () ->
+                BoxParser.parseTrak(
+                    trak,
+                    createSimpleMvhd(),
+                    /* duration= */ C.TIME_UNSET,
+                    /* drmInitData= */ null,
+                    /* ignoreEditLists= */ false,
+                    /* isQuickTime= */ false));
+
+    assertThat(exception.contentIsMalformed).isTrue();
+  }
+
+  @Test
+  public void parseTrak_truncatedMhaP_throwsParserException(
+      // Short header (< 1 byte) and declared numCompatibleSets (4) exceeding box body (1).
+      @TestParameter({"", "0412"}) String mhaPBodyHex) {
+    byte[] truncatedMhaP = BoxUtils.wrapIntoBox("mhaP", Util.getBytesFromHexString(mhaPBodyHex));
+    Mp4Box.ContainerBox trak = createAudioTrak(Mp4Box.TYPE_mhm1, truncatedMhaP);
+
+    ParserException exception =
+        assertThrows(
+            ParserException.class,
+            () ->
+                BoxParser.parseTrak(
+                    trak,
+                    createSimpleMvhd(),
+                    /* duration= */ C.TIME_UNSET,
+                    /* drmInitData= */ null,
+                    /* ignoreEditLists= */ false,
+                    /* isQuickTime= */ false));
+
+    assertThat(exception.contentIsMalformed).isTrue();
+  }
+
+  @Test
+  public void parseTrak_mhaBoxExceedingParent_throwsParserException(
+      @TestParameter({"mhaC", "mhaP"}) String boxType) {
+    // Box declares size 100 while only 14 bytes remain in the enclosing sample entry.
+    byte[] oversizedBox =
+        ByteBuffer.allocate(14)
+            .putInt(100)
+            .put(boxType.getBytes(UTF_8))
+            .put(new byte[] {1, 0x0D, 0x13, 0, 1, 0x12})
+            .array();
+    Mp4Box.ContainerBox trak = createAudioTrak(Mp4Box.TYPE_mhm1, oversizedBox);
+
+    ParserException exception =
+        assertThrows(
+            ParserException.class,
+            () ->
+                BoxParser.parseTrak(
+                    trak,
+                    createSimpleMvhd(),
+                    /* duration= */ C.TIME_UNSET,
+                    /* drmInitData= */ null,
+                    /* ignoreEditLists= */ false,
+                    /* isQuickTime= */ false));
+
+    assertThat(exception.contentIsMalformed).isTrue();
+  }
+
   private static Mp4Box.ContainerBox createOpusTrakWithDopsBox(byte[] dOpsBody) {
-    int dOpsBoxSize = Mp4Box.HEADER_SIZE + dOpsBody.length;
-    int opusEntrySize = Mp4Box.HEADER_SIZE + 8 + 20 + dOpsBoxSize;
-    int stsdBoxSize = Mp4Box.FULL_HEADER_SIZE + 4 + opusEntrySize;
+    return createAudioTrak(Mp4Box.TYPE_Opus, BoxUtils.wrapIntoBox("dOps", dOpsBody));
+  }
+
+  private static Mp4Box.ContainerBox createAudioTrak(int sampleEntryType, byte[]... childBoxes) {
+    byte[] childData = Bytes.concat(childBoxes);
+    int sampleEntrySize = Mp4Box.HEADER_SIZE + 8 + 20 + childData.length;
+    int stsdBoxSize = Mp4Box.FULL_HEADER_SIZE + 4 + sampleEntrySize;
     byte[] stsdBytes =
         ByteBuffer.allocate(stsdBoxSize)
             .putInt(stsdBoxSize)
             .putInt(Mp4Box.TYPE_stsd)
             .putInt(0) // version and flags
             .putInt(1) // numberOfEntries
-            .putInt(opusEntrySize)
-            .putInt(Mp4Box.TYPE_Opus)
+            .putInt(sampleEntrySize)
+            .putInt(sampleEntryType)
             .put(new byte[6]) // reserved
             .putShort((short) 1) // data_reference_index
             .put(new byte[8]) // reserved
@@ -806,9 +1527,7 @@ public final class BoxParserTest {
             .putShort((short) 0) // compressionId
             .putShort((short) 0) // packetSize
             .putInt(48_000 << 16) // sampleRate (16.16 fixed-point)
-            .putInt(dOpsBoxSize)
-            .putInt(Mp4Box.TYPE_dOps)
-            .put(dOpsBody)
+            .put(childData)
             .array();
     Mp4Box.ContainerBox stbl = new Mp4Box.ContainerBox(Mp4Box.TYPE_stbl, /* endPosition= */ 0);
     stbl.add(new Mp4Box.LeafBox(Mp4Box.TYPE_stsd, new ParsableByteArray(stsdBytes)));
@@ -835,6 +1554,24 @@ public final class BoxParserTest {
     return trak;
   }
 
+  private static Mp4Box.LeafBox createSimpleMvhd() {
+    return new Mp4Box.LeafBox(
+        Mp4Box.TYPE_mvhd,
+        new ParsableByteArray(ByteBuffer.allocate(24).putInt(/* index= */ 20, 1000).array()));
+  }
+
+  private static byte[] createMhaCBox(int profileLevelIndication, byte[] mpeghConfig) {
+    byte[] body =
+        ByteBuffer.allocate(5 + mpeghConfig.length)
+            .put((byte) 1) // configurationVersion
+            .put((byte) profileLevelIndication)
+            .put((byte) 0x13) // referenceChannelLayout
+            .putShort((short) mpeghConfig.length)
+            .put(mpeghConfig)
+            .array();
+    return BoxUtils.wrapIntoBox("mhaC", body);
+  }
+
   private static ParsableByteArray createXyzBox(String locationString) {
     byte[] stringBytes = locationString.getBytes(UTF_8);
     byte[] data =
@@ -846,7 +1583,7 @@ public final class BoxParserTest {
     return new ParsableByteArray(data);
   }
 
-  private static void verifyStz2Parsing(Mp4Box.LeafBox stz2Atom) {
+  private static void verifyStz2Parsing(Mp4Box.LeafBox stz2Atom) throws ParserException {
     BoxParser.Stz2SampleSizeBox box = new BoxParser.Stz2SampleSizeBox(stz2Atom);
     assertThat(box.getSampleCount()).isEqualTo(4);
     assertThat(box.getFixedSampleSize()).isEqualTo(C.LENGTH_UNSET);
@@ -983,6 +1720,189 @@ public final class BoxParserTest {
   }
 
   @Test
+  public void parseStbl_stszSampleCountExceedsBoxSize_throwsParserException() {
+    Track track = createSimpleAudioTrack();
+    Mp4Box.ContainerBox stblBox = new Mp4Box.ContainerBox(Mp4Box.TYPE_stbl, /* endPosition= */ 0);
+    // Variable sample size (0), sample_count = 0x10000003, but only 1 entry (4 bytes) follows.
+    stblBox.add(createFullBox(Mp4Box.TYPE_stsz, 0, 0x10000003, 100));
+    stblBox.add(createFullBox(Mp4Box.TYPE_stco, 1, 0));
+    stblBox.add(createFullBox(Mp4Box.TYPE_stsc, 1, 1, 1, 1));
+    stblBox.add(createFullBox(Mp4Box.TYPE_stts, 1, 1, 1024));
+
+    ParserException exception =
+        assertThrows(
+            ParserException.class,
+            () ->
+                BoxParser.parseStbl(
+                    track, stblBox, new GaplessInfoHolder(), /* omitTrackSampleTable= */ false));
+
+    assertThat(exception.contentIsMalformed).isTrue();
+  }
+
+  @Test
+  public void parseStbl_fixedStszCountExceedsChunks_clampsToChunkCount(
+      @TestParameter boolean omitTrackSampleTable) throws Exception {
+    Track track = createSimpleAudioTrack();
+    Mp4Box.ContainerBox stblBox = new Mp4Box.ContainerBox(Mp4Box.TYPE_stbl, /* endPosition= */ 0);
+    // Fixed sample size (100), declares 0x10000003 samples, but chunks only cover 3 samples.
+    stblBox.add(createFullBox(Mp4Box.TYPE_stsz, 100, 0x10000003));
+    stblBox.add(createFullBox(Mp4Box.TYPE_stco, 2, 1000, 2000));
+    stblBox.add(createFullBox(Mp4Box.TYPE_stsc, 2, 1, 2, 1, 2, 1, 1));
+    stblBox.add(createFullBox(Mp4Box.TYPE_stts, 1, 3, 1000));
+
+    TrackSampleTable sampleTable =
+        BoxParser.parseStbl(track, stblBox, new GaplessInfoHolder(), omitTrackSampleTable);
+
+    assertThat(sampleTable.sampleCount).isEqualTo(3);
+    if (omitTrackSampleTable) {
+      assertThat(sampleTable.offsets).isEmpty();
+      assertThat(sampleTable.sizes).isEmpty();
+    } else {
+      assertThat(sampleTable.offsets).isEqualTo(new long[] {1000, 1100, 2000});
+      assertThat(sampleTable.sizes).isEqualTo(new int[] {100, 100, 100});
+    }
+  }
+
+  @Test
+  public void parseStbl_emptyStcoWithEditList_returnsEmptySampleTable(
+      @TestParameter({MimeTypes.AUDIO_AAC, MimeTypes.AUDIO_RAW}) String sampleMimeType,
+      @TestParameter boolean omitTrackSampleTable)
+      throws Exception {
+    Format.Builder format = new Format.Builder().setSampleMimeType(sampleMimeType);
+    if (sampleMimeType.equals(MimeTypes.AUDIO_RAW)) {
+      format.setPcmEncoding(C.ENCODING_PCM_16BIT).setChannelCount(2);
+    }
+    Track track =
+        new Track.Builder()
+            .setType(C.TRACK_TYPE_AUDIO)
+            .setTimescale(1_000)
+            .setMovieTimescale(1_000)
+            .setFormat(format.build())
+            .setEditListDurations(ImmutableLongArray.of(500))
+            .setEditListMediaTimes(ImmutableLongArray.of(0))
+            .build();
+    Mp4Box.ContainerBox stblBox = new Mp4Box.ContainerBox(Mp4Box.TYPE_stbl, /* endPosition= */ 0);
+    stblBox.add(createFullBox(Mp4Box.TYPE_stsz, 4, 10));
+    stblBox.add(createFullBox(Mp4Box.TYPE_stco, 0));
+    stblBox.add(createFullBox(Mp4Box.TYPE_stsc, 0));
+    stblBox.add(createFullBox(Mp4Box.TYPE_stts, 1, 10, 100));
+
+    TrackSampleTable sampleTable =
+        BoxParser.parseStbl(track, stblBox, new GaplessInfoHolder(), omitTrackSampleTable);
+
+    assertThat(sampleTable.sampleCount).isEqualTo(0);
+    assertThat(sampleTable.offsets).isEmpty();
+    assertThat(sampleTable.durationUs).isEqualTo(0);
+  }
+
+  @Test
+  public void parseStbl_stcoEntryCountExceedsBoxSize_throwsParserException() {
+    Track track =
+        new Track.Builder()
+            .setType(C.TRACK_TYPE_AUDIO)
+            .setTimescale(48_000)
+            .setFormat(
+                new Format.Builder()
+                    .setSampleMimeType(MimeTypes.AUDIO_RAW)
+                    .setPcmEncoding(C.ENCODING_PCM_16BIT)
+                    .setChannelCount(2)
+                    .build())
+            .build();
+    Mp4Box.ContainerBox stblBox = new Mp4Box.ContainerBox(Mp4Box.TYPE_stbl, /* endPosition= */ 0);
+    stblBox.add(createFullBox(Mp4Box.TYPE_stsz, 4, 10));
+    // Declares 0x10000003 chunk offsets in a box with only 1 entry.
+    stblBox.add(createFullBox(Mp4Box.TYPE_stco, 0x10000003, 0));
+    stblBox.add(createFullBox(Mp4Box.TYPE_stsc, 1, 1, 10, 1));
+    stblBox.add(createFullBox(Mp4Box.TYPE_stts, 1, 10, 1));
+
+    ParserException exception =
+        assertThrows(
+            ParserException.class,
+            () ->
+                BoxParser.parseStbl(
+                    track, stblBox, new GaplessInfoHolder(), /* omitTrackSampleTable= */ false));
+
+    assertThat(exception.contentIsMalformed).isTrue();
+  }
+
+  @Test
+  public void parseStbl_co64EntryCountExceedsBoxSize_throwsParserException() {
+    Track track = createSimpleAudioTrack();
+    Mp4Box.ContainerBox stblBox = new Mp4Box.ContainerBox(Mp4Box.TYPE_stbl, /* endPosition= */ 0);
+    stblBox.add(createFullBox(Mp4Box.TYPE_stsz, 100, 1));
+    // Declares 2 64-bit offsets (16 bytes required), but box only holds 1 (8 bytes).
+    stblBox.add(createFullBox(Mp4Box.TYPE_co64, 2, 0, 1000));
+    stblBox.add(createFullBox(Mp4Box.TYPE_stsc, 1, 1, 1, 1));
+    stblBox.add(createFullBox(Mp4Box.TYPE_stts, 1, 1, 1024));
+
+    ParserException exception =
+        assertThrows(
+            ParserException.class,
+            () ->
+                BoxParser.parseStbl(
+                    track, stblBox, new GaplessInfoHolder(), /* omitTrackSampleTable= */ false));
+
+    assertThat(exception.contentIsMalformed).isTrue();
+  }
+
+  @Test
+  public void parseStbl_stscEntryCountExceedsBoxSize_throwsParserException() {
+    Track track = createSimpleAudioTrack();
+    Mp4Box.ContainerBox stblBox = new Mp4Box.ContainerBox(Mp4Box.TYPE_stbl, /* endPosition= */ 0);
+    stblBox.add(createFullBox(Mp4Box.TYPE_stsz, 100, 1));
+    stblBox.add(createFullBox(Mp4Box.TYPE_stco, 1, 0));
+    // Declares 0x10000003 stsc entries, but box only holds 1 entry.
+    stblBox.add(createFullBox(Mp4Box.TYPE_stsc, 0x10000003, 1, 1, 1));
+    stblBox.add(createFullBox(Mp4Box.TYPE_stts, 1, 1, 1024));
+
+    ParserException exception =
+        assertThrows(
+            ParserException.class,
+            () ->
+                BoxParser.parseStbl(
+                    track, stblBox, new GaplessInfoHolder(), /* omitTrackSampleTable= */ false));
+
+    assertThat(exception.contentIsMalformed).isTrue();
+  }
+
+  @Test
+  public void parseStbl_nonEmptyStcoWithEmptyStsc_throwsParserException() {
+    Track track = createSimpleAudioTrack();
+    Mp4Box.ContainerBox stblBox = new Mp4Box.ContainerBox(Mp4Box.TYPE_stbl, /* endPosition= */ 0);
+    stblBox.add(createFullBox(Mp4Box.TYPE_stsz, 100, 1));
+    stblBox.add(createFullBox(Mp4Box.TYPE_stco, 1, 0));
+    stblBox.add(createFullBox(Mp4Box.TYPE_stsc, 0));
+    stblBox.add(createFullBox(Mp4Box.TYPE_stts, 1, 1, 1024));
+
+    ParserException exception =
+        assertThrows(
+            ParserException.class,
+            () ->
+                BoxParser.parseStbl(
+                    track, stblBox, new GaplessInfoHolder(), /* omitTrackSampleTable= */ false));
+
+    assertThat(exception.contentIsMalformed).isTrue();
+  }
+
+  @Test
+  public void parseStbl_stscNonMonotonicFirstChunk_clampsUsingActiveRun() throws Exception {
+    Track track = createSimpleAudioTrack();
+    Mp4Box.ContainerBox stblBox = new Mp4Box.ContainerBox(Mp4Box.TYPE_stbl, /* endPosition= */ 0);
+    stblBox.add(createFullBox(Mp4Box.TYPE_stsz, 100, 10));
+    stblBox.add(createFullBox(Mp4Box.TYPE_stco, 2, 1000, 2000));
+    // Second entry repeats first_chunk=1, so chunk 2 keeps the active run (2 samples/chunk).
+    stblBox.add(createFullBox(Mp4Box.TYPE_stsc, 2, 1, 2, 1, 1, 5, 1));
+    stblBox.add(createFullBox(Mp4Box.TYPE_stts, 1, 4, 1000));
+
+    TrackSampleTable sampleTable =
+        BoxParser.parseStbl(
+            track, stblBox, new GaplessInfoHolder(), /* omitTrackSampleTable= */ false);
+
+    assertThat(sampleTable.sampleCount).isEqualTo(4);
+    assertThat(sampleTable.offsets).isEqualTo(new long[] {1000, 1100, 2000, 2100});
+  }
+
+  @Test
   public void parseTrackReference_withEmptyPayload_returnsNull() {
     byte[] emptyRndrBytes = BoxUtils.wrapIntoBox("rndr");
     Mp4Box.LeafBox rndrBox =
@@ -991,6 +1911,14 @@ public final class BoxParserTest {
     Mp4TrackReferenceData trackReference = BoxParser.parseTrackReference(rndrBox);
 
     assertThat(trackReference).isNull();
+  }
+
+  private static Track createSimpleAudioTrack() {
+    return new Track.Builder()
+        .setType(C.TRACK_TYPE_AUDIO)
+        .setTimescale(48_000)
+        .setFormat(new Format.Builder().setSampleMimeType(MimeTypes.AUDIO_AAC).build())
+        .build();
   }
 
   private static byte[] createSetuPayload(byte[] identifier) {

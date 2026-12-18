@@ -23,7 +23,6 @@ import androidx.media3.common.video.DefaultImagePlanesFrame;
 import androidx.media3.common.video.DefaultImagePlanesFrame.DefaultPlane;
 import androidx.media3.common.video.Frame;
 import androidx.media3.common.video.ImagePlanesFrame;
-import androidx.media3.common.video.ReleaseCallback;
 import com.google.common.collect.ImmutableList;
 import java.nio.ByteBuffer;
 import java.util.Map;
@@ -55,7 +54,7 @@ import java.util.concurrent.Executor;
       Format format,
       Map<String, Object> metadata,
       Executor releaseExecutor,
-      ReleaseCallback onFrameReleased) {
+      Runnable onFrameReleased) {
     ImagePlanesFrame.Plane plane =
         new DefaultPlane(
             bitmapBuffer.duplicate(),

@@ -28,6 +28,7 @@ import android.os.Process;
 import androidx.annotation.IntDef;
 import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.C;
+import androidx.media3.common.Flags;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.util.Clock;
 import androidx.media3.common.util.HandlerWrapper;
@@ -273,12 +274,10 @@ public final class DefaultPreloadManager
      * @return This builder.
      * @throws IllegalStateException If {@link #build()}, {@link #buildExoPlayer()} or {@link
      *     #buildExoPlayer(ExoPlayer.Builder)} has already been called.
-     * @throws IllegalArgumentException If {@code bandwidthMeter} is {@link BandwidthMeter#NO_OP}.
      */
     @CanIgnoreReturnValue
     public Builder setBandwidthMeter(BandwidthMeter bandwidthMeter) {
       checkState(!buildCalled && !buildExoPlayerCalled);
-      checkArgument(bandwidthMeter != BandwidthMeter.NO_OP);
       this.bandwidthMeterSupplier = () -> bandwidthMeter;
       return this;
     }
@@ -625,6 +624,9 @@ public final class DefaultPreloadManager
      * Sets the index of the current playing media.
      *
      * @param currentPlayingIndex The index of current playing media.
+     * @throws IllegalStateException If this comparator is attached to a {@link
+     *     DefaultPreloadManager} and this method is called from {@link
+     *     TargetPreloadStatusControl#getTargetPreloadStatus}.
      */
     public final void setCurrentPlayingIndex(int currentPlayingIndex) {
       if (currentPlayingIndex != this.currentPlayingIndex) {
@@ -716,8 +718,11 @@ public final class DefaultPreloadManager
    * Sets the index of the current playing media.
    *
    * @param currentPlayingIndex The index of current playing media.
+   * @throws IllegalStateException If this method is called from {@link
+   *     TargetPreloadStatusControl#getTargetPreloadStatus}.
    */
   public void setCurrentPlayingIndex(int currentPlayingIndex) {
+    verifyNotQueryingTargetPreloadStatus();
     SimpleRankingDataComparator rankingDataComparator =
         (SimpleRankingDataComparator) this.rankingDataComparator;
     rankingDataComparator.setCurrentPlayingIndex(currentPlayingIndex);
@@ -744,6 +749,10 @@ public final class DefaultPreloadManager
         (PreloadMediaSourceHolder) mediaSourceHolder;
     PreloadMediaSource preloadMediaSource = preloadMediaSourceHolder.getMediaSource();
     maybeClearPreloadMediaSource(preloadMediaSource, targetPreloadStatus);
+    if (targetPreloadStatus.stage != PreloadStatus.STAGE_SPECIFIED_RANGE_CACHED
+        && preloadMediaSourceHolder.preCacheHelper != null) {
+      preloadMediaSourceHolder.preCacheHelper.stop();
+    }
     if (targetPreloadStatus.equals(PreloadStatus.PRELOAD_STATUS_NOT_PRELOADED)) {
       onSkipped(
           preloadMediaSource,
@@ -773,8 +782,33 @@ public final class DefaultPreloadManager
       // content on disk may still persist. All data will be removed only when this media is
       // removed from DefaultPreloadManager (unless setRemoveCachedContentOnSourceRelease(false)
       // is set).
-      preloadMediaSource.clear();
+      preloadMediaSource.clearAsync();
+    } else if (Flags.isEnabled(Flags.FLAG_CLEAR_PRELOAD_PERIOD_ON_DOWNGRADE)
+        && targetPreloadStatus.stage == PreloadStatus.STAGE_TRACKS_SELECTED) {
+      // Clear only if samples were already loaded after track selection, so sources already at
+      // STAGE_TRACKS_SELECTED keep their prepared MediaPeriod without re-preparing.
+      preloadMediaSource.clearIfLoadedAsync();
     }
+  }
+
+  @Override
+  /* package */ void stopMediaSourceHolder(MediaSourceHolder mediaSourceHolder) {
+    if (releaseCalled) {
+      return;
+    }
+    checkArgument(mediaSourceHolder instanceof PreloadMediaSourceHolder);
+    PreloadMediaSourceHolder preloadMediaSourceHolder =
+        (PreloadMediaSourceHolder) mediaSourceHolder;
+    if (preloadMediaSourceHolder.preCacheHelper != null) {
+      preloadMediaSourceHolder.preCacheHelper.stop();
+    }
+    preloadMediaSourceHolder.getMediaSource().stop();
+  }
+
+  @Override
+  /* package */ void clearMediaSourceHolder(MediaSourceHolder mediaSourceHolder) {
+    checkArgument(mediaSourceHolder instanceof PreloadMediaSourceHolder);
+    ((PreloadMediaSourceHolder) mediaSourceHolder).getMediaSource().clearAsync();
   }
 
   @Override
@@ -951,15 +985,12 @@ public final class DefaultPreloadManager
 
     @Override
     public boolean onLoadingUnableToContinue(PreloadMediaSource mediaSource) {
-      @Nullable MediaSourceHolder sourceHolder = getMediaSourceHolderToClear();
-      if (sourceHolder != null) {
-        PreloadMediaSource lowestPriorityPreloadMediaSource =
-            (PreloadMediaSource) sourceHolder.getMediaSource();
-        lowestPriorityPreloadMediaSource.clear();
-        DefaultPreloadManager.this.onSourceCleared();
-        return true;
-      }
-      return false;
+      int minStageForLoading =
+          mediaSource.isLoadingAfterTracksSelected()
+              ? PreloadStatus.STAGE_TRACKS_SELECTED
+              : PreloadStatus.STAGE_SOURCE_PREPARED;
+      return clearMediaSourceHolderIfCurrentlyPreloading(
+          mediaSource, status -> status.stage > minStageForLoading);
     }
 
     private boolean continueOrCompletePreloading(

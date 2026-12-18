@@ -1714,7 +1714,7 @@ public final class DefaultGlFrameProcessorTest {
                 .setPixelFormat(PixelFormat.RGBA_8888)
                 .build(),
             /* releaseExecutor= */ Runnable::run,
-            /* releaseCallback= */ unused -> {})
+            /* releaseCallback= */ () -> {})
         .setMetadata(createFrameMetadata(/* sequenceIndex= */ 0, itemEffect))
         .build();
   }

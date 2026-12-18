@@ -111,6 +111,9 @@ fun Player(player: Player?, modifier: Modifier = Modifier) {
  * @param bottomControls A composable aligned with [Alignment.BottomCenter].
  * @param errorOverlay Slot for the error message overlay. Defaults to
  *   [PlayerDefaults.ErrorOverlay].
+ * @param ads Optional composable slot for ad UI overlays (for example,
+ *   [androidx.media3.ui.compose.AdOverlay]), laid out to match the full bounds of [Player] above
+ *   the [ContentFrame] and below [errorOverlay] and the playback controls.
  */
 @ExperimentalApi // TODO: b/490015547 - Move to stable/unstable
 @Composable
@@ -140,6 +143,8 @@ fun Player(
   },
   bottomControls: (@Composable BoxScope.() -> Unit)? = { PlayerDefaults.BottomControls(player) },
   errorOverlay: (@Composable BoxScope.() -> Unit)? = { PlayerDefaults.ErrorOverlay(player) },
+  // TODO(b/589687928): Provide a default ads composable in PlayerDefaults.
+  ads: (@Composable BoxScope.() -> Unit)? = null,
 ) {
   PlayerImpl(
     player,
@@ -156,6 +161,7 @@ fun Player(
     centerControls,
     bottomControls,
     errorOverlay,
+    ads,
   )
 }
 
@@ -186,6 +192,7 @@ private fun PlayerImpl(
   },
   bottomControls: (@Composable BoxScope.() -> Unit)? = { PlayerDefaults.BottomControls(player) },
   errorOverlay: (@Composable BoxScope.() -> Unit)? = { PlayerDefaults.ErrorOverlay(player) },
+  ads: (@Composable BoxScope.() -> Unit)? = null,
 ) {
   val topControlsFocus = remember { FocusRequester() }
   val centerControlsFocus = remember { FocusRequester() }
@@ -206,6 +213,11 @@ private fun PlayerImpl(
       subtitles = subtitles,
       shutter = shutter,
     )
+
+    // TODO(b/384890980): Apply SIMID insets and coordinate focus during ads.
+    if (ads != null) {
+      Box(Modifier.matchParentSize()) { ads() }
+    }
 
     // Error overlay should not cover the controls that can be used to recover from the error
     Box(

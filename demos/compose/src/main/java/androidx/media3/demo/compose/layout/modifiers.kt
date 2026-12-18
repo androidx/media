@@ -147,6 +147,7 @@ internal fun Modifier.playerGestures(
   var isFastForwarding by remember { mutableStateOf(false) }
   val focusRequester = remember { FocusRequester() }
   val currentOnZoomStart by rememberUpdatedState(onZoomStart)
+  val currentOnToggleControls by rememberUpdatedState(onToggleControls)
 
   return this.focusRequester(focusRequester)
     .focusable()
@@ -189,7 +190,7 @@ internal fun Modifier.playerGestures(
         }
 
         detectTapGestures(
-          onTap = { onToggleControls() },
+          onTap = { currentOnToggleControls() },
           onDoubleTap = { offset ->
             when {
               seekBackActionArea(offset) -> {

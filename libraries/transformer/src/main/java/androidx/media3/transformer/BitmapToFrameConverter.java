@@ -22,7 +22,6 @@ import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.video.DefaultHardwareBufferFrame;
 import androidx.media3.common.video.Frame;
-import androidx.media3.common.video.ReleaseCallback;
 import java.nio.ByteBuffer;
 import java.util.Map;
 import java.util.concurrent.Executor;
@@ -58,7 +57,7 @@ import org.jspecify.annotations.Nullable;
       Format format,
       Map<String, Object> metadata,
       Executor releaseExecutor,
-      ReleaseCallback onFrameReleased) {
+      Runnable onFrameReleased) {
     checkState(!isClosed);
     @Nullable T value = cachedValue;
     if (value != null
@@ -98,7 +97,6 @@ import org.jspecify.annotations.Nullable;
     }
     isClosed = true;
     flush();
-    onClose();
   }
 
   /** Creates the cached representation for {@code bitmap}. */
@@ -115,14 +113,11 @@ import org.jspecify.annotations.Nullable;
       Format format,
       Map<String, Object> metadata,
       Executor releaseExecutor,
-      ReleaseCallback onFrameReleased);
+      Runnable onFrameReleased);
 
   /**
    * Releases the converter's cached reference to {@code cachedValue}; previously created frames may
    * still be in use.
    */
   protected void releaseCachedValue(T cachedValue) {}
-
-  /** Releases subclass resources after {@link #close()} flushes any cached state. */
-  protected void onClose() {}
 }

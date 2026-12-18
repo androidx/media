@@ -28,7 +28,6 @@ import static org.mockito.Mockito.when;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
-import org.jspecify.annotations.Nullable;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
@@ -112,9 +111,9 @@ public final class SharedStateReferenceCounterTest {
       throws Exception {
     CountDownLatch callbackLatch = new CountDownLatch(1);
     FakeReleaseCallback fakeCallback = new FakeReleaseCallback();
-    ReleaseCallback callback =
-        fence -> {
-          fakeCallback.release(fence);
+    Runnable callback =
+        () -> {
+          fakeCallback.run();
           callbackLatch.countDown();
         };
     SyncFenceWrapper mockReleaseFence = mock(SyncFenceWrapper.class);
@@ -139,9 +138,9 @@ public final class SharedStateReferenceCounterTest {
           throws Exception {
     CountDownLatch callbackLatch = new CountDownLatch(1);
     FakeReleaseCallback fakeCallback = new FakeReleaseCallback();
-    ReleaseCallback callback =
-        fence -> {
-          fakeCallback.release(fence);
+    Runnable callback =
+        () -> {
+          fakeCallback.run();
           callbackLatch.countDown();
         };
     SyncFenceWrapper mockTimedOutFence = mock(SyncFenceWrapper.class);
@@ -238,11 +237,11 @@ public final class SharedStateReferenceCounterTest {
     assertThat(callback.getReleaseCount()).isEqualTo(1);
   }
 
-  private static final class FakeReleaseCallback implements ReleaseCallback {
+  private static final class FakeReleaseCallback implements Runnable {
     private final AtomicInteger releaseCount = new AtomicInteger();
 
     @Override
-    public void release(@Nullable SyncFenceWrapper releaseFence) {
+    public void run() {
       releaseCount.incrementAndGet();
     }
 

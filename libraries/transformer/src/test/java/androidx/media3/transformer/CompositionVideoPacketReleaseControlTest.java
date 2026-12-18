@@ -720,6 +720,17 @@ public class CompositionVideoPacketReleaseControlTest {
   }
 
   @Test
+  public void close_withQueuedPacket_releasesPacket() {
+    ImmutableList<AsyncFrame> packet =
+        createPacket(/* presentationTimeUs= */ 100_000, /* sequencePresentationTimeUs= */ 100_000);
+    compositionVideoPacketReleaseControl.queue(packet);
+
+    compositionVideoPacketReleaseControl.close();
+
+    assertThat(releasedFrameTimestamps).containsExactly(100_000L);
+  }
+
+  @Test
   public void onRender_whenTryAgainLater_doesNotCallOnFrameReleasedIsFirstFrame()
       throws ExoPlaybackException {
     videoFrameReleaseControl.onStreamChanged(RELEASE_FIRST_FRAME_WHEN_STARTED);
@@ -1073,7 +1084,7 @@ public class CompositionVideoPacketReleaseControlTest {
         new DefaultHardwareBufferFrame.Builder(
                 checkNotNull(placeholderBuffer),
                 directExecutor(),
-                releaseFence -> releasedFrameTimestamps.add(presentationTimeUs))
+                /* releaseCallback= */ () -> releasedFrameTimestamps.add(presentationTimeUs))
             .setContentTimeUs(sequencePresentationTimeUs)
             .setMetadata(
                 ImmutableMap.of(
@@ -1094,7 +1105,7 @@ public class CompositionVideoPacketReleaseControlTest {
                 ImmutableList.of(plane),
                 IMAGE_PLANES_FORMAT,
                 directExecutor(),
-                releaseFence -> releasedFrameTimestamps.add(presentationTimeUs))
+                /* releaseCallback= */ () -> releasedFrameTimestamps.add(presentationTimeUs))
             .setContentTimeUs(sequencePresentationTimeUs)
             .setMetadata(
                 ImmutableMap.of(

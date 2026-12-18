@@ -86,10 +86,6 @@ public class ImageAssetLoaderTest {
             context,
             new DataSourceBitmapLoader.Builder(ApplicationProvider.getApplicationContext()).build())
         .createAssetLoader(
-            editedMediaItem,
-            Looper.myLooper(),
-            listener,
-            new CompositionSettings(
-                Composition.HDR_MODE_KEEP_HDR, /* retainHdrFromUltraHdrImage= */ false));
+            editedMediaItem, Looper.myLooper(), listener, CompositionSettings.DEFAULT);
   }
 }

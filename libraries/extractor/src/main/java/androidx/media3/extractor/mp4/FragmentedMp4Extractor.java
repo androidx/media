@@ -485,6 +485,7 @@ public class FragmentedMp4Extractor implements Extractor {
       TrackBundle bundle =
           new TrackBundle(
               extractorOutput.track(0, sideloadedTrack.type),
+              /* extractorTrackId= */ 0,
               new TrackSampleTable(
                   sideloadedTrack,
                   /* offsets= */ new long[0],
@@ -851,6 +852,7 @@ public class FragmentedMp4Extractor implements Extractor {
         TrackBundle trackBundle =
             new TrackBundle(
                 output,
+                /* extractorTrackId= */ i,
                 sampleTable,
                 getDefaultSampleValues(defaultSampleValuesArray, track.id),
                 formatBuilder.build());
@@ -1103,6 +1105,12 @@ public class FragmentedMp4Extractor implements Extractor {
       @Flags int flags,
       byte[] extendedTypeScratch)
       throws ParserException {
+    // Mark all tracks as in-fragment so tracks absent from this moof do not replay initial moov
+    // samples after a seek.
+    int trackBundlesSize = trackBundles.size();
+    for (int i = 0; i < trackBundlesSize; i++) {
+      trackBundles.valueAt(i).currentlyInFragment = true;
+    }
     int moofContainerChildrenSize = moof.containerChildren.size();
     for (int i = 0; i < moofContainerChildrenSize; i++) {
       ContainerBox child = moof.containerChildren.get(i);
@@ -2154,6 +2162,8 @@ public class FragmentedMp4Extractor implements Extractor {
 
     SparseArray<long[]> trackTimesUs = new SparseArray<>();
     SparseArray<long[]> trackOffsets = new SparseArray<>();
+    int firstVideoTrackId = C.INDEX_UNSET;
+    int firstAudioTrackId = C.INDEX_UNSET;
 
     while (mfra.bytesLeft() >= Mp4Box.HEADER_SIZE) {
       int boxStartPosition = mfra.getPosition();
@@ -2187,7 +2197,8 @@ public class FragmentedMp4Extractor implements Extractor {
         int version = BoxParser.parseFullBoxVersion(versionAndFlags);
         int trackId = mfra.readInt();
 
-        TrackBundle trackBundle = trackBundles.get(trackId);
+        @Nullable TrackBundle trackBundle =
+            sideloadedTrack != null ? trackBundles.valueAt(0) : trackBundles.get(trackId);
         if (trackBundle == null) {
           mfra.setPosition((int) (boxStartPosition + actualBoxSize));
           continue;
@@ -2208,14 +2219,14 @@ public class FragmentedMp4Extractor implements Extractor {
                 + (lengthSizeOfTrunNum + 1)
                 + (lengthSizeOfSampleNum + 1);
 
-        if (numberOfEntry * entrySize > mfra.bytesLeft()) {
+        if (numberOfEntry == 0 || numberOfEntry * entrySize > mfra.bytesLeft()) {
           mfra.setPosition((int) (boxStartPosition + actualBoxSize));
           continue;
         }
 
         long[] timesUs = new long[(int) numberOfEntry];
         long[] offsets = new long[(int) numberOfEntry];
-
+        int entryCount = 0;
         for (int i = 0; i < (int) numberOfEntry; i++) {
           long time = version == 1 ? mfra.readUnsignedLongToLong() : mfra.readUnsignedInt();
           long moofOffset = version == 1 ? mfra.readUnsignedLongToLong() : mfra.readUnsignedInt();
@@ -2223,14 +2234,32 @@ public class FragmentedMp4Extractor implements Extractor {
           mfra.skipBytes(
               (lengthSizeOfTrafNum + 1) + (lengthSizeOfTrunNum + 1) + (lengthSizeOfSampleNum + 1));
 
-          timesUs[i] =
+          long timeUs =
               timescale != C.TIME_UNSET
                   ? Util.scaleLargeTimestamp(time, C.MICROS_PER_SECOND, timescale)
                   : time;
-          offsets[i] = moofOffset;
+          // Keep timestamps strictly increasing for binary search (skip out-of-order B-frames).
+          if (entryCount == 0 || timeUs > timesUs[entryCount - 1]) {
+            timesUs[entryCount] = timeUs;
+            offsets[entryCount] = moofOffset;
+            entryCount++;
+          }
         }
-        trackTimesUs.put(trackId, timesUs);
-        trackOffsets.put(trackId, offsets);
+        if (entryCount < timesUs.length) {
+          timesUs = Arrays.copyOf(timesUs, entryCount);
+          offsets = Arrays.copyOf(offsets, entryCount);
+        }
+        int extractorTrackId = trackBundle.extractorTrackId;
+        trackTimesUs.put(extractorTrackId, timesUs);
+        trackOffsets.put(extractorTrackId, offsets);
+        @C.TrackType int trackType = trackBundle.moovSampleTable.track.type;
+        if (trackType == C.TRACK_TYPE_VIDEO
+            && (firstVideoTrackId == C.INDEX_UNSET || extractorTrackId < firstVideoTrackId)) {
+          firstVideoTrackId = extractorTrackId;
+        } else if (trackType == C.TRACK_TYPE_AUDIO
+            && (firstAudioTrackId == C.INDEX_UNSET || extractorTrackId < firstAudioTrackId)) {
+          firstAudioTrackId = extractorTrackId;
+        }
       }
       mfra.setPosition((int) (boxStartPosition + actualBoxSize));
     }
@@ -2241,21 +2270,6 @@ public class FragmentedMp4Extractor implements Extractor {
       return;
     }
 
-    int firstVideoTrackId = C.INDEX_UNSET;
-    int firstAudioTrackId = C.INDEX_UNSET;
-    for (int i = 0; i < trackTimesUs.size(); i++) {
-      int trackId = trackTimesUs.keyAt(i);
-      TrackBundle trackBundle = trackBundles.get(trackId);
-      if (trackBundle == null) {
-        continue;
-      }
-      int trackType = trackBundle.moovSampleTable.track.type;
-      if (firstVideoTrackId == C.INDEX_UNSET && trackType == C.TRACK_TYPE_VIDEO) {
-        firstVideoTrackId = trackId;
-      } else if (firstAudioTrackId == C.INDEX_UNSET && trackType == C.TRACK_TYPE_AUDIO) {
-        firstAudioTrackId = trackId;
-      }
-    }
     int primaryTrackId =
         firstVideoTrackId != C.INDEX_UNSET
             ? firstVideoTrackId
@@ -2293,6 +2307,13 @@ public class FragmentedMp4Extractor implements Extractor {
         int primaryTrackId) {
       this.trackTimesUs = trackTimesUs;
       this.trackOffsets = trackOffsets;
+      if (durationUs != C.TIME_UNSET) {
+        for (int i = 0; i < trackTimesUs.size(); i++) {
+          // Ensure duration covers all indexed fragment start times.
+          long[] timesUs = trackTimesUs.valueAt(i);
+          durationUs = max(durationUs, timesUs[timesUs.length - 1]);
+        }
+      }
       this.durationUs = durationUs;
       this.firstMediaDataPosition = firstMediaDataPosition;
       this.primaryTrackId = primaryTrackId;
@@ -2333,15 +2354,22 @@ public class FragmentedMp4Extractor implements Extractor {
         }
       }
 
-      // If the requested time is before the first indexed fragment, jump to the absolute start of
-      // the media data.
-      if (timesUs.length == 0 || timeUs < timesUs[0]) {
-        return new SeekMap.SeekPoints(new SeekPoint(0, firstMediaDataPosition));
+      // Before the first indexed fragment, start from the beginning of media data.
+      if (timeUs < timesUs[0]) {
+        SeekPoint startSeekPoint = new SeekPoint(0, firstMediaDataPosition);
+        return timeUs <= 0
+            ? new SeekMap.SeekPoints(startSeekPoint)
+            : new SeekMap.SeekPoints(startSeekPoint, new SeekPoint(timesUs[0], offsets[0]));
       }
 
       int index =
           Util.binarySearchFloor(timesUs, timeUs, /* inclusive= */ true, /* stayInBounds= */ true);
-      return new SeekMap.SeekPoints(new SeekPoint(timesUs[index], offsets[index]));
+      SeekPoint seekPoint = new SeekPoint(timesUs[index], offsets[index]);
+      if (seekPoint.timeUs >= timeUs || index == timesUs.length - 1) {
+        return new SeekMap.SeekPoints(seekPoint);
+      }
+      SeekPoint nextSeekPoint = new SeekPoint(timesUs[index + 1], offsets[index + 1]);
+      return new SeekMap.SeekPoints(seekPoint, nextSeekPoint);
     }
   }
 
@@ -2361,6 +2389,7 @@ public class FragmentedMp4Extractor implements Extractor {
     public int currentTrackRunIndex;
     public int firstSampleToOutputIndex;
 
+    private final int extractorTrackId;
     private final ParsableByteArray encryptionSignalByte;
     private final ParsableByteArray defaultInitializationVector;
 
@@ -2376,10 +2405,12 @@ public class FragmentedMp4Extractor implements Extractor {
 
     public TrackBundle(
         TrackOutput output,
+        int extractorTrackId,
         TrackSampleTable moovSampleTable,
         DefaultSampleValues defaultSampleValues,
         Format baseFormat) {
       this.output = output;
+      this.extractorTrackId = extractorTrackId;
       this.moovSampleTable = moovSampleTable;
       this.defaultSampleValues = defaultSampleValues;
       this.baseFormat = baseFormat;

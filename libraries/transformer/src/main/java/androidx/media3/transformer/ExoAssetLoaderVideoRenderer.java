@@ -19,7 +19,6 @@ import static androidx.media3.transformer.TransformerUtil.getDecoderOutputColor;
 import static androidx.media3.transformer.TransformerUtil.getNextExpectedFrameTimestampUs;
 import static com.google.common.base.Preconditions.checkNotNull;
 
-import android.graphics.ImageFormat;
 import android.media.MediaCodec;
 import android.media.metrics.LogSessionId;
 import androidx.media3.common.C;
@@ -53,7 +52,7 @@ import org.jspecify.annotations.Nullable;
   private final boolean flattenForSlowMotion;
   private final Codec.DecoderFactory decoderFactory;
   private final @Composition.HdrMode int hdrMode;
-  private final boolean decodeVideoToYuv420;
+  private final int videoDecoderOutputPixelFormat;
   private final List<Long> decodeOnlyPresentationTimestamps;
 
   /** The metadata of the frames queued to the decoder. */
@@ -72,7 +71,7 @@ import org.jspecify.annotations.Nullable;
       boolean flattenForSlowMotion,
       Codec.DecoderFactory decoderFactory,
       @Composition.HdrMode int hdrMode,
-      boolean decodeVideoToYuv420,
+      int videoDecoderOutputPixelFormat,
       TransformerMediaClock mediaClock,
       AssetLoader.Listener assetLoaderListener,
       @Nullable LogSessionId logSessionId,
@@ -81,7 +80,7 @@ import org.jspecify.annotations.Nullable;
     this.flattenForSlowMotion = flattenForSlowMotion;
     this.decoderFactory = decoderFactory;
     this.hdrMode = hdrMode;
-    this.decodeVideoToYuv420 = decodeVideoToYuv420;
+    this.videoDecoderOutputPixelFormat = videoDecoderOutputPixelFormat;
     this.logSessionId = logSessionId;
     decodeOnlyPresentationTimestamps = new ArrayList<>();
     pendingFrameMetadata = new FrameMetadataQueue();
@@ -182,8 +181,8 @@ import org.jspecify.annotations.Nullable;
         ColorInfo.isTransferHdr(inputFormat.colorInfo)
             && hdrMode == Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_MEDIACODEC;
     Format decoderInputFormat =
-        decodeVideoToYuv420
-            ? inputFormat.buildUpon().setPixelFormat(ImageFormat.YUV_420_888).build()
+        videoDecoderOutputPixelFormat != Format.NO_VALUE
+            ? inputFormat.buildUpon().setPixelFormat(videoDecoderOutputPixelFormat).build()
             : inputFormat;
     decoder =
         decoderFactory.createForVideoDecoding(

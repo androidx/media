@@ -15,9 +15,20 @@
  */
 package androidx.media3.common.text;
 
+import static androidx.media3.test.utils.truth.SpannedSubject.assertThat;
 import static com.google.common.truth.Truth.assertThat;
 
+import android.content.res.ColorStateList;
+import android.graphics.Color;
 import android.graphics.Rect;
+import android.graphics.Typeface;
+import android.text.Layout;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.style.AbsoluteSizeSpan;
+import android.text.style.RelativeSizeSpan;
+import android.text.style.TextAppearanceSpan;
+import android.text.style.UnderlineSpan;
 import com.google.common.collect.ImmutableList;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import java.util.ArrayList;
@@ -29,6 +40,8 @@ import org.robolectric.RobolectricTestParameterInjector;
 /** Tests for {@link CueUtil}. */
 @RunWith(RobolectricTestParameterInjector.class)
 public final class CueUtilTest {
+
+  private final Cue styledCue = buildStyledCue();
 
   @Test
   public void resolveTextSize_withAbsoluteType_returnsTextSizeDirectly() {
@@ -301,5 +314,215 @@ public final class CueUtilTest {
 
   private static Rect toRect(ImmutableList<Integer> bounds) {
     return new Rect(bounds.get(0), bounds.get(1), bounds.get(2), bounds.get(3));
+  }
+
+  @Test
+  public void removeEmbeddedStyling_removesStylingAndKeepsOtherPropertiesAndSpans() {
+    Cue strippedCue = CueUtil.removeEmbeddedStyling(styledCue);
+
+    Spanned originalText = (Spanned) styledCue.text;
+    Spanned strippedText = (Spanned) strippedCue.text;
+
+    // Assert all non styling properties and spans are kept
+    assertThat(strippedCue.textAlignment).isEqualTo(styledCue.textAlignment);
+    assertThat(strippedCue.multiRowAlignment).isEqualTo(styledCue.multiRowAlignment);
+    assertThat(strippedCue.line).isEqualTo(styledCue.line);
+    assertThat(strippedCue.lineType).isEqualTo(styledCue.lineType);
+    assertThat(strippedCue.position).isEqualTo(styledCue.position);
+    assertThat(strippedCue.positionAnchor).isEqualTo(styledCue.positionAnchor);
+    assertThat(strippedCue.textSize).isEqualTo(Cue.DIMEN_UNSET);
+    assertThat(strippedCue.textSizeType).isEqualTo(Cue.TYPE_UNSET);
+    assertThat(strippedCue.size).isEqualTo(styledCue.size);
+    assertThat(strippedCue.verticalType).isEqualTo(styledCue.verticalType);
+    assertThat(strippedCue.shearDegrees).isEqualTo(styledCue.shearDegrees);
+    TextEmphasisSpan expectedTextEmphasisSpan =
+        originalText.getSpans(0, originalText.length(), TextEmphasisSpan.class)[0];
+    assertThat(strippedText)
+        .hasTextEmphasisSpanBetween(
+            originalText.getSpanStart(expectedTextEmphasisSpan),
+            originalText.getSpanEnd(expectedTextEmphasisSpan));
+    RubySpan expectedRubySpan = originalText.getSpans(0, originalText.length(), RubySpan.class)[0];
+    assertThat(strippedText)
+        .hasRubySpanBetween(
+            originalText.getSpanStart(expectedRubySpan), originalText.getSpanEnd(expectedRubySpan))
+        .withTextAndPosition(expectedRubySpan.rubyText, expectedRubySpan.position);
+    HorizontalTextInVerticalContextSpan expectedHorizontalTextInVerticalContextSpan =
+        originalText
+            .getSpans(0, originalText.length(), HorizontalTextInVerticalContextSpan.class)[0];
+    assertThat(strippedText)
+        .hasHorizontalTextInVerticalContextSpanBetween(
+            originalText.getSpanStart(expectedHorizontalTextInVerticalContextSpan),
+            originalText.getSpanEnd(expectedHorizontalTextInVerticalContextSpan));
+
+    // Assert all styling properties and spans are removed
+    assertThat(strippedCue.windowColorSet).isFalse();
+    assertThat(strippedText).hasNoUnderlineSpanBetween(0, strippedText.length());
+    assertThat(strippedText).hasNoRelativeSizeSpanBetween(0, strippedText.length());
+    assertThat(strippedText).hasNoAbsoluteSizeSpanBetween(0, strippedText.length());
+  }
+
+  @Test
+  public void removeEmbeddedFontSizes_removesFontSizesAndKeepsOtherPropertiesAndSpans() {
+    Cue strippedCue = CueUtil.removeEmbeddedFontSizes(styledCue);
+
+    Spanned originalText = (Spanned) styledCue.text;
+    Spanned strippedText = (Spanned) strippedCue.text;
+
+    // Assert all non text-size properties and spans are kept
+    assertThat(strippedCue.textAlignment).isEqualTo(styledCue.textAlignment);
+    assertThat(strippedCue.multiRowAlignment).isEqualTo(styledCue.multiRowAlignment);
+    assertThat(strippedCue.line).isEqualTo(styledCue.line);
+    assertThat(strippedCue.lineType).isEqualTo(styledCue.lineType);
+    assertThat(strippedCue.position).isEqualTo(styledCue.position);
+    assertThat(strippedCue.positionAnchor).isEqualTo(styledCue.positionAnchor);
+    assertThat(strippedCue.size).isEqualTo(styledCue.size);
+    assertThat(strippedCue.windowColor).isEqualTo(styledCue.windowColor);
+    assertThat(strippedCue.windowColorSet).isEqualTo(styledCue.windowColorSet);
+    assertThat(strippedCue.verticalType).isEqualTo(styledCue.verticalType);
+    assertThat(strippedCue.shearDegrees).isEqualTo(styledCue.shearDegrees);
+    TextEmphasisSpan expectedTextEmphasisSpan =
+        originalText.getSpans(0, originalText.length(), TextEmphasisSpan.class)[0];
+    assertThat(strippedText)
+        .hasTextEmphasisSpanBetween(
+            originalText.getSpanStart(expectedTextEmphasisSpan),
+            originalText.getSpanEnd(expectedTextEmphasisSpan));
+    RubySpan expectedRubySpan = originalText.getSpans(0, originalText.length(), RubySpan.class)[0];
+    assertThat(strippedText)
+        .hasRubySpanBetween(
+            originalText.getSpanStart(expectedRubySpan), originalText.getSpanEnd(expectedRubySpan))
+        .withTextAndPosition(expectedRubySpan.rubyText, expectedRubySpan.position);
+    HorizontalTextInVerticalContextSpan expectedHorizontalTextInVerticalContextSpan =
+        originalText
+            .getSpans(0, originalText.length(), HorizontalTextInVerticalContextSpan.class)[0];
+    assertThat(strippedText)
+        .hasHorizontalTextInVerticalContextSpanBetween(
+            originalText.getSpanStart(expectedHorizontalTextInVerticalContextSpan),
+            originalText.getSpanEnd(expectedHorizontalTextInVerticalContextSpan));
+    UnderlineSpan expectedUnderlineSpan =
+        originalText.getSpans(0, originalText.length(), UnderlineSpan.class)[0];
+    assertThat(strippedText)
+        .hasUnderlineSpanBetween(
+            originalText.getSpanStart(expectedUnderlineSpan),
+            originalText.getSpanEnd(expectedUnderlineSpan));
+
+    // Assert the text-size properties and spans are removed
+    assertThat(strippedCue.textSize).isEqualTo(Cue.DIMEN_UNSET);
+    assertThat(strippedCue.textSizeType).isEqualTo(Cue.TYPE_UNSET);
+    assertThat(strippedText).hasNoRelativeSizeSpanBetween(0, strippedText.length());
+    assertThat(strippedText).hasNoAbsoluteSizeSpanBetween(0, strippedText.length());
+  }
+
+  @Test
+  public void removeEmbeddedStyling_doesNotModifyOriginalCueText() {
+    Spanned originalText = (Spanned) styledCue.text;
+    Object[] spansBefore = originalText.getSpans(0, originalText.length(), Object.class);
+
+    Cue unused = CueUtil.removeEmbeddedStyling(styledCue);
+
+    assertThat(originalText.getSpans(0, originalText.length(), Object.class))
+        .asList()
+        .containsExactlyElementsIn(spansBefore);
+  }
+
+  @Test
+  public void removeEmbeddedFontSizes_doesNotModifyOriginalCueText() {
+    Spanned originalText = (Spanned) styledCue.text;
+    Object[] spansBefore = originalText.getSpans(0, originalText.length(), Object.class);
+
+    Cue unused = CueUtil.removeEmbeddedFontSizes(styledCue);
+
+    assertThat(originalText.getSpans(0, originalText.length(), Object.class))
+        .asList()
+        .containsExactlyElementsIn(spansBefore);
+  }
+
+  @Test
+  public void removeEmbeddedFontSizes_keepsTextAppearanceSpan() {
+    SpannableString text = new SpannableString("Hello");
+    TextAppearanceSpan textAppearanceSpan =
+        new TextAppearanceSpan(
+            "serif",
+            Typeface.ITALIC,
+            /* size= */ 30,
+            ColorStateList.valueOf(Color.GREEN),
+            /* linkColor= */ null);
+    text.setSpan(textAppearanceSpan, 0, text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+    Cue cue = new Cue.Builder().setText(text).build();
+
+    Cue strippedCue = CueUtil.removeEmbeddedFontSizes(cue);
+
+    Spanned strippedText = (Spanned) strippedCue.text;
+    assertThat(strippedText.getSpans(0, strippedText.length(), Object.class))
+        .asList()
+        .containsExactly(textAppearanceSpan);
+  }
+
+  @Test
+  public void removeEmbeddedStyling_withUnstyledText_keepsText() {
+    Cue cue =
+        new Cue.Builder().setText("Plain").setTextSize(0.1f, Cue.TEXT_SIZE_TYPE_FRACTIONAL).build();
+
+    Cue strippedCue = CueUtil.removeEmbeddedStyling(cue);
+
+    assertThat(strippedCue.text.toString()).isEqualTo("Plain");
+    assertThat(strippedCue.textSize).isEqualTo(Cue.DIMEN_UNSET);
+  }
+
+  private static Cue buildStyledCue() {
+    SpannableString spanned =
+        new SpannableString("TextEmphasis おはよ Ruby ございます 123 Underline RelativeSize AbsoluteSize");
+    spanned.setSpan(
+        new TextEmphasisSpan(
+            TextEmphasisSpan.MARK_SHAPE_CIRCLE,
+            TextEmphasisSpan.MARK_FILL_FILLED,
+            TextAnnotation.POSITION_BEFORE),
+        "Text emphasis ".length(),
+        "Text emphasis おはよ".length(),
+        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+
+    spanned.setSpan(
+        new RubySpan("おはよ", TextAnnotation.POSITION_BEFORE),
+        "TextEmphasis おはよ Ruby ".length(),
+        "TextEmphasis おはよ Ruby ございます".length(),
+        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+
+    spanned.setSpan(
+        new HorizontalTextInVerticalContextSpan(),
+        "TextEmphasis おはよ Ruby ございます ".length(),
+        "TextEmphasis おはよ Ruby ございます 123".length(),
+        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+
+    spanned.setSpan(
+        new UnderlineSpan(),
+        "TextEmphasis おはよ Ruby ございます 123 ".length(),
+        "TextEmphasis おはよ Ruby ございます 123 Underline".length(),
+        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+
+    spanned.setSpan(
+        new RelativeSizeSpan(1f),
+        "TextEmphasis おはよ Ruby ございます 123 Underline ".length(),
+        "TextEmphasis おはよ Ruby ございます 123 Underline RelativeSize".length(),
+        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+
+    spanned.setSpan(
+        new AbsoluteSizeSpan(10),
+        "TextEmphasis おはよ Ruby ございます 123 Underline RelativeSize ".length(),
+        "TextEmphasis おはよ Ruby ございます 123 Underline RelativeSize AbsoluteSize".length(),
+        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+
+    return new Cue.Builder()
+        .setText(spanned)
+        .setTextAlignment(Layout.Alignment.ALIGN_CENTER)
+        .setMultiRowAlignment(Layout.Alignment.ALIGN_NORMAL)
+        .setLine(5, Cue.LINE_TYPE_NUMBER)
+        .setLineAnchor(Cue.ANCHOR_TYPE_END)
+        .setPosition(0.4f)
+        .setPositionAnchor(Cue.ANCHOR_TYPE_MIDDLE)
+        .setTextSize(0.2f, Cue.TEXT_SIZE_TYPE_FRACTIONAL)
+        .setSize(0.8f)
+        .setWindowColor(Color.CYAN)
+        .setVerticalType(Cue.VERTICAL_TYPE_RL)
+        .setShearDegrees(-15f)
+        .build();
   }
 }

@@ -28,16 +28,25 @@ import org.jspecify.annotations.Nullable;
 @UnstableApi
 public final class LibopusCodecInfo extends ExtensionCodecInfo {
 
+  // LINT.IfChange(codec_name)
   /** The codec name for the Libopus decoder. */
   public static final String NAME = "c2.media3.opus.libopus.decoder";
 
+  // LINT.ThenChange(../../../../../../../../exoplayer/src/main/java/androidx/media3/exoplayer/mediacodec/DefaultMediaCodecAdapterFactory.java:libopus_adapter_factory)
+
   private static final int MAX_CHANNEL_COUNT = 255;
 
+  // LINT.IfChange(constructor)
   /** Creates an instance. */
   @RestrictTo(LIBRARY_GROUP)
   public LibopusCodecInfo() {
     super(NAME, MimeTypes.AUDIO_OPUS);
   }
+
+  // LINT.ThenChange(
+  //     ../../../../../../../../exoplayer/proguard-rules.txt,
+  //
+  // ../../../../../../../../exoplayer/src/main/java/androidx/media3/exoplayer/mediacodec/MediaCodecUtil.java:libopus_extension_discovery)
 
   @Override
   public boolean isAudioSampleRateSupported(int sampleRate) {

@@ -22,6 +22,7 @@ import static org.junit.Assume.assumeTrue;
 
 import android.graphics.Bitmap;
 import android.hardware.HardwareBuffer;
+import android.hardware.SyncFence;
 import android.opengl.EGL14;
 import android.opengl.EGLContext;
 import android.opengl.EGLDisplay;
@@ -83,8 +84,7 @@ public final class GlUtilAndroidTest {
   @Test
   @SdkSuppress(minSdkVersion = 33)
   public void createSyncFences_onApi33OrHigher_returnsFencesIfSupported() throws Exception {
-    String extensions = EGL14.eglQueryString(eglDisplay, EGL14.EGL_EXTENSIONS);
-    assumeTrue(extensions != null && extensions.contains("EGL_ANDROID_native_fence_sync"));
+    assumeNativeFenceSyncSupported();
 
     ImmutableList<SyncFenceWrapper> syncFences =
         GlUtil.createSyncFences(/* count= */ 2, HardwareBufferJni.INSTANCE);
@@ -92,8 +92,40 @@ public final class GlUtilAndroidTest {
     try {
       assertThat(syncFences).hasSize(2);
       for (SyncFenceWrapper syncFence : syncFences) {
-        assertThat(syncFence.asSyncFence().isValid()).isTrue();
+        // EGL signals the fence once completing the GL commands queued before creating the fence.
+        assertThat(syncFence.awaitMs(/* timeoutMs= */ 500)).isTrue();
+        SyncFence nativeFence = syncFence.asSyncFence();
+        assertThat(nativeFence.isValid()).isTrue();
+        assertThat(syncFence.asSyncFence()).isSameInstanceAs(nativeFence);
       }
+    } finally {
+      for (SyncFenceWrapper syncFence : syncFences) {
+        syncFence.close();
+      }
+    }
+  }
+
+  @Test
+  @SdkSuppress(minSdkVersion = 33)
+  public void createSyncFences_onApi33CloseFirstSharedFence_keepsSecondUsable() throws Exception {
+    assumeNativeFenceSyncSupported();
+    ImmutableList<SyncFenceWrapper> syncFences =
+        GlUtil.createSyncFences(/* count= */ 2, HardwareBufferJni.INSTANCE);
+    try {
+      assertThat(syncFences).hasSize(2);
+      SyncFenceWrapper firstFence = syncFences.get(0);
+      SyncFence firstNativeFence = firstFence.asSyncFence();
+
+      firstFence.close();
+      firstFence.close();
+
+      assertThat(firstNativeFence.isValid()).isFalse();
+      assertThrows(IllegalStateException.class, firstFence::asSyncFence);
+      SyncFenceWrapper secondFence = syncFences.get(1);
+      // Closing the first shared wrapper (even repeatedly) must not destroy the underlying EGLSync
+      // for the second shared wrapper.
+      assertThat(secondFence.awaitMs(/* timeoutMs= */ 500)).isTrue();
+      assertThat(secondFence.asSyncFence().isValid()).isTrue();
     } finally {
       for (SyncFenceWrapper syncFence : syncFences) {
         syncFence.close();
@@ -313,6 +345,38 @@ public final class GlUtilAndroidTest {
       backgroundExecutor.awaitTermination(/* timeout= */ 5, SECONDS);
       syncFence.close();
     }
+  }
+
+  @Test
+  @SdkSuppress(minSdkVersion = 33)
+  public void createSyncFences_onApi33AwaitOnThreadWithoutEglContext_returnsTrue()
+      throws Exception {
+    assumeNativeFenceSyncSupported();
+    ImmutableList<SyncFenceWrapper> syncFences =
+        GlUtil.createSyncFences(/* count= */ 1, HardwareBufferJni.INSTANCE);
+    assertThat(syncFences).hasSize(1);
+    SyncFenceWrapper syncFence = syncFences.get(0);
+    ExecutorService backgroundExecutor = Executors.newSingleThreadExecutor();
+    try {
+      // EGL signals the fence once completing the GL commands queued before creating the fence.
+      Future<Boolean> signaled =
+          backgroundExecutor.submit(() -> {
+            boolean result = syncFence.awaitMs(/* timeoutMs= */ 500);
+            syncFence.close();
+            return result;
+          });
+
+      assertThat(signaled.get(/* timeout= */ 5, SECONDS)).isTrue();
+    } finally {
+      backgroundExecutor.shutdownNow();
+      backgroundExecutor.awaitTermination(/* timeout= */ 5, SECONDS);
+      syncFence.close();
+    }
+  }
+
+  private void assumeNativeFenceSyncSupported() {
+    String extensions = EGL14.eglQueryString(eglDisplay, EGL14.EGL_EXTENSIONS);
+    assumeTrue(extensions != null && extensions.contains("EGL_ANDROID_native_fence_sync"));
   }
 
   private static class ForwardingHardwareBufferNativeHelpers

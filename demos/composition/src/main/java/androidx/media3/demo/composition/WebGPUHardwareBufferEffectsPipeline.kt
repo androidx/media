@@ -566,6 +566,10 @@ private constructor(
       }
       inputWrappers.forEach { it.close() }
       outputWrapper.close()
+      outputAsyncFrame.acquireFence?.close()
+      for (inputAsyncFrame in inputAsyncFrames) {
+        inputAsyncFrame.acquireFence?.close()
+      }
     }
   }
 

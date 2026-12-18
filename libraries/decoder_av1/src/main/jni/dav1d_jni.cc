@@ -255,49 +255,16 @@ class ScopedDav1dPictureUnref {
   Dav1dPicture* const picture_;
 };
 
+struct ANativeWindowDeleter {
+  void operator()(ANativeWindow* window) const {
+    ANativeWindow_release(window);
+  }
+};
+
+using ScopedANativeWindow =
+    std::unique_ptr<ANativeWindow, ANativeWindowDeleter>;
+
 struct JniContext {
-  ~JniContext() {
-    if (native_window) {
-      ANativeWindow_release(native_window);
-    }
-  }
-
-  bool MaybeAcquireNativeWindow(JNIEnv* env, jobject new_surface) {
-    if (env->IsSameObject(surface, new_surface)) {
-      return true;
-    }
-    if (native_window) {
-      ANativeWindow_release(native_window);
-      native_window = nullptr;
-    }
-    if (surface) {
-      env->DeleteGlobalRef(surface);
-      surface = nullptr;
-    }
-    native_window_width = 0;
-    native_window_height = 0;
-    native_window_format = kImageFormatYV12;
-    native_window_dataspace = ADATASPACE_UNKNOWN;
-    if (new_surface == nullptr) {
-      LOGE("MaybeAcquireNativeWindow: new_surface is null.");
-      jni_status_code = kJniStatusRenderMaybeAcquireFailedError;
-      return false;
-    }
-    native_window = ANativeWindow_fromSurface(env, new_surface);
-    if (native_window == nullptr) {
-      jni_status_code = kJniStatusRenderMaybeAcquireFailedError;
-      return false;
-    }
-    surface = env->NewGlobalRef(new_surface);
-    if (surface == nullptr) {
-      ANativeWindow_release(native_window);
-      native_window = nullptr;
-      jni_status_code = kJniStatusOutOfMemory;
-      return false;
-    }
-    return true;
-  }
-
   jobject input_buffer_class;
   jobject output_buffer_class;
   jobject byte_buffer_class;
@@ -335,12 +302,6 @@ struct JniContext {
   std::mutex unused_picture_allocator_data_mutex;  // NOLINT(build/c++11)
   bool use_custom_allocator;
   std::unique_ptr<PictureAllocatorCookie> picture_allocator_cookie;
-  ANativeWindow* native_window = nullptr;
-  jobject surface = nullptr;
-  int native_window_width = 0;
-  int native_window_height = 0;
-  int native_window_format = 0;
-  int native_window_dataspace = 0;
 
   JavaVM* jvm;
 };
@@ -867,10 +828,6 @@ void dav1dClose(JNIEnv* env, jobject thiz, jlong jContext) {
   }
 
   // Clean up JNI global references
-  if (context->surface) {
-    env->DeleteGlobalRef(context->surface);
-    context->surface = nullptr;
-  }
   if (context->input_buffer_class)
     env->DeleteGlobalRef(context->input_buffer_class);
   if (context->output_buffer_class)
@@ -1140,14 +1097,15 @@ jint dav1dRenderFrame(JNIEnv* env, jobject thiz, jlong jContext,
   JniContext* const context = reinterpret_cast<JniContext*>(jContext);
   std::lock_guard<std::mutex> lock(  // NOLINT(build/c++11)
       context->state_mutex);
-  if (!context->MaybeAcquireNativeWindow(env, jSurface)) {
-    LOGE("Failed to acquire native window.");
+  if (jSurface == nullptr) {
+    LOGE("Failed to render frame. jSurface is null.");
+    context->jni_status_code = kJniStatusRenderMaybeAcquireFailedError;
     return kStatusError;
   }
-
-  if (context->native_window == nullptr) {
-    LOGE("Failed to render frame. native_window is null.");
-    context->jni_status_code = kJniStatusRenderNativeWindowNullError;
+  ScopedANativeWindow native_window(ANativeWindow_fromSurface(env, jSurface));
+  if (!native_window) {
+    LOGE("Failed to acquire native window.");
+    context->jni_status_code = kJniStatusRenderMaybeAcquireFailedError;
     return kStatusError;
   }
 
@@ -1190,38 +1148,34 @@ jint dav1dRenderFrame(JNIEnv* env, jobject thiz, jlong jContext,
     dataspace = GetDataSpace(dav1d_picture);
   }
 
-  if (context->native_window_width != width ||
-      context->native_window_height != height ||
-      context->native_window_format != buffer_format) {
-    if (ANativeWindow_setBuffersGeometry(context->native_window, width, height,
-                                         buffer_format)) {
-      context->jni_status_code = kJniStatusBufferResizeError;
-      LOGE("Failed to set buffers geometry.");
-      return kStatusError;
-    }
-    context->native_window_width = width;
-    context->native_window_height = height;
-    context->native_window_format = buffer_format;
+  if (ANativeWindow_setBuffersGeometry(native_window.get(), width, height,
+                                       buffer_format)) {
+    context->jni_status_code = kJniStatusBufferResizeError;
+    LOGE("Failed to set buffers geometry.");
+    return kStatusError;
   }
 
-  if (context->native_window_dataspace != dataspace) {
-    if (__builtin_available(android 28, *)) {
-      typedef int32_t (*ANativeWindow_setBuffersDataSpaceFn)(ANativeWindow*,
-                                                             int32_t);
-      static auto setBuffersDataSpace =
-          reinterpret_cast<ANativeWindow_setBuffersDataSpaceFn>(
-              dlsym(RTLD_DEFAULT, "ANativeWindow_setBuffersDataSpace"));
-      if (setBuffersDataSpace != nullptr) {
-        if (setBuffersDataSpace(context->native_window, dataspace)) {
-          LOGE("Failed to set buffers dataspace.");
-        }
+  if (__builtin_available(android 28, *)) {
+    using ANativeWindow_getBuffersDataSpaceFn = int32_t (*)(ANativeWindow*);
+    using ANativeWindow_setBuffersDataSpaceFn =
+        int32_t (*)(ANativeWindow*, int32_t);
+    static auto get_buffers_dataspace =
+        reinterpret_cast<ANativeWindow_getBuffersDataSpaceFn>(
+            dlsym(RTLD_DEFAULT, "ANativeWindow_getBuffersDataSpace"));
+    static auto set_buffers_dataspace =
+        reinterpret_cast<ANativeWindow_setBuffersDataSpaceFn>(
+            dlsym(RTLD_DEFAULT, "ANativeWindow_setBuffersDataSpace"));
+    if (set_buffers_dataspace != nullptr &&
+        (get_buffers_dataspace == nullptr ||
+         get_buffers_dataspace(native_window.get()) != dataspace)) {
+      if (set_buffers_dataspace(native_window.get(), dataspace)) {
+        LOGE("Failed to set buffers dataspace.");
       }
     }
-    context->native_window_dataspace = dataspace;
   }
 
   ANativeWindow_Buffer native_window_buffer;
-  if (ANativeWindow_lock(context->native_window, &native_window_buffer,
+  if (ANativeWindow_lock(native_window.get(), &native_window_buffer,
                          /*inOutDirtyBounds=*/nullptr) ||
       native_window_buffer.bits == nullptr) {
     context->jni_status_code = kJniStatusRenderLockFailedError;
@@ -1247,7 +1201,7 @@ jint dav1dRenderFrame(JNIEnv* env, jobject thiz, jlong jContext,
   }
 
   const int32_t unlock_result =
-      ANativeWindow_unlockAndPost(context->native_window);
+      ANativeWindow_unlockAndPost(native_window.get());
 
   // Release the picture after unlocking the native window to limit the time
   // the surface buffer is held. Always release it, even if unlocking failed,

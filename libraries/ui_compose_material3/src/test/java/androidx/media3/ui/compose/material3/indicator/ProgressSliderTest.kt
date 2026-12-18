@@ -23,18 +23,23 @@ import android.view.View
 import androidx.compose.foundation.interaction.FocusInteraction
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalViewConfiguration
@@ -44,13 +49,17 @@ import androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult
 import androidx.compose.ui.test.ComposeUiTestConfig
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertRangeInfoEquals
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
@@ -1776,6 +1785,117 @@ class ProgressSliderTest {
 
       assertThat(player.scrubbingModeParameters.fractionalSeekToleranceBefore).isEqualTo(0.1)
       assertThat(player.scrubbingModeParameters.fractionalSeekToleranceAfter).isEqualTo(0.1)
+    }
+
+  @Test
+  fun slider_focusedHorizontallyViaDpad_doesNotSeekOrInvokeFinished() =
+    runTest(testDispatcher) {
+      val fakePlayer =
+        FakePlayer(
+          playlist =
+            listOf(
+              SimpleBasePlayer.MediaItemData.Builder("SingleItem")
+                .setIsSeekable(true)
+                .setDurationUs(10_000_000)
+                .build()
+            )
+        )
+      fakePlayer.setPosition(3_000)
+      val player = mock(ExoPlayer::class.java, delegatesTo<Any>(fakePlayer))
+      var onValueChangeFinishedCount = 0
+      val adjacentButtonFocusRequester = FocusRequester()
+      composeTestRule.setContent {
+        Row(modifier = Modifier.fillMaxWidth()) {
+          ProgressSlider(
+            player = player,
+            modifier = Modifier.weight(1f).testTag(SLIDER_TAG),
+            onValueChangeFinished = { onValueChangeFinishedCount++ },
+            scope = backgroundScope,
+          )
+          Button(onClick = {}, modifier = Modifier.focusRequester(adjacentButtonFocusRequester)) {}
+        }
+      }
+      composeTestRule.runOnIdle { adjacentButtonFocusRequester.requestFocus() }
+
+      composeTestRule.onRoot().performKeyInput { pressKey(Key.DirectionLeft) }
+
+      composeTestRule.onNodeWithTag(SLIDER_TAG).assertIsFocused()
+      assertThat(player.currentPosition).isEqualTo(3_000)
+      assertThat(onValueChangeFinishedCount).isEqualTo(0)
+      verify(player, never()).isScrubbingModeEnabled = false
+    }
+
+  @Test
+  fun slider_focusedViaDpadAfterPriorSeek_retainsCurrentPosition() =
+    runTest(testDispatcher) {
+      val player =
+        FakePlayer(
+          playlist =
+            listOf(
+              SimpleBasePlayer.MediaItemData.Builder("SingleItem")
+                .setIsSeekable(true)
+                .setDurationUs(10_000_000)
+                .build()
+            )
+        )
+      var slop = 0f
+      val adjacentButtonFocusRequester = FocusRequester()
+      composeTestRule.setContent {
+        slop = LocalViewConfiguration.current.touchSlop
+        Row(modifier = Modifier.fillMaxWidth()) {
+          ProgressSlider(
+            player = player,
+            modifier = Modifier.weight(1f).testTag(SLIDER_TAG),
+            scope = backgroundScope,
+          )
+          Button(onClick = {}, modifier = Modifier.focusRequester(adjacentButtonFocusRequester)) {}
+        }
+      }
+      composeTestRule.onNodeWithTag(SLIDER_TAG).performTouchInput {
+        down(center)
+        moveBy(Offset(slop, 0f))
+        up()
+      }
+      assertThat(player.currentPosition).isEqualTo(5_000)
+      player.setPosition(7_000)
+      composeTestRule.runOnIdle { adjacentButtonFocusRequester.requestFocus() }
+
+      composeTestRule.onRoot().performKeyInput { pressKey(Key.DirectionLeft) }
+
+      composeTestRule.onNodeWithTag(SLIDER_TAG).assertIsFocused()
+      assertThat(player.currentPosition).isEqualTo(7_000)
+    }
+
+  @Test
+  fun slider_dpadKeyWhenFocused_seeksAndInvokesFinished() =
+    runTest(testDispatcher) {
+      val player =
+        FakePlayer(
+          playlist =
+            listOf(
+              SimpleBasePlayer.MediaItemData.Builder("SingleItem")
+                .setIsSeekable(true)
+                .setDurationUs(10_000_000)
+                .build()
+            )
+        )
+      player.setPosition(3_000)
+      var onValueChangeFinishedCount = 0
+      val sliderFocusRequester = FocusRequester()
+      composeTestRule.setContent {
+        ProgressSlider(
+          player = player,
+          modifier = Modifier.focusRequester(sliderFocusRequester).testTag(SLIDER_TAG),
+          onValueChangeFinished = { onValueChangeFinishedCount++ },
+          scope = backgroundScope,
+        )
+      }
+      composeTestRule.runOnIdle { sliderFocusRequester.requestFocus() }
+
+      composeTestRule.onRoot().performKeyInput { pressKey(Key.DirectionRight) }
+
+      assertThat(player.currentPosition).isGreaterThan(3_000)
+      assertThat(onValueChangeFinishedCount).isEqualTo(1)
     }
 
   private fun createExoPlayer(): ExoPlayer {

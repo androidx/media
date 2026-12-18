@@ -11,8 +11,6 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-import java.io.File
-
 plugins { id("media3.android-library") }
 
 android {
@@ -37,16 +35,6 @@ if (project.file("src/main/jni/libflac").exists()) {
   android.externalNativeBuild.cmake {
     path = file("src/main/jni/CMakeLists.txt")
     version = "3.21.0+"
-    if (project.hasProperty("externalNativeBuildDir")) {
-      val externalNativeBuildDirProp = project.property("externalNativeBuildDir") as String
-      val externalNativeBuildDirFile =
-        if (File(externalNativeBuildDirProp).isAbsolute) {
-          File(externalNativeBuildDirProp)
-        } else {
-          File(rootDir, externalNativeBuildDirProp)
-        }
-      buildStagingDirectory = File(externalNativeBuildDirFile, project.name)
-    }
   }
 }
 
@@ -63,6 +51,5 @@ dependencies {
   testImplementation(libs.androidx.test.core)
   testImplementation(libs.androidx.test.ext.junit)
   testImplementation(project(":test-utils"))
-  testImplementation(project(":test-data"))
   testImplementation(libs.robolectric)
 }

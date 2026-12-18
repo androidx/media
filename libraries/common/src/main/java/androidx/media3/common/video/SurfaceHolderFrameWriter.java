@@ -19,12 +19,12 @@ import static android.os.Build.VERSION.SDK_INT;
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
+import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
 
 import android.graphics.Bitmap;
 import android.graphics.Bitmap.Config;
 import android.graphics.ImageFormat;
 import android.graphics.PixelFormat;
-import android.hardware.DataSpace;
 import android.hardware.HardwareBuffer;
 import android.media.Image;
 import android.media.ImageWriter;
@@ -96,6 +96,9 @@ public final class SurfaceHolderFrameWriter implements FrameWriter, SurfaceHolde
   private @Nullable ImageWriter imageWriter;
 
   @GuardedBy("lock")
+  private int unqueuedDequeuedImageCount;
+
+  @GuardedBy("lock")
   private @Nullable Surface surface;
 
   @GuardedBy("lock")
@@ -157,7 +160,8 @@ public final class SurfaceHolderFrameWriter implements FrameWriter, SurfaceHolde
    *
    * <p>On API 33 and above, {@link #dequeueInputFrame} returns a {@link HardwareBufferFrame}
    * directly dequeued from the {@link ImageWriter} without intermediate copying, and {@code
-   * hardwareBufferNativeHelpers} is ignored.
+   * hardwareBufferNativeHelpers} is only used to restore the last queued RGBA frame when the
+   * surface is recreated.
    *
    * @param surfaceHolder The {@link SurfaceHolder} to which frames will be written, or {@code null}
    *     if not yet available.
@@ -165,9 +169,10 @@ public final class SurfaceHolderFrameWriter implements FrameWriter, SurfaceHolde
    *     called.
    * @param listener The {@link Listener}.
    * @param listenerExecutor The {@link Executor} on which the listener methods will be called.
-   * @param hardwareBufferNativeHelpers The {@link HardwareBufferNativeHelpers} used to copy
-   *     intermediate {@link HardwareBuffer}s to {@link HardwareBuffer}s dequeued from {@link
-   *     ImageWriter} on API 28 to 32; ignored on other API levels.
+   * @param hardwareBufferNativeHelpers The {@link HardwareBufferNativeHelpers} used on API 28 to 32
+   *     to copy intermediate {@link HardwareBuffer} instances to {@link HardwareBuffer} instances
+   *     dequeued from {@link ImageWriter}, and on API 28+ to restore the last queued RGBA frame
+   *     when the surface is recreated.
    */
   public static SurfaceHolderFrameWriter create(
       @Nullable SurfaceHolder surfaceHolder,
@@ -226,10 +231,7 @@ public final class SurfaceHolderFrameWriter implements FrameWriter, SurfaceHolde
         lastQueuedHardwareBuffer.close();
         lastQueuedHardwareBuffer = null;
       }
-      if (imageWriter != null) {
-        imageWriter.close();
-        imageWriter = null;
-      }
+      closeImageWriter();
       if (surfaceHolder != null) {
         surfaceHolder.addCallback(this);
         // Re-trigger surface format change for the new surface.
@@ -268,10 +270,7 @@ public final class SurfaceHolderFrameWriter implements FrameWriter, SurfaceHolde
         lastQueuedHardwareBuffer.close();
         lastQueuedHardwareBuffer = null;
       }
-      if (imageWriter != null) {
-        imageWriter.close();
-        imageWriter = null;
-      }
+      closeImageWriter();
       if (surfaceHolder == null) {
         return;
       }
@@ -293,20 +292,24 @@ public final class SurfaceHolderFrameWriter implements FrameWriter, SurfaceHolde
       long currentUsageFlags = this.currentUsageFlags;
       checkState(currentFormat != null, "configure() must be called before dequeueInputFrame()");
 
-      if (imageWriter != null && !isSurfaceChangeRequested) {
+      if (imageWriter != null
+          && !isSurfaceChangeRequested
+          && unqueuedDequeuedImageCount < CAPACITY) {
         try {
-          if (SDK_INT < 28) {
-            return dequeueImagePlanesFrame(currentFormat);
+          @Nullable AsyncFrame frame =
+              SDK_INT < 28
+                  ? dequeueImagePlanesFrame(currentFormat)
+                  : dequeueHardwareBufferFrame(currentFormat, currentUsageFlags);
+          if (frame != null) {
+            unqueuedDequeuedImageCount++;
+            return frame;
           }
-
-          return dequeueHardwareBufferFrame(
-              currentFormat, currentUsageFlags, wakeupExecutor, wakeupListener);
         } catch (IllegalStateException e) {
           listenerExecutor.execute(() -> listener.onError(new VideoFrameProcessingException(e)));
           return null;
         }
       }
-      // Waiting for an earlier surface format change or surface holder is not set. Do nothing.
+      // Waiting for capacity, an earlier surface format change, or an unset surface holder.
       this.wakeupListener = () -> wakeupExecutor.execute(wakeupListener);
       return null;
     }
@@ -315,10 +318,7 @@ public final class SurfaceHolderFrameWriter implements FrameWriter, SurfaceHolde
   @RequiresApi(28)
   @GuardedBy("lock")
   private @Nullable AsyncFrame dequeueHardwareBufferFrame(
-      Format currentFormat,
-      long currentUsageFlags,
-      Executor wakeupExecutor,
-      Runnable wakeupListener) {
+      Format currentFormat, long currentUsageFlags) {
     // On API 33+ the usage flags can be directly set on ImageWriter, so the dequeued image
     // can be directly written to by the caller.
     // On API < 33, if no specific usage flags are requested, or CPU usage only is requested,
@@ -327,13 +327,36 @@ public final class SurfaceHolderFrameWriter implements FrameWriter, SurfaceHolde
         || currentUsageFlags == 0
         || currentUsageFlags == HardwareBuffer.USAGE_CPU_WRITE_OFTEN) {
       InternalImage internalImage = dequeueInternalImage(/* needsCopy= */ false);
-      HardwareBuffer hardwareBuffer = checkNotNull(internalImage.image.getHardwareBuffer());
-      DefaultHardwareBufferFrame frame =
-          new DefaultHardwareBufferFrame.Builder(hardwareBuffer)
-              .setInternalImage(internalImage)
-              .setFormat(currentFormat)
-              .build();
-      return new AsyncFrame(frame, /* acquireFence= */ null);
+      @Nullable HardwareBuffer hardwareBuffer = null;
+      try {
+        hardwareBuffer = internalImage.image.getHardwareBuffer();
+        checkState(hardwareBuffer != null, "Failed to get HardwareBuffer from Image");
+        HardwareBuffer nonNullHardwareBuffer = hardwareBuffer;
+        DefaultHardwareBufferFrame frame =
+            new DefaultHardwareBufferFrame.Builder(
+                    nonNullHardwareBuffer,
+                    directExecutor(),
+                    /* releaseCallback= */ () -> {
+                      try {
+                        nonNullHardwareBuffer.close();
+                      } finally {
+                        closeInternalImageIfUnqueued(internalImage);
+                      }
+                    })
+                .setInternalImage(internalImage)
+                .setFormat(currentFormat)
+                .build();
+        return new AsyncFrame(frame, /* acquireFence= */ null);
+      } catch (RuntimeException | Error e) {
+        try {
+          if (hardwareBuffer != null) {
+            hardwareBuffer.close();
+          }
+        } finally {
+          internalImage.image.close();
+        }
+        throw e;
+      }
     }
 
     checkState(hardwareBufferNativeHelpers != null);
@@ -345,40 +368,70 @@ public final class SurfaceHolderFrameWriter implements FrameWriter, SurfaceHolde
         hardwareBufferPool.get(
             currentFormat,
             currentUsageFlags | Frame.USAGE_CPU_READ_OFTEN,
-            () -> wakeupExecutor.execute(wakeupListener));
-    // The pool is at capacity, wakeupListener will be invoked when there is an available
-    // buffer.
+            /* wakeupListener= */ () -> {});
     if (bufferWithFence == null) {
       return null;
     }
-    InternalImage internalImage = dequeueInternalImage(/* needsCopy= */ true);
-    DefaultHardwareBufferFrame frame =
-        new DefaultHardwareBufferFrame.Builder(bufferWithFence.hardwareBuffer)
-            .setInternalImage(internalImage)
-            .setFormat(currentFormat)
-            .build();
-    return new AsyncFrame(frame, bufferWithFence.acquireFence);
+    @Nullable InternalImage internalImage = null;
+    try {
+      internalImage = dequeueInternalImage(/* needsCopy= */ true);
+      InternalImage nonNullInternalImage = internalImage;
+      DefaultHardwareBufferFrame frame =
+          new DefaultHardwareBufferFrame.Builder(
+                  bufferWithFence.hardwareBuffer,
+                  directExecutor(),
+                  /* releaseCallback= */ () -> {
+                    try {
+                      checkNotNull(hardwareBufferPool)
+                          .recycle(bufferWithFence.hardwareBuffer, /* fence= */ null);
+                    } finally {
+                      closeInternalImageIfUnqueued(nonNullInternalImage);
+                    }
+                  })
+              .setInternalImage(nonNullInternalImage)
+              .setFormat(currentFormat)
+              .build();
+      return new AsyncFrame(frame, bufferWithFence.acquireFence);
+    } catch (RuntimeException | Error e) {
+      try {
+        hardwareBufferPool.recycle(bufferWithFence.hardwareBuffer, bufferWithFence.acquireFence);
+      } finally {
+        if (internalImage != null) {
+          internalImage.image.close();
+        }
+      }
+      throw e;
+    }
   }
 
   @GuardedBy("lock")
   private AsyncFrame dequeueImagePlanesFrame(Format currentFormat) {
     InternalImage internalImage = dequeueInternalImage(/* needsCopy= */ false);
     Image image = internalImage.image;
-    Image.Plane[] planes = image.getPlanes();
-    ImmutableList.Builder<ImagePlanesFrame.Plane> planeListBuilder = ImmutableList.builder();
-    for (Image.Plane plane : planes) {
-      planeListBuilder.add(
-          new DefaultPlane(plane.getBuffer(), plane.getRowStride(), plane.getPixelStride()));
+    try {
+      Image.Plane[] planes = image.getPlanes();
+      ImmutableList.Builder<ImagePlanesFrame.Plane> planeListBuilder = ImmutableList.builder();
+      for (Image.Plane plane : planes) {
+        planeListBuilder.add(
+            new DefaultPlane(plane.getBuffer(), plane.getRowStride(), plane.getPixelStride()));
+      }
+      Format frameFormat =
+          currentFormat.pixelFormat == Format.NO_VALUE
+              ? currentFormat.buildUpon().setPixelFormat(image.getFormat()).build()
+              : currentFormat;
+      DefaultImagePlanesFrame frame =
+          new DefaultImagePlanesFrame.Builder(
+                  planeListBuilder.build(),
+                  frameFormat,
+                  directExecutor(),
+                  /* releaseCallback= */ () -> closeInternalImageIfUnqueued(internalImage))
+              .setInternalImage(internalImage)
+              .build();
+      return new AsyncFrame(frame, /* acquireFence= */ null);
+    } catch (RuntimeException | Error e) {
+      image.close();
+      throw e;
     }
-    Format frameFormat =
-        currentFormat.pixelFormat == Format.NO_VALUE
-            ? currentFormat.buildUpon().setPixelFormat(image.getFormat()).build()
-            : currentFormat;
-    DefaultImagePlanesFrame frame =
-        new DefaultImagePlanesFrame.Builder(planeListBuilder.build(), frameFormat)
-            .setInternalImage(internalImage)
-            .build();
-    return new AsyncFrame(frame, /* acquireFence= */ null);
   }
 
   @Override
@@ -402,92 +455,101 @@ public final class SurfaceHolderFrameWriter implements FrameWriter, SurfaceHolde
       internalImage =
           (InternalImage) checkNotNull(((DefaultHardwareBufferFrame) frame).getInternalImage());
     }
-    Image image = internalImage.image;
-    ImageWriter imageWriterFromFrame = internalImage.imageWriter;
-    long releaseTimeNs;
-
-    if (writeCompleteFence != null && SDK_INT < 33) {
-      boolean fenceSignaled;
-      try {
-        fenceSignaled = writeCompleteFence.awaitMs(FENCE_WAIT_TIMEOUT_MS);
-      } finally {
-        writeCompleteFence.close();
-      }
-      writeCompleteFence = null;
-      if (!fenceSignaled) {
-        Log.w(TAG, "Failed to wait for fence; dropping frame.");
-        synchronized (lock) {
-          releaseFrameResources(frame);
+    @Nullable Runnable wakeupListenerToRun = null;
+    long releaseTimeNs = C.TIME_UNSET;
+    try {
+      Image image = internalImage.image;
+      ImageWriter imageWriterFromFrame = internalImage.imageWriter;
+      if (writeCompleteFence != null && SDK_INT < 33) {
+        boolean fenceSignaled;
+        try {
+          fenceSignaled = writeCompleteFence.awaitMs(FENCE_WAIT_TIMEOUT_MS);
+        } finally {
+          writeCompleteFence.close();
+          writeCompleteFence = null;
         }
-        return;
+        if (!fenceSignaled) {
+          Log.w(TAG, "Failed to wait for fence; dropping frame.");
+          return;
+        }
       }
-    }
+      synchronized (lock) {
+        if (this.imageWriter != imageWriterFromFrame) {
+          // The ImageWriter has changed since this frame was dequeued. The previous writer was
+          // closed and this image can no longer be used.
+          return;
+        }
 
-    synchronized (lock) {
-      if (this.imageWriter != imageWriterFromFrame) {
-        // The ImageWriter has changed since this frame was dequeued. The previous writer was
-        // closed and this image can no longer be used.
+        if (writeCompleteFence != null && SDK_INT >= 33) {
+          try {
+            image.setFence(writeCompleteFence.asSyncFence());
+          } catch (IOException | IllegalStateException e) {
+            listenerExecutor.execute(() -> listener.onError(new VideoFrameProcessingException(e)));
+            return;
+          }
+        }
+
+        if (SDK_INT >= 28
+            && !tryPrepareHardwareBufferFrameForQueueing((DefaultHardwareBufferFrame) frame)) {
+          return;
+        }
+
+        Object value = frame.getMetadata().get(Frame.KEY_DISPLAY_TIME_NS);
+        if (value instanceof Number) {
+          releaseTimeNs = ((Number) value).longValue();
+          if (releaseTimeNs != C.TIME_UNSET) {
+            image.setTimestamp(releaseTimeNs);
+          }
+        }
+
+        @Nullable HardwareBuffer newLastQueuedHardwareBuffer = null;
+        if (SDK_INT >= 28 && isBackupFrameRestorationSupported(image.getFormat())) {
+          newLastQueuedHardwareBuffer = checkNotNull(image.getHardwareBuffer());
+        }
+        try {
+          imageWriterFromFrame.queueInputImage(image);
+          internalImage.isImageConsumed = true;
+          unqueuedDequeuedImageCount--;
+        } catch (IllegalStateException e) {
+          listenerExecutor.execute(() -> listener.onError(new VideoFrameProcessingException(e)));
+          return;
+        } finally {
+          if (!internalImage.isImageConsumed
+              && SDK_INT >= 28
+              && newLastQueuedHardwareBuffer != null) {
+            newLastQueuedHardwareBuffer.close();
+          }
+        }
+        if (SDK_INT >= 28) {
+          if (lastQueuedHardwareBuffer != null) {
+            lastQueuedHardwareBuffer.close();
+          }
+          lastQueuedHardwareBuffer = newLastQueuedHardwareBuffer;
+        }
+        if (!internalImage.needsCopy) {
+          wakeupListenerToRun = this.wakeupListener;
+          this.wakeupListener = null;
+        }
+      }
+    } finally {
+      try {
         if (writeCompleteFence != null) {
           writeCompleteFence.close();
         }
-        releaseFrameResources(frame);
-        return;
-      }
-
-      if (writeCompleteFence != null && SDK_INT >= 33) {
-        try {
-          image.setFence(writeCompleteFence.asSyncFence());
-        } catch (IOException e) {
-          listenerExecutor.execute(() -> listener.onError(new VideoFrameProcessingException(e)));
-          releaseFrameResources(frame);
-          return;
-        } finally {
-          // On API 33+, the image holds its own duplicate of the fence file descriptor.
-          writeCompleteFence.close();
-        }
-      }
-
-      if (SDK_INT >= 28) {
-        if (!tryPrepareHardwareBufferFrameForQueueing((DefaultHardwareBufferFrame) frame)) {
-          return;
-        }
-      }
-
-      Object value = frame.getMetadata().get(Frame.KEY_DISPLAY_TIME_NS);
-      if (value instanceof Number) {
-        releaseTimeNs = ((Number) value).longValue();
-        if (releaseTimeNs != C.TIME_UNSET) {
-          image.setTimestamp(releaseTimeNs);
-        }
-      } else {
-        releaseTimeNs = C.TIME_UNSET;
-      }
-      try {
-        imageWriterFromFrame.queueInputImage(image);
-      } catch (IllegalStateException e) {
-        listenerExecutor.execute(() -> listener.onError(new VideoFrameProcessingException(e)));
-        // If queueInputImage fails, the Image is not consumed. We must close it.
-        image.close();
-        return;
+      } finally {
+        ((ReferenceCounter) frame).release(/* releaseFence= */ null);
       }
     }
 
+    if (wakeupListenerToRun != null) {
+      wakeupListenerToRun.run();
+    }
+    long finalReleaseTimeNs = releaseTimeNs;
     listenerExecutor.execute(() ->
         listener.onFrameAboutToBeRendered(
-            frame.getContentTimeUs(), releaseTimeNs, frame.getFormat()));
+            frame.getContentTimeUs(), finalReleaseTimeNs, frame.getFormat()));
   }
 
-  /**
-   * Attempts to prepare the hardware buffer resources before queueing the frame to the {@link
-   * ImageWriter}.
-   *
-   * <p>If an intermediate pooled buffer was used, copies its content via JNI into the {@link
-   * ImageWriter}'s buffer and recycles the pooled buffer. If drawn directly, closes the input
-   * frame's hardware buffer. In both cases, caches the image's hardware buffer as the backup frame.
-   *
-   * @return Whether the hardware buffer was prepared successfully. If {@code false}, error
-   *     reporting and resource cleanup have already been performed.
-   */
   @RequiresApi(28)
   @GuardedBy("lock")
   private boolean tryPrepareHardwareBufferFrameForQueueing(
@@ -497,7 +559,6 @@ public final class SurfaceHolderFrameWriter implements FrameWriter, SurfaceHolde
     Image image = internalImage.image;
     if (internalImage.needsCopy) {
       checkState(hardwareBufferNativeHelpers != null);
-      checkNotNull(hardwareBufferPool);
       // Every call to image.getHardwareBuffer() returns a new reference that needs to be closed.
       try (HardwareBuffer imageWriterHardwareBuffer = checkNotNull(image.getHardwareBuffer())) {
         boolean copySuccess =
@@ -507,43 +568,42 @@ public final class SurfaceHolderFrameWriter implements FrameWriter, SurfaceHolde
           listenerExecutor.execute(() ->
               listener.onError(
                   new VideoFrameProcessingException("Failed to copy HardwareBuffer via JNI.")));
-          releaseFrameResources(hardwareBufferFrame);
           return false;
         }
-        // Recycle the pooled buffer. The ImageWriter's buffer is now filled.
-        hardwareBufferPool.recycle(hardwareBufferFrame.getHardwareBuffer(), /* fence= */ null);
       }
-    } else {
-      // Only close the input buffer if it was directly created from an ImageWriter buffer, so
-      // needs to be closed separately.
-      hardwareBufferFrame.getHardwareBuffer().close();
     }
-    if (lastQueuedHardwareBuffer != null) {
-      lastQueuedHardwareBuffer.close();
-      lastQueuedHardwareBuffer = null;
-    }
-    lastQueuedHardwareBuffer = checkNotNull(image.getHardwareBuffer());
     return true;
   }
 
-  @GuardedBy("lock")
-  private void releaseFrameResources(Frame frame) {
-    if (SDK_INT < 28) {
-      DefaultImagePlanesFrame imagePlanesFrame = (DefaultImagePlanesFrame) frame;
-      InternalImage internalImage =
-          (InternalImage) checkNotNull(imagePlanesFrame.getInternalImage());
-      internalImage.image.close();
-    } else {
-      DefaultHardwareBufferFrame hardwareBufferFrame = (DefaultHardwareBufferFrame) frame;
-      InternalImage internalImage =
-          (InternalImage) checkNotNull(hardwareBufferFrame.getInternalImage());
-      if (internalImage.needsCopy) {
-        checkNotNull(hardwareBufferPool)
-            .recycle(hardwareBufferFrame.getHardwareBuffer(), /* fence= */ null);
-      } else {
-        hardwareBufferFrame.getHardwareBuffer().close();
+  /** Closes {@code internalImage.image} if it has not been queued to {@link #imageWriter}. */
+  @SuppressWarnings("ReferenceEquality")
+  private void closeInternalImageIfUnqueued(InternalImage internalImage) {
+    @Nullable Runnable wakeupListenerToRun = null;
+    synchronized (lock) {
+      boolean shouldWakeup = false;
+      if (!internalImage.isImageConsumed) {
+        internalImage.isImageConsumed = true;
+        try {
+          internalImage.image.close();
+        } catch (RuntimeException e) {
+          Log.w(TAG, "Failed to close unqueued Image", e);
+        }
+        if (this.imageWriter == internalImage.imageWriter) {
+          unqueuedDequeuedImageCount--;
+          shouldWakeup = true;
+        }
       }
-      internalImage.image.close();
+      if (shouldWakeup
+          || (internalImage.needsCopy
+              && this.imageWriter != null
+              && !isSurfaceChangeRequested
+              && unqueuedDequeuedImageCount < CAPACITY)) {
+        wakeupListenerToRun = this.wakeupListener;
+        this.wakeupListener = null;
+      }
+    }
+    if (wakeupListenerToRun != null) {
+      wakeupListenerToRun.run();
     }
   }
 
@@ -559,10 +619,11 @@ public final class SurfaceHolderFrameWriter implements FrameWriter, SurfaceHolde
         lastQueuedHardwareBuffer.close();
         lastQueuedHardwareBuffer = null;
       }
-      if (imageWriter != null) {
-        imageWriter.close();
-        imageWriter = null;
+      if (SDK_INT >= 28 && hardwareBufferPool != null) {
+        hardwareBufferPool.release();
       }
+      closeImageWriter();
+      wakeupListener = null;
       if (surfaceHolder != null) {
         surfaceHolder.removeCallback(this);
         surfaceHolder = null;
@@ -592,31 +653,30 @@ public final class SurfaceHolderFrameWriter implements FrameWriter, SurfaceHolde
         holder.setFormat(expectedPixelFormat);
         return;
       }
-      ImageWriter currentImageWriter = imageWriter;
-      if (currentImageWriter != null) {
+      if (imageWriter != null) {
         if (holder.getSurface().equals(this.surface)) {
           return;
         }
-        currentImageWriter.close();
+        closeImageWriter();
       }
 
       if (SDK_INT >= 33) {
-        // Set CPU READ and WRITE flags for lastQueuedHardwareBuffer content restoration.
-        long usage =
-            currentUsageFlags
-                | HardwareBuffer.USAGE_CPU_READ_OFTEN
-                | HardwareBuffer.USAGE_CPU_WRITE_OFTEN;
+        long usage = currentUsageFlags;
+        if (isBackupFrameRestorationSupported(expectedPixelFormat)) {
+          // Set CPU WRITE for lastQueuedHardwareBuffer content restoration, plus CPU READ for JNI
+          // copy or GPU SAMPLED for Bitmap.wrapHardwareBuffer().
+          usage |= HardwareBuffer.USAGE_CPU_WRITE_OFTEN;
+          usage |=
+              hardwareBufferNativeHelpers != null
+                  ? HardwareBuffer.USAGE_CPU_READ_OFTEN
+                  : HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE;
+        }
         imageWriter =
             new ImageWriter.Builder(holder.getSurface())
                 .setMaxImages(CAPACITY)
                 .setUsage(usage)
                 .setHardwareBufferFormat(expectedPixelFormat)
-                .setDataSpace(
-                    DataSpace.pack(
-                        colorSpaceToDataSpaceStandard(
-                            checkNotNull(currentFormat.colorInfo).colorSpace),
-                        colorTransferToDataSpaceTransfer(currentFormat.colorInfo.colorTransfer),
-                        colorRangeToDataSpaceRange(currentFormat.colorInfo.colorRange)))
+                .setDataSpace(checkNotNull(currentFormat.colorInfo).toDataSpace())
                 .build();
       } else {
         imageWriter = ImageWriter.newInstance(holder.getSurface(), CAPACITY);
@@ -637,11 +697,7 @@ public final class SurfaceHolderFrameWriter implements FrameWriter, SurfaceHolde
   @Override
   public void surfaceDestroyed(SurfaceHolder holder) {
     synchronized (lock) {
-      ImageWriter imageWriter = this.imageWriter;
-      if (imageWriter != null) {
-        imageWriter.close();
-        this.imageWriter = null;
-      }
+      closeImageWriter();
     }
   }
 
@@ -661,35 +717,83 @@ public final class SurfaceHolderFrameWriter implements FrameWriter, SurfaceHolde
     if (lastQueuedHardwareBuffer == null || lastQueuedHardwareBuffer.isClosed()) {
       return;
     }
-    Image image = imageWriter.dequeueInputImage();
-    if (image.getWidth() != lastQueuedHardwareBuffer.getWidth()
-        || image.getHeight() != lastQueuedHardwareBuffer.getHeight()
-        || image.getFormat() != lastQueuedHardwareBuffer.getFormat()) {
-      image.close();
+    int format = lastQueuedHardwareBuffer.getFormat();
+    Image image;
+    try {
+      image = imageWriter.dequeueInputImage();
+    } catch (RuntimeException e) {
+      Log.w(TAG, "Failed to dequeue image for backup frame restoration", e);
       return;
     }
+    boolean imageQueued = false;
     try {
+      if (image.getWidth() != lastQueuedHardwareBuffer.getWidth()
+          || image.getHeight() != lastQueuedHardwareBuffer.getHeight()
+          || image.getFormat() != format) {
+        return;
+      }
+      boolean restored = false;
       if (hardwareBufferNativeHelpers != null) {
-        try (HardwareBuffer destinationHardwareBuffer = checkNotNull(image.getHardwareBuffer())) {
-          checkState(
+        try (HardwareBuffer dstBuffer = checkNotNull(image.getHardwareBuffer())) {
+          restored =
               hardwareBufferNativeHelpers.nativeCopyHardwareBufferToHardwareBuffer(
-                  lastQueuedHardwareBuffer, destinationHardwareBuffer));
+                  lastQueuedHardwareBuffer, dstBuffer);
         }
       } else if (SDK_INT >= 29) {
-        Bitmap bitmap =
-            checkNotNull(
-                    Bitmap.wrapHardwareBuffer(lastQueuedHardwareBuffer, /* colorSpace= */ null))
-                .copy(
-                    getBitmapConfig(lastQueuedHardwareBuffer.getFormat()), /* isMutable= */ false);
-        ByteBuffer planeBuffer = image.getPlanes()[0].getBuffer();
-        planeBuffer.rewind();
-        checkNotNull(bitmap).copyPixelsToBuffer(planeBuffer);
+        restored = restoreBackupFrameViaBitmap(lastQueuedHardwareBuffer, image, format);
+      }
+      if (restored) {
+        imageWriter.queueInputImage(image);
+        imageQueued = true;
       }
     } catch (RuntimeException e) {
       Log.w(TAG, "Failed to restore backup frame", e);
     } finally {
-      imageWriter.queueInputImage(image);
+      if (!imageQueued) {
+        image.close();
+      }
     }
+  }
+
+  @RequiresApi(29)
+  private static boolean restoreBackupFrameViaBitmap(
+      HardwareBuffer srcBuffer, Image dstImage, int format) {
+    Bitmap wrappedBitmap = Bitmap.wrapHardwareBuffer(srcBuffer, /* colorSpace= */ null);
+    if (wrappedBitmap == null) {
+      return false;
+    }
+    try {
+      Bitmap bitmap = wrappedBitmap.copy(getBitmapConfig(format), /* isMutable= */ false);
+      if (bitmap == null) {
+        return false;
+      }
+      try {
+        ByteBuffer planeBuffer = dstImage.getPlanes()[0].getBuffer();
+        planeBuffer.rewind();
+        bitmap.copyPixelsToBuffer(planeBuffer);
+        return true;
+      } finally {
+        bitmap.recycle();
+      }
+    } finally {
+      wrappedBitmap.recycle();
+    }
+  }
+
+  /**
+   * Returns whether backup frame restoration across surface recreation is supported for the given
+   * {@code pixelFormat}.
+   *
+   * <p>Only RGBA formats ({@link HardwareBuffer#RGBA_8888}, {@link HardwareBuffer#RGBA_1010102},
+   * and {@link HardwareBuffer#RGBA_FP16} when {@link #hardwareBufferNativeHelpers} is available)
+   * are supported; YUV formats such as {@link ImageFormat#YV12} and {@link
+   * HardwareBuffer#YCBCR_P010} are not supported.
+   */
+  @RequiresApi(28)
+  private boolean isBackupFrameRestorationSupported(int pixelFormat) {
+    return pixelFormat == HardwareBuffer.RGBA_8888
+        || pixelFormat == HardwareBuffer.RGBA_1010102
+        || (hardwareBufferNativeHelpers != null && pixelFormat == HardwareBuffer.RGBA_FP16);
   }
 
   @GuardedBy("lock")
@@ -698,69 +802,31 @@ public final class SurfaceHolderFrameWriter implements FrameWriter, SurfaceHolde
     return new InternalImage(image, checkNotNull(imageWriter), needsCopy);
   }
 
+  @GuardedBy("lock")
+  private void closeImageWriter() {
+    if (imageWriter != null) {
+      imageWriter.close();
+      imageWriter = null;
+    }
+    unqueuedDequeuedImageCount = 0;
+  }
+
   /**
    * Helper class that stores an {@link android.media.Image} along with the {@link
-   * android.media.ImageWriter} it was dequeued from, and a flag indicating whether an intermediate
-   * copy is needed to write to the {@link android.media.Image}.
+   * android.media.ImageWriter} it was dequeued from, whether an intermediate copy is needed to
+   * write to the {@link android.media.Image}, and whether the {@link Image} has been consumed
+   * (either queued to the {@link ImageWriter} or closed).
    */
   private static final class InternalImage {
     final Image image;
     final ImageWriter imageWriter;
     final boolean needsCopy;
+    boolean isImageConsumed;
 
     InternalImage(Image image, ImageWriter imageWriter, boolean needsCopy) {
       this.image = image;
       this.imageWriter = imageWriter;
       this.needsCopy = needsCopy;
-    }
-  }
-
-  @RequiresApi(33)
-  private static int colorSpaceToDataSpaceStandard(@C.ColorSpace int colorSpace) {
-    switch (colorSpace) {
-      case C.COLOR_SPACE_BT709:
-        return DataSpace.STANDARD_BT709;
-      case C.COLOR_SPACE_BT601:
-        return DataSpace.STANDARD_BT601_625;
-      case C.COLOR_SPACE_BT2020:
-        return DataSpace.STANDARD_BT2020;
-      case Format.NO_VALUE:
-      default:
-        return DataSpace.STANDARD_UNSPECIFIED;
-    }
-  }
-
-  @RequiresApi(33)
-  private static int colorTransferToDataSpaceTransfer(@C.ColorTransfer int colorTransfer) {
-    switch (colorTransfer) {
-      case C.COLOR_TRANSFER_ST2084:
-        return DataSpace.TRANSFER_ST2084;
-      case C.COLOR_TRANSFER_HLG:
-        return DataSpace.TRANSFER_HLG;
-      case C.COLOR_TRANSFER_SDR:
-        return DataSpace.TRANSFER_SMPTE_170M;
-      case C.COLOR_TRANSFER_SRGB:
-        return DataSpace.TRANSFER_SRGB;
-      case C.COLOR_TRANSFER_GAMMA_2_2:
-        return DataSpace.TRANSFER_GAMMA2_2;
-      case C.COLOR_TRANSFER_LINEAR:
-        return DataSpace.TRANSFER_LINEAR;
-      case Format.NO_VALUE:
-      default:
-        return DataSpace.TRANSFER_UNSPECIFIED;
-    }
-  }
-
-  @RequiresApi(33)
-  private static int colorRangeToDataSpaceRange(@C.ColorRange int colorRange) {
-    switch (colorRange) {
-      case C.COLOR_RANGE_FULL:
-        return DataSpace.RANGE_FULL;
-      case C.COLOR_RANGE_LIMITED:
-        return DataSpace.RANGE_LIMITED;
-      case Format.NO_VALUE:
-      default:
-        return DataSpace.RANGE_UNSPECIFIED;
     }
   }
 
@@ -781,12 +847,13 @@ public final class SurfaceHolderFrameWriter implements FrameWriter, SurfaceHolde
    * <p>PQ {@code SurfaceView} output is supported from API 33, and HLG output is supported from API
    * 34.
    *
-   * <p>On API 28 to 33 (inclusive), {@link ImageWriter} does not support {@link
-   * HardwareBuffer#RGBA_1010102}.
+   * <p>{@link HardwareBuffer#YCBCR_P010} is supported from API 33, and {@link
+   * HardwareBuffer#RGBA_1010102} and {@link HardwareBuffer#RGBA_FP16} are supported from API 34.
    *
-   * <p>From API 34, the pixel format is forwarded to the {@link SurfaceHolder} and the dequeued
-   * {@link HardwareBuffer}, so it is not constrained here.
+   * <p>Otherwise from API 28, the pixel format is forwarded to the {@link SurfaceHolder} and the
+   * dequeued {@link HardwareBuffer}, so it is not constrained here.
    */
+  @SuppressWarnings("InlinedApi")
   private static boolean isFormatSupported(Format format) {
     if (format.colorInfo == null || format.width <= 0 || format.height <= 0) {
       return false;
@@ -800,9 +867,14 @@ public final class SurfaceHolderFrameWriter implements FrameWriter, SurfaceHolde
     if (SDK_INT < 28) {
       return pixelFormat == ImageFormat.YV12;
     }
-    return SDK_INT >= 34 || pixelFormat != HardwareBuffer.RGBA_1010102;
+    if (pixelFormat == HardwareBuffer.YCBCR_P010) {
+      return SDK_INT >= 33;
+    }
+    return SDK_INT >= 34
+        || (pixelFormat != HardwareBuffer.RGBA_1010102 && pixelFormat != HardwareBuffer.RGBA_FP16);
   }
 
+  @SuppressWarnings("InlinedApi")
   private static int getPixelFormat(Format format) {
     if (format.pixelFormat != Format.NO_VALUE) {
       return format.pixelFormat;

@@ -35,7 +35,8 @@ import androidx.media3.exoplayer.ExoPlayer;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.base.Stopwatch;
 import com.google.common.util.concurrent.SettableFuture;
-import java.util.concurrent.CancellationException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 import org.jspecify.annotations.Nullable;
 import org.junit.After;
@@ -89,7 +90,7 @@ public final class PlayerFenceJavaTest {
   }
 
   @Test
-  public void entersPlaybackState_timeout_cancelsFuture() throws Exception {
+  public void entersPlaybackState_timeout_failsFutureWithTimeoutException() throws Exception {
     SettableFuture<Void> playerReadyFuture = SettableFuture.create();
     getInstrumentation()
         .runOnMainSync(() -> {
@@ -104,7 +105,9 @@ public final class PlayerFenceJavaTest {
         });
 
     Stopwatch stopwatch = Stopwatch.createStarted(new ElapsedRealtimeTicker());
-    assertThrows(CancellationException.class, playerReadyFuture::get);
+    ExecutionException exception = assertThrows(ExecutionException.class, playerReadyFuture::get);
+    assertThat(exception).hasCauseThat().isInstanceOf(TimeoutException.class);
+    assertThat(exception).hasCauseThat().hasMessageThat().contains("100ms");
     assertThat(stopwatch.elapsed(MILLISECONDS)).isLessThan(1000);
   }
 

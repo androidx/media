@@ -18,11 +18,17 @@ package androidx.media3.ui.compose.material3.text
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.text.SpannableString
+import android.text.style.AbsoluteSizeSpan
+import android.text.style.ForegroundColorSpan
 import android.view.accessibility.CaptioningManager
 import android.view.accessibility.CaptioningManager.CaptionStyle
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
@@ -35,22 +41,29 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.v2.runComposeUiTest
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.IntSize
 import androidx.core.graphics.createBitmap
+import androidx.core.text.set
 import androidx.media3.common.Player
 import androidx.media3.common.text.Cue
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.text.CueUtil
+import androidx.media3.common.text.SubtitleStyle
 import androidx.media3.test.utils.FakePlayer
 import androidx.media3.ui.compose.material3.R
 import androidx.test.core.app.ApplicationProvider
-import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.common.truth.Truth.assertThat
+import com.google.testing.junit.testparameterinjector.KotlinTestParameters.namedTestValues
+import com.google.testing.junit.testparameterinjector.KotlinTestParameters.testValues
+import com.google.testing.junit.testparameterinjector.TestParameter
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertThrows
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestParameterInjector
 import org.robolectric.Shadows.shadowOf
 
 private val VIEWPORT = IntSize(300, 200)
@@ -60,7 +73,7 @@ private val DEFAULT_CUE_BOTTOM = VIEWPORT.height * (1 - CueUtil.DEFAULT_BOTTOM_P
 
 /** Unit test for [Subtitles]. */
 @OptIn(ExperimentalTestApi::class)
-@RunWith(AndroidJUnit4::class)
+@RunWith(RobolectricTestParameterInjector::class)
 class SubtitlesTest {
 
   private val context: Context = ApplicationProvider.getApplicationContext()
@@ -155,19 +168,149 @@ class SubtitlesTest {
   }
 
   @Test
-  fun subtitles_withFontScaleChangedWhileCuesShown_rescalesDefaultTextSize() = runComposeUiTest {
+  fun subtitles_withFontScaleChangedWhileCuesShown_rescalesDefaultTextSize(
+    @TestParameter
+    change: FontScaleChange =
+      namedTestValues(
+        "validToValid" to FontScaleChange(newSystemFontScale = 1.5f, expectedFontScale = 1.5f),
+        "validToNan" to FontScaleChange(newSystemFontScale = Float.NaN, expectedFontScale = 1f),
+      )
+  ) = runComposeUiTest {
+    shadowCaptioningManager.setFontScale(2f)
     val cues = listOf(Cue.Builder().setText("Hello").build())
     val player = FakePlayer().apply { setCurrentCues(CueGroup(cues, 0)) }
     setContent { Subtitles(player = player) }
+    val viewHeight = onRoot().fetchSemanticsNode().size.height
+    val fontSizeBefore =
+      onNodeWithText("Hello").fetchTextLayoutResult().layoutInput.style.fontSize.value
 
-    shadowCaptioningManager.setFontScale(2f)
+    shadowCaptioningManager.setFontScale(change.newSystemFontScale)
     waitForIdle()
+
+    val fontSizeAfter =
+      onNodeWithText("Hello").fetchTextLayoutResult().layoutInput.style.fontSize.value
+    assertThat(fontSizeBefore)
+      .isWithin(0.01f)
+      .of(with(density) { (CueUtil.DEFAULT_TEXT_SIZE_FRACTION * 2f * viewHeight).toSp().value })
+    assertThat(fontSizeAfter)
+      .isWithin(0.01f)
+      .of(
+        with(density) {
+          (CueUtil.DEFAULT_TEXT_SIZE_FRACTION * change.expectedFontScale * viewHeight).toSp().value
+        }
+      )
+  }
+
+  @Test
+  fun subtitles_customFontScale_overridesSystemFontScale() = runComposeUiTest {
+    shadowCaptioningManager.setFontScale(2f)
+    val cues = listOf(Cue.Builder().setText("Hello").build())
+    val player = FakePlayer().apply { setCurrentCues(CueGroup(cues, 0)) }
+
+    setContent { Subtitles(player = player, fontScale = 1f) }
 
     val fontSize = onNodeWithText("Hello").fetchTextLayoutResult().layoutInput.style.fontSize
     val viewHeight = onRoot().fetchSemanticsNode().size.height
     val expectedFontSize =
-      with(density) { (CueUtil.DEFAULT_TEXT_SIZE_FRACTION * 2f * viewHeight).toSp() }
+      with(density) { (CueUtil.DEFAULT_TEXT_SIZE_FRACTION * viewHeight).toSp() }
     assertThat(fontSize.value).isWithin(0.01f).of(expectedFontSize.value)
+  }
+
+  @Test
+  fun subtitles_invalidFontScale_throws(
+    @TestParameter fontScale: Float = testValues(0f, -1f, Float.NaN, Float.POSITIVE_INFINITY)
+  ) = runComposeUiTest {
+    val player = FakePlayer()
+
+    assertThrows(IllegalArgumentException::class.java) {
+      setContent { Subtitles(player = player, fontScale = fontScale) }
+    }
+  }
+
+  @Test
+  fun subtitles_customStyle_overridesUserStyle() = runComposeUiTest {
+    setUserStyle(foregroundColor = Color.Yellow)
+    val cues = listOf(Cue.Builder().setText("Hello").build())
+    val player = FakePlayer().apply { setCurrentCues(CueGroup(cues, 0)) }
+    val customStyle =
+      SubtitleStyle.Builder().setForegroundColor(android.graphics.Color.CYAN).build()
+
+    setContent { Subtitles(player = player, style = customStyle) }
+
+    val style = onNodeWithText("Hello").fetchTextLayoutResult().layoutInput.style
+    assertThat(style.color).isEqualTo(Color.Cyan)
+  }
+
+  @Test
+  fun subtitles_embeddedStylingNone_ignoresEmbeddedSpansAndCueSize() = runComposeUiTest {
+    val text = SpannableString("Hello")
+    text[0, 5] = ForegroundColorSpan(android.graphics.Color.RED)
+    val cue = Cue.Builder().setText(text).setTextSize(0.2f, Cue.TEXT_SIZE_TYPE_FRACTIONAL).build()
+
+    setSubtitlesContent(
+      listOf(cue),
+      viewportSize = VIEWPORT,
+      embeddedStyling = EMBEDDED_STYLING_NONE,
+    )
+
+    val layoutInput = onNodeWithText("Hello").fetchTextLayoutResult().layoutInput
+    assertThat(layoutInput.text.spanStyles).isEmpty()
+    assertThat(layoutInput.style.fontSize.value)
+      .isWithin(0.01f)
+      .of(with(density) { (CueUtil.DEFAULT_TEXT_SIZE_FRACTION * VIEWPORT.height).toSp().value })
+  }
+
+  @Test
+  fun subtitles_embeddedStylingNoFontSizes_ignoresSizeSpansAndCueSizeKeepsColorSpan() =
+    runComposeUiTest {
+      val text = SpannableString("Hello")
+      text[0, 5] = ForegroundColorSpan(android.graphics.Color.RED)
+      text[0, 5] = AbsoluteSizeSpan(40)
+      val cue = Cue.Builder().setText(text).setTextSize(0.2f, Cue.TEXT_SIZE_TYPE_FRACTIONAL).build()
+
+      setSubtitlesContent(
+        listOf(cue),
+        viewportSize = VIEWPORT,
+        embeddedStyling = EMBEDDED_STYLING_NO_FONT_SIZES,
+      )
+
+      val layoutInput = onNodeWithText("Hello").fetchTextLayoutResult().layoutInput
+      assertThat(layoutInput.text.spanStyles.map { it.item })
+        .containsExactly(SpanStyle(color = Color.Red))
+      assertThat(layoutInput.style.fontSize.value)
+        .isWithin(0.01f)
+        .of(with(density) { (CueUtil.DEFAULT_TEXT_SIZE_FRACTION * VIEWPORT.height).toSp().value })
+    }
+
+  @Test
+  fun subtitles_withEmbeddedStylingChangedWhileCuesShown_restylesCues() = runComposeUiTest {
+    val text = SpannableString("Hello")
+    text[0, 5] = ForegroundColorSpan(android.graphics.Color.RED)
+    val player =
+      FakePlayer().apply {
+        setCurrentCues(CueGroup(listOf(Cue.Builder().setText(text).build()), 0))
+      }
+    var embeddedStyling: @EmbeddedStyling Int by mutableIntStateOf(EMBEDDED_STYLING_ALL)
+    setContent { Subtitles(player = player, embeddedStyling = embeddedStyling) }
+
+    embeddedStyling = EMBEDDED_STYLING_NONE
+    waitForIdle()
+
+    val layoutInput = onNodeWithText("Hello").fetchTextLayoutResult().layoutInput
+    assertThat(layoutInput.text.spanStyles).isEmpty()
+  }
+
+  @Test
+  fun subtitles_withUnrecognizedEmbeddedStyling_throwsIllegalArgumentException(
+    @TestParameter embeddedStyling: Int = testValues(-1, 3)
+  ) = runComposeUiTest {
+    assertThrows(IllegalArgumentException::class.java) {
+      setSubtitlesContent(
+        listOf(Cue.Builder().setText("Hello").build()),
+        viewportSize = VIEWPORT,
+        embeddedStyling = embeddedStyling,
+      )
+    }
   }
 
   @Test
@@ -637,19 +780,37 @@ class SubtitlesTest {
     setSubtitlesContent(listOf(cue), viewportSize)
   }
 
-  private fun ComposeUiTest.setSubtitlesContent(cues: List<Cue>, viewportSize: IntSize) {
-    setSubtitlesContent(FakePlayer().apply { setCurrentCues(CueGroup(cues, 0)) }, viewportSize)
+  private fun ComposeUiTest.setSubtitlesContent(
+    cues: List<Cue>,
+    viewportSize: IntSize,
+    embeddedStyling: @EmbeddedStyling Int = EMBEDDED_STYLING_ALL,
+  ) {
+    setSubtitlesContent(
+      FakePlayer().apply { setCurrentCues(CueGroup(cues, 0)) },
+      viewportSize,
+      embeddedStyling = embeddedStyling,
+    )
   }
 
   /**
    * Sets the content to [Subtitles] for [player] in a [Box] of [viewportSize] at the root's origin,
    * so positions are relative to the viewport.
    */
-  private fun ComposeUiTest.setSubtitlesContent(player: Player, viewportSize: IntSize) {
+  private fun ComposeUiTest.setSubtitlesContent(
+    player: Player,
+    viewportSize: IntSize,
+    embeddedStyling: @EmbeddedStyling Int = EMBEDDED_STYLING_ALL,
+  ) {
     setContent {
       val size =
         with(LocalDensity.current) { DpSize(viewportSize.width.toDp(), viewportSize.height.toDp()) }
-      Box(Modifier.size(size)) { Subtitles(player = player, modifier = Modifier.fillMaxSize()) }
+      Box(Modifier.size(size)) {
+        Subtitles(
+          player = player,
+          modifier = Modifier.fillMaxSize(),
+          embeddedStyling = embeddedStyling,
+        )
+      }
     }
   }
 
@@ -669,4 +830,9 @@ class SubtitlesTest {
       /* typeface= */ null,
     )
   }
+
+  /**
+   * A change of the system caption font scale, and the font scale [Subtitles] is expected to use.
+   */
+  data class FontScaleChange(val newSystemFontScale: Float, val expectedFontScale: Float)
 }

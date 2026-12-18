@@ -17,6 +17,7 @@ package androidx.media3.extractor.ogg;
 
 import static androidx.media3.extractor.ExtractorUtil.peekFullyQuietly;
 import static com.google.common.base.Preconditions.checkArgument;
+import static java.lang.Math.min;
 
 import androidx.media3.common.C;
 import androidx.media3.common.ParserException;
@@ -103,22 +104,55 @@ import java.io.IOException;
    */
   public boolean skipToNextPage(ExtractorInput input, long limit) throws IOException {
     checkArgument(input.getPosition() == input.getPeekPosition());
-    scratch.reset(/* limit= */ CAPTURE_PATTERN_SIZE);
-    while ((limit == C.INDEX_UNSET || input.getPosition() + CAPTURE_PATTERN_SIZE < limit)
-        && peekFullyQuietly(
-            input, scratch.getData(), 0, CAPTURE_PATTERN_SIZE, /* allowEndOfInput= */ true)) {
-      scratch.setPosition(0);
-      if (scratch.readUnsignedInt() == CAPTURE_PATTERN) {
+    byte[] buffer = scratch.getData();
+    while (limit == C.INDEX_UNSET || input.getPosition() + CAPTURE_PATTERN_SIZE < limit) {
+      int maxToPeek =
+          limit == C.INDEX_UNSET
+              ? buffer.length
+              : (int) min(buffer.length, limit - 1 - input.getPosition());
+      int bytesPeeked = 0;
+      try {
+        while (bytesPeeked < CAPTURE_PATTERN_SIZE) {
+          int read = input.peek(buffer, bytesPeeked, maxToPeek - bytesPeeked);
+          if (read == C.RESULT_END_OF_INPUT) {
+            break;
+          }
+          bytesPeeked += read;
+        }
+      } finally {
         input.resetPeekPosition();
+      }
+      if (bytesPeeked < CAPTURE_PATTERN_SIZE) {
+        break;
+      }
+      int matchOffset = findCapturePattern(buffer, bytesPeeked);
+      if (matchOffset != C.INDEX_UNSET) {
+        if (matchOffset > 0) {
+          input.skipFully(matchOffset);
+        }
         return true;
       }
-      // Advance one byte before looking for the capture pattern again.
-      input.skipFully(1);
+      // Keep the trailing (CAPTURE_PATTERN_SIZE - 1) bytes in case the capture pattern straddles
+      // the chunk boundary.
+      input.skipFully(bytesPeeked - CAPTURE_PATTERN_SIZE + 1);
     }
     // Move the read & peek positions to limit or end-of-input, whichever is closer.
     while ((limit == C.INDEX_UNSET || input.getPosition() < limit)
         && input.skip(1) != C.RESULT_END_OF_INPUT) {}
     return false;
+  }
+
+  private static int findCapturePattern(byte[] buffer, int length) {
+    int lastStartIndex = length - CAPTURE_PATTERN_SIZE;
+    for (int i = 0; i <= lastStartIndex; i++) {
+      if (buffer[i] == 'O'
+          && buffer[i + 1] == 'g'
+          && buffer[i + 2] == 'g'
+          && buffer[i + 3] == 'S') {
+        return i;
+      }
+    }
+    return C.INDEX_UNSET;
   }
 
   /**

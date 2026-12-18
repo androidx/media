@@ -24,6 +24,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -36,6 +37,7 @@ import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.TrackGroup;
+import androidx.media3.exoplayer.LoadingInfo;
 import androidx.media3.exoplayer.drm.DrmSessionEventListener;
 import androidx.media3.exoplayer.drm.DrmSessionManager;
 import androidx.media3.exoplayer.source.EmptySampleStream;
@@ -189,6 +191,32 @@ public final class PreloadMediaPeriodTest {
   }
 
   @Test
+  public void preload_whileWrappedPeriodPreparing_invokesCallbackOnContinueLoadingRequested() {
+    PreloadMediaPeriod preloadMediaPeriod = createDeferredPreloadMediaPeriod();
+    MediaPeriod.Callback firstCallback = mock(MediaPeriod.Callback.class);
+    MediaPeriod.Callback secondCallback = mock(MediaPeriod.Callback.class);
+    preloadMediaPeriod.preload(firstCallback, /* positionUs= */ 0L);
+
+    preloadMediaPeriod.preload(secondCallback, /* positionUs= */ 0L);
+
+    verify(firstCallback, never()).onContinueLoadingRequested(any());
+    verify(secondCallback).onContinueLoadingRequested(preloadMediaPeriod);
+  }
+
+  @Test
+  public void prepare_whileWrappedPeriodPreparing_invokesCallbackOnContinueLoadingRequested() {
+    PreloadMediaPeriod preloadMediaPeriod = createDeferredPreloadMediaPeriod();
+    MediaPeriod.Callback preloadCallback = mock(MediaPeriod.Callback.class);
+    MediaPeriod.Callback prepareCallback = mock(MediaPeriod.Callback.class);
+    preloadMediaPeriod.preload(preloadCallback, /* positionUs= */ 0L);
+
+    preloadMediaPeriod.prepare(prepareCallback, /* positionUs= */ 0L);
+
+    verify(preloadCallback, never()).onContinueLoadingRequested(any());
+    verify(prepareCallback).onContinueLoadingRequested(preloadMediaPeriod);
+  }
+
+  @Test
   public void prepareAfterWrappedPeriodPreparedByPreloading_immediatelyInvokeCallbackOnPrepared() {
     MediaSource.MediaPeriodId mediaPeriodId =
         new MediaSource.MediaPeriodId(/* periodUid= */ new Object());
@@ -200,37 +228,15 @@ public final class PreloadMediaPeriodTest {
             new MediaSourceEventListener.EventDispatcher()
                 .withParameters(/* windowIndex= */ 0, mediaPeriodId));
     PreloadMediaPeriod preloadMediaPeriod = new PreloadMediaPeriod(wrappedMediaPeriod);
-    AtomicBoolean onPreparedOfPreloadCallbackCalled = new AtomicBoolean();
-    AtomicBoolean onPreparedOfPrepareCallbackCalled = new AtomicBoolean();
-    AtomicReference<MediaPeriod> mediaPeriodReference = new AtomicReference<>();
-    MediaPeriod.Callback preloadCallback =
-        new MediaPeriod.Callback() {
-          @Override
-          public void onPrepared(MediaPeriod mediaPeriod) {
-            onPreparedOfPreloadCallbackCalled.set(true);
-          }
-
-          @Override
-          public void onContinueLoadingRequested(MediaPeriod source) {}
-        };
-    MediaPeriod.Callback prepareCallback =
-        new MediaPeriod.Callback() {
-          @Override
-          public void onPrepared(MediaPeriod mediaPeriod) {
-            mediaPeriodReference.set(mediaPeriod);
-            onPreparedOfPrepareCallbackCalled.set(true);
-          }
-
-          @Override
-          public void onContinueLoadingRequested(MediaPeriod source) {}
-        };
+    MediaPeriod.Callback preloadCallback = mock(MediaPeriod.Callback.class);
+    MediaPeriod.Callback prepareCallback = mock(MediaPeriod.Callback.class);
 
     preloadMediaPeriod.preload(preloadCallback, /* positionUs= */ 0L);
     preloadMediaPeriod.prepare(prepareCallback, /* positionUs= */ 0L);
 
-    assertThat(onPreparedOfPreloadCallbackCalled.get()).isTrue();
-    assertThat(onPreparedOfPrepareCallbackCalled.get()).isTrue();
-    assertThat(mediaPeriodReference.get()).isSameInstanceAs(preloadMediaPeriod);
+    verify(preloadCallback).onPrepared(preloadMediaPeriod);
+    verify(prepareCallback).onPrepared(preloadMediaPeriod);
+    verify(prepareCallback, never()).onContinueLoadingRequested(any());
   }
 
   @Test
@@ -1657,5 +1663,144 @@ public final class PreloadMediaPeriodTest {
     preloadMediaPeriod.selectTracksForPreloading(preloadTrackSelections, /* positionUs= */ 0L);
 
     assertThrows(IOException.class, preloadMediaPeriod::maybeThrowStreamError);
+  }
+
+  @Test
+  public void continueLoading_beforeTrackSelection_keepsContinuedLoadingFalse() {
+    TrackGroup videoGroup =
+        new TrackGroup(new Format.Builder().setSampleMimeType(MimeTypes.VIDEO_H264).build());
+    PreloadMediaPeriod preloadMediaPeriod =
+        createPreparedPreloadMediaPeriod(new TrackGroupArray(videoGroup));
+
+    boolean unused =
+        preloadMediaPeriod.continueLoading(
+            new LoadingInfo.Builder().setPlaybackPositionUs(0L).build());
+
+    assertThat(preloadMediaPeriod.hasContinuedLoadingForCurrentTrackSelection()).isFalse();
+  }
+
+  @Test
+  public void selectTracksForPreloading_sameSelection_keepsContinuedLoadingTrue() {
+    TrackGroup videoGroup =
+        new TrackGroup(new Format.Builder().setSampleMimeType(MimeTypes.VIDEO_H264).build());
+    PreloadMediaPeriod preloadMediaPeriod =
+        createPreparedPreloadMediaPeriod(new TrackGroupArray(videoGroup));
+    ExoTrackSelection[] selections =
+        new ExoTrackSelection[] {new FixedTrackSelection(videoGroup, /* track= */ 0)};
+    preloadMediaPeriod.selectTracksForPreloading(selections, /* positionUs= */ 0L);
+    boolean unused =
+        preloadMediaPeriod.continueLoading(
+            new LoadingInfo.Builder().setPlaybackPositionUs(0L).build());
+
+    preloadMediaPeriod.selectTracksForPreloading(selections, /* positionUs= */ 0L);
+
+    assertThat(preloadMediaPeriod.hasContinuedLoadingForCurrentTrackSelection()).isTrue();
+  }
+
+  @Test
+  public void selectTracksForPreloading_changedTracks_resetsContinuedLoading() {
+    TrackGroup videoGroup =
+        new TrackGroup(new Format.Builder().setSampleMimeType(MimeTypes.VIDEO_H264).build());
+    TrackGroup audioGroup =
+        new TrackGroup(new Format.Builder().setSampleMimeType(MimeTypes.AUDIO_AAC).build());
+    PreloadMediaPeriod preloadMediaPeriod =
+        createPreparedPreloadMediaPeriod(new TrackGroupArray(videoGroup, audioGroup));
+    ExoTrackSelection[] initialSelections =
+        new ExoTrackSelection[] {new FixedTrackSelection(videoGroup, /* track= */ 0), null};
+    ExoTrackSelection[] updatedSelections =
+        new ExoTrackSelection[] {
+          new FixedTrackSelection(videoGroup, /* track= */ 0),
+          new FixedTrackSelection(audioGroup, /* track= */ 0)
+        };
+    preloadMediaPeriod.selectTracksForPreloading(initialSelections, /* positionUs= */ 0L);
+    boolean unused =
+        preloadMediaPeriod.continueLoading(
+            new LoadingInfo.Builder().setPlaybackPositionUs(0L).build());
+
+    preloadMediaPeriod.selectTracksForPreloading(updatedSelections, /* positionUs= */ 0L);
+
+    assertThat(preloadMediaPeriod.hasContinuedLoadingForCurrentTrackSelection()).isFalse();
+  }
+
+  @Test
+  public void selectTracksForPreloading_changedPosition_resetsContinuedLoading() {
+    TrackGroup videoGroup =
+        new TrackGroup(new Format.Builder().setSampleMimeType(MimeTypes.VIDEO_H264).build());
+    PreloadMediaPeriod preloadMediaPeriod =
+        createPreparedPreloadMediaPeriod(new TrackGroupArray(videoGroup));
+    ExoTrackSelection[] selections =
+        new ExoTrackSelection[] {new FixedTrackSelection(videoGroup, /* track= */ 0)};
+    preloadMediaPeriod.selectTracksForPreloading(selections, /* positionUs= */ 0L);
+    boolean unused =
+        preloadMediaPeriod.continueLoading(
+            new LoadingInfo.Builder().setPlaybackPositionUs(0L).build());
+
+    preloadMediaPeriod.selectTracksForPreloading(selections, /* positionUs= */ 1_000_000L);
+
+    assertThat(preloadMediaPeriod.hasContinuedLoadingForCurrentTrackSelection()).isFalse();
+  }
+
+  @Test
+  public void selectTracks_afterPlayerTakesOver_resetsContinuedLoading() {
+    TrackGroup videoGroup =
+        new TrackGroup(new Format.Builder().setSampleMimeType(MimeTypes.VIDEO_H264).build());
+    PreloadMediaPeriod preloadMediaPeriod =
+        createPreparedPreloadMediaPeriod(new TrackGroupArray(videoGroup));
+    ExoTrackSelection[] selections =
+        new ExoTrackSelection[] {new FixedTrackSelection(videoGroup, /* track= */ 0)};
+    preloadMediaPeriod.selectTracksForPreloading(selections, /* positionUs= */ 0L);
+    boolean unused =
+        preloadMediaPeriod.continueLoading(
+            new LoadingInfo.Builder().setPlaybackPositionUs(0L).build());
+
+    preloadMediaPeriod.selectTracks(
+        selections,
+        new boolean[1],
+        new @Nullable SampleStream[1],
+        new boolean[1],
+        /* positionUs= */ 0L);
+
+    assertThat(preloadMediaPeriod.hasContinuedLoadingForCurrentTrackSelection()).isFalse();
+  }
+
+  private static PreloadMediaPeriod createDeferredPreloadMediaPeriod() {
+    MediaSource.MediaPeriodId mediaPeriodId =
+        new MediaSource.MediaPeriodId(/* periodUid= */ new Object());
+    FakeMediaPeriod wrappedMediaPeriod =
+        new FakeMediaPeriod(
+            TrackGroupArray.EMPTY,
+            new DefaultAllocator(/* trimOnReset= */ true, C.DEFAULT_BUFFER_SEGMENT_SIZE),
+            FakeTimeline.TimelineWindowDefinition.DEFAULT_WINDOW_OFFSET_IN_FIRST_PERIOD_US,
+            new MediaSourceEventListener.EventDispatcher()
+                .withParameters(/* windowIndex= */ 0, mediaPeriodId),
+            DrmSessionManager.DRM_UNSUPPORTED,
+            new DrmSessionEventListener.EventDispatcher()
+                .withParameters(/* windowIndex= */ 0, mediaPeriodId),
+            /* deferOnPrepared= */ true);
+    return new PreloadMediaPeriod(wrappedMediaPeriod);
+  }
+
+  private static PreloadMediaPeriod createPreparedPreloadMediaPeriod(
+      TrackGroupArray trackGroupArray) {
+    MediaSource.MediaPeriodId mediaPeriodId =
+        new MediaSource.MediaPeriodId(/* periodUid= */ new Object());
+    FakeMediaPeriod wrappedMediaPeriod =
+        new FakeMediaPeriod(
+            trackGroupArray,
+            new DefaultAllocator(/* trimOnReset= */ true, C.DEFAULT_BUFFER_SEGMENT_SIZE),
+            FakeTimeline.TimelineWindowDefinition.DEFAULT_WINDOW_OFFSET_IN_FIRST_PERIOD_US,
+            new MediaSourceEventListener.EventDispatcher()
+                .withParameters(/* windowIndex= */ 0, mediaPeriodId));
+    PreloadMediaPeriod preloadMediaPeriod = new PreloadMediaPeriod(wrappedMediaPeriod);
+    preloadMediaPeriod.preload(
+        new MediaPeriod.Callback() {
+          @Override
+          public void onPrepared(MediaPeriod mediaPeriod) {}
+
+          @Override
+          public void onContinueLoadingRequested(MediaPeriod source) {}
+        },
+        /* positionUs= */ 0L);
+    return preloadMediaPeriod;
   }
 }

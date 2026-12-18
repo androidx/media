@@ -676,17 +676,24 @@ public final class Mp4Muxer implements Muxer {
     }
     isClosed = true;
     @Nullable MuxerException exception = null;
+    // Invalid input (such as an invalid track duration) is reported as a RuntimeException, after
+    // the outputs are closed.
+    @Nullable RuntimeException runtimeException = null;
     try {
       finishWritingAuxiliaryTracks();
       finishWritingPrimaryVideoTracks();
       appendAuxiliaryTracksDataToTheOutputFile();
     } catch (IOException e) {
       exception = new MuxerException("Failed to finish writing data", e);
+    } catch (RuntimeException e) {
+      runtimeException = e;
     }
     try {
       muxerOutput.close();
     } catch (IOException e) {
-      if (exception == null) {
+      if (runtimeException != null) {
+        runtimeException.addSuppressed(e);
+      } else if (exception == null) {
         exception = new MuxerException("Failed to close output stream", e);
       } else {
         exception.addSuppressed(e);
@@ -696,12 +703,17 @@ public final class Mp4Muxer implements Muxer {
       try {
         cacheMuxerOutput.close();
       } catch (IOException e) {
-        if (exception == null) {
+        if (runtimeException != null) {
+          runtimeException.addSuppressed(e);
+        } else if (exception == null) {
           exception = new MuxerException("Failed to close the cache file output stream", e);
         } else {
           exception.addSuppressed(e);
         }
       }
+    }
+    if (runtimeException != null) {
+      throw runtimeException;
     }
     if (exception != null) {
       throw exception;

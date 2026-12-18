@@ -578,8 +578,6 @@ import org.jspecify.annotations.Nullable;
     }
 
     /** POJO mapped to the columns of the VideoEncoderSettings table. */
-    @SuppressWarnings(
-        "GoodTime") // Suppressed on this class since it maps directly to the types in the DB table.
     public static final class Model {
 
       /** Primary key. */

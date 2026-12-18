@@ -104,13 +104,6 @@ import org.jspecify.annotations.Nullable;
 @SuppressWarnings("deprecation") // Implement deprecated type for backwards compatibility.
 public final class DefaultMediaSourceFactory implements MediaSourceFactory {
 
-  /**
-   * @deprecated Use {@link AdsLoader.Provider} instead.
-   */
-  @UnstableApi
-  @Deprecated
-  public interface AdsLoaderProvider extends AdsLoader.Provider {}
-
   private static final String TAG = "DMediaSourceFactory";
 
   private final DelegateFactoryLoader delegateFactoryLoader;

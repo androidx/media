@@ -23,7 +23,6 @@ android {
 dependencies {
   implementation(libs.androidx.annotation)
   implementation(libs.androidx.concurrent.futures)
-  implementation(libs.guava)
   api(project(":lib-common"))
   implementation(project(":lib-effect"))
   implementation(libs.play.services.media.effect.enhancement)
@@ -34,7 +33,6 @@ dependencies {
   testImplementation(libs.robolectric)
   testImplementation(libs.truth)
 
-  androidTestImplementation(project(":lib-effect"))
   androidTestImplementation(project(":lib-extractor"))
   androidTestImplementation(project(":lib-transformer"))
   androidTestImplementation(project(":test-utils"))

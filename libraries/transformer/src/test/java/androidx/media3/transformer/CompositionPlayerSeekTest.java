@@ -35,6 +35,7 @@ import static androidx.media3.transformer.TestUtil.setupAndPrepareHardwareBuffer
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.truth.Truth.assertWithMessage;
 
+import android.os.Looper;
 import android.util.Rational;
 import androidx.media3.test.utils.CapturingFrameProcessor;
 import androidx.media3.test.utils.FakeFrameProcessor;
@@ -43,6 +44,7 @@ import com.google.common.collect.ImmutableList;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import java.util.List;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
+import org.jspecify.annotations.Nullable;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
@@ -53,6 +55,8 @@ import org.robolectric.RobolectricTestParameterInjector;
 /** Robolectric parameterized seek tests for {@link CompositionPlayer}. */
 @RunWith(RobolectricTestParameterInjector.class)
 public final class CompositionPlayerSeekTest {
+
+  private static final long TEST_TIMEOUT_MS = 1_000;
 
   @Rule
   public ShadowMediaCodecConfig shadowMediaCodecConfig =
@@ -74,9 +78,13 @@ public final class CompositionPlayerSeekTest {
   }
 
   @After
-  public void tearDown() {
+  public void tearDown() throws InterruptedException {
     if (player != null) {
+      @Nullable Looper playbackLooper = player.getPlaybackLooper();
       player.release();
+      if (playbackLooper != null) {
+        playbackLooper.getThread().join(TEST_TIMEOUT_MS);
+      }
     }
   }
 

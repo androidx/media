@@ -22,8 +22,7 @@ androidXLeanbackVersion = "1.0.0"
 androidxAnnotationExperimentalVersion = "1.3.1"
 androidxAnnotationVersion = "1.6.0"
 androidxAppCompatVersion = "1.7.0"
-androidxCollectionComposeVersion = "1.5.0"
-androidxCollectionVersion = "1.2.0"
+androidxCollectionVersion = "1.5.0"
 # See https://developer.android.com/develop/ui/compose/bom/bom-mapping
 androidxComposeBomVersion = "2026.11.01"
 androidxConcurrentFuturesVersion = "1.2.0"
@@ -33,7 +32,7 @@ androidxDatastoreVersion = "1.1.5"
 androidxExifInterfaceVersion = "1.3.6"
 androidxLifecycleVersion = "2.8.0"
 androidxMaterialVersion = "1.8.0"
-androidxMediaRouterVersion = "1.8.1"
+androidxMediaRouterVersion = "1.9.1"
 androidxMediaVersion = "1.7.0"
 androidxNavigationVersion = "2.9.4"
 androidxRecyclerViewVersion = "1.3.0"
@@ -54,14 +53,11 @@ cronetVersion = "500.0.2"
 dackkaBuildId = "16708830"
 desugarJdkLibsVersion = "2.1.5"
 dexmakerVersion = "2.28.3"
-# Keep in sync with gms.strict-version-matcher-plugin
-errorProneVersion = "2.15.0"
 glideVersion = "4.14.2"
 gmsPlayServicesCastFrameworkVersion = "23.0.0"
 # Use the same Guava version as the Android repo:
 # https://cs.android.com/android/platform/superproject/main/+/main:external/guava/METADATA
 guavaVersion = "33.5.0-android"
-j2objcAnnotationsVersion = "2.8"
 jspecifyVersion = "1.0.0"
 # Use the same JUnit version as the Android repo:
 # https://cs.android.com/android/platform/superproject/main/+/main:external/junit/METADATA
@@ -79,10 +75,8 @@ okhttpVersion = "4.12.0"
 playServicesCronetVersion = "18.0.1"
 playServicesMediaEffectEnhancementVersion = "16.0.0-beta08"
 playServicesMediaEffectStudioSoundVersion = "16.0.0-beta02"
-playServicesTfliteVersion = "16.1.0"
 protobufVersion = "4.31.1"
 robolectricVersion = "4.18.1"
-runnerVersion = "1.7.0"
 testParameterInjectorVersion = "1.22"
 truthVersion = "1.4.0"
 workRuntimeVersion = "2.8.1"
@@ -97,7 +91,6 @@ androidx-annotation = { group = "androidx.annotation", name = "annotation", vers
 androidx-annotation-experimental = { group = "androidx.annotation", name = "annotation-experimental", version.ref = "androidxAnnotationExperimentalVersion" }
 androidx-appcompat = { group = "androidx.appcompat", name = "appcompat", version.ref = "androidxAppCompatVersion" }
 androidx-collection = { group = "androidx.collection", name = "collection", version.ref = "androidxCollectionVersion" }
-androidx-collection-compose = { group = "androidx.collection", name = "collection", version.ref = "androidxCollectionComposeVersion" }
 androidx-compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "androidxComposeBomVersion" }
 androidx-compose-foundation = { group = "androidx.compose.foundation", name = "foundation"}
 androidx-compose-material3 = { group = "androidx.compose.material3", name = "material3"}
@@ -125,7 +118,6 @@ androidx-mediarouter = { group = "androidx.mediarouter", name = "mediarouter", v
 androidx-mediarouter-testing = { group = "androidx.mediarouter", name = "mediarouter-testing", version.ref = "androidxMediaRouterVersion" }
 androidx-navigation-compose = { group = "androidx.navigation", name = "navigation-compose", version.ref = "androidxNavigationVersion" }
 androidx-recyclerview = { group = "androidx.recyclerview", name = "recyclerview", version.ref = "androidxRecyclerViewVersion" }
-androidx-runner = { group = "androidx.test", name = "runner", version.ref = "runnerVersion" }
 androidx-test-core = { group = "androidx.test", name = "core", version.ref = "androidxTestCoreVersion" }
 androidx-test-espresso-core = { group = "androidx.test.espresso", name = "espresso-core", version.ref = "androidxTestEspressoVersion" }
 androidx-test-ext-junit = { group = "androidx.test.ext", name = "junit", version.ref = "androidxTestJUnitVersion" }
@@ -146,13 +138,11 @@ cronet-embedded = { group = "org.chromium.net", name = "cronet-embedded", versio
 desugar-jdk-libs = { group = "com.android.tools", name = "desugar_jdk_libs", version.ref = "desugarJdkLibsVersion" }
 dexmaker-mockito = { group = "com.linkedin.dexmaker", name = "dexmaker-mockito", version.ref = "dexmakerVersion" }
 dokka-devsite-plugin = { group = "com.google.devsite", name = "dokka-devsite-plugin", version = "+" }
-errorprone-annotations = { group = "com.google.errorprone", name = "error_prone_annotations", version.ref = "errorProneVersion" }
 glide = { group = "com.github.bumptech.glide", name = "glide", version.ref = "glideVersion" }
 glide-concurrent-integration = { group = "com.github.bumptech.glide", name = "concurrent-integration", version.ref = "glideVersion" }
 gms-play-services-cast-framework = { group = "com.google.android.gms", name = "play-services-cast-framework", version.ref = "gmsPlayServicesCastFrameworkVersion" }
 guava = { group = "com.google.guava", name = "guava", version.ref = "guavaVersion" }
 guava-testlib = { group = "com.google.guava", name = "guava-testlib", version.ref = "guavaVersion" }
-j2objc-annotations = { group = "com.google.j2objc", name = "j2objc-annotations", version.ref = "j2objcAnnotationsVersion" }
 jspecify = { group = "org.jspecify", name = "jspecify", version.ref = "jspecifyVersion" }
 junit = { group = "junit", name = "junit", version.ref = "junitVersion" }
 kotlin-gradle-plugin = { group = "org.jetbrains.kotlin", name = "kotlin-gradle-plugin", version.ref = "kotlin" }
@@ -172,16 +162,13 @@ mockito-core = { group = "org.mockito", name = "mockito-core", version.ref = "mo
 okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhttpVersion" }
 okhttp-mockwebserver = { group = "com.squareup.okhttp3", name = "mockwebserver", version.ref = "okhttpVersion" }
 okhttp-mockwebserver3 = { group = "com.squareup.okhttp3", name = "mockwebserver3", version.ref = "okhttpMockwebserver3Version" }
-okhttp-urlconnection = { group = "com.squareup.okhttp3", name = "okhttp-urlconnection", version.ref = "okhttpVersion" }
 play-services-cronet = { group = "com.google.android.gms", name = "play-services-cronet", version.ref = "playServicesCronetVersion" }
 play-services-media-effect-enhancement = { group = "com.google.android.gms", name = "play-services-media-effect-enhancement", version.ref = "playServicesMediaEffectEnhancementVersion" }
 play-services-media-effect-studiosound = { group = "com.google.android.gms", name = "play-services-media-effect-studiosound", version.ref = "playServicesMediaEffectStudioSoundVersion" }
-play-services-tflite-java = { group = "com.google.android.gms", name = "play-services-tflite-java", version.ref = "playServicesTfliteVersion" }
-play-services-tflite-support = { group = "com.google.android.gms", name = "play-services-tflite-support", version.ref = "playServicesTfliteVersion" }
 protobuf-java = { group = "com.google.protobuf", name = "protobuf-java", version.ref = "protobufVersion" }
 protobuf-protoc = { group = "com.google.protobuf", name = "protoc", version.ref = "protobufVersion" }
 robolectric = { group = "org.robolectric", name = "robolectric", version.ref = "robolectricVersion" }
-strict-version-matcher-plugin = { module = "com.google.android.gms:strict-version-matcher-plugin", version.ref = "strictVersionMatcherPlugin" }  # module name contains a colon and cannot be in [plugins]
+strict-version-matcher-plugin = { module = "com.google.android.gms:strict-version-matcher-plugin", version.ref = "strictVersionMatcherPlugin" }  # 1.2.4 lacks a Gradle Plugin Portal plugin marker, so it cannot be declared in [plugins] without resolutionStrategy.
 test-parameter-injector = { group = "com.google.testparameterinjector", name = "test-parameter-injector", version.ref = "testParameterInjectorVersion" }
 truth = { group = "com.google.truth", name = "truth", version.ref = "truthVersion" }
 # go/keep-sorted end

@@ -30,8 +30,7 @@ import java.util.Map;
   "unused",
   "CheckReturnValue",
   "UnusedAnonymousClass",
-  "PrivateConstructorForUtilityClass",
-  "GoodTime-ApiWithNumericTimeUnit"
+  "PrivateConstructorForUtilityClass"
 })
 public final class MediaItems {
 

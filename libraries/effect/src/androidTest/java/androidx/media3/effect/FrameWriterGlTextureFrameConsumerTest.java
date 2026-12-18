@@ -241,17 +241,15 @@ public final class FrameWriterGlTextureFrameConsumerTest {
   public void queue_whenFrameWriterHasNoCapacity_returnsFalseAndDoesNotWriteFrame()
       throws Exception {
     setUpHardwareBufferFrameConsumer(/* info= */ (format, usage) -> true);
-    // BitmapSavingFrameWriter has capacity for 1 frame; dequeuing without queuing back exhausts it.
-    Format format = new Format.Builder().setWidth(BITMAP_WIDTH).setHeight(BITMAP_HEIGHT).build();
-    glExecutorService
-        .submit(() -> {
-          frameWriter.configure(format, /* usage= */ 0);
-          @SuppressWarnings("UnnamedVariable") // TODO(b/561916275): Remove when issue is fixed.
-          AsyncFrame unused =
-              checkNotNull(frameWriter.dequeueInputFrame(directExecutor(), () -> {}));
-        })
-        .get();
     Bitmap inputBitmap = BitmapPixelTestUtil.readBitmap(TEST_IMAGE_ASSET);
+    // Queue one frame so FrameWriterGlTextureFrameConsumer configures frameWriter before
+    // exhausting its capacity-1 buffer.
+    queueFrameOnGlThread(() -> createGlTextureFrame(inputBitmap, /* presentationTimeUs= */ 0));
+    glExecutorService
+        .submit(() ->
+            checkNotNull(
+                frameWriter.dequeueInputFrame(directExecutor(), /* wakeupListener= */ () -> {})))
+        .get();
 
     boolean queueResult =
         glExecutorService
@@ -263,7 +261,7 @@ public final class FrameWriterGlTextureFrameConsumerTest {
             .get();
 
     assertThat(queueResult).isFalse();
-    assertThat(frameWriter.outputBitmaps).isEmpty();
+    assertThat(frameWriter.outputBitmaps).hasSize(1);
   }
 
   @Test
@@ -271,14 +269,18 @@ public final class FrameWriterGlTextureFrameConsumerTest {
   public void queue_retriedOnWakeupWhenFrameWriterRegainsCapacity_copiesPixelsCorrectly()
       throws Exception {
     setUpHardwareBufferFrameConsumer(/* info= */ (format, usage) -> true);
-    // BitmapSavingFrameWriter has capacity for 1 frame; dequeuing without queuing back exhausts it.
-    Format format = new Format.Builder().setWidth(BITMAP_WIDTH).setHeight(BITMAP_HEIGHT).build();
+    Bitmap warmUpBitmap =
+        BitmapPixelTestUtil.createArgb8888BitmapWithSolidColor(
+            BITMAP_WIDTH, BITMAP_HEIGHT, Color.RED);
+    // Queue a warm-up frame so FrameWriterGlTextureFrameConsumer configures frameWriter before
+    // exhausting its capacity-1 buffer.
+    queueFrameOnGlThread(() -> createGlTextureFrame(warmUpBitmap, /* presentationTimeUs= */ 0));
     AsyncFrame dequeuedFrame =
         glExecutorService
-            .submit(() -> {
-              frameWriter.configure(format, /* usage= */ 0);
-              return checkNotNull(frameWriter.dequeueInputFrame(directExecutor(), () -> {}));
-            })
+            .submit(() ->
+                checkNotNull(
+                    frameWriter.dequeueInputFrame(
+                        directExecutor(), /* wakeupListener= */ () -> {})))
             .get();
     Bitmap inputBitmap = BitmapPixelTestUtil.readBitmap(TEST_IMAGE_ASSET);
     SettableFuture<Boolean> retryQueueResult = SettableFuture.create();
@@ -302,8 +304,8 @@ public final class FrameWriterGlTextureFrameConsumerTest {
 
     assertThat(retryQueueResult.get(TIMEOUT_MS, MILLISECONDS)).isTrue();
     List<Bitmap> actualBitmaps = frameWriter.outputBitmaps;
-    assertThat(actualBitmaps).hasSize(2);
-    Bitmap outputBitmap = actualBitmaps.get(1);
+    assertThat(actualBitmaps).hasSize(3);
+    Bitmap outputBitmap = actualBitmaps.get(2);
     assertThat(outputBitmap).isNotNull();
     assertThat(
             BitmapPixelTestUtil.getBitmapAveragePixelAbsoluteDifferenceArgb8888(

@@ -59,7 +59,6 @@ dependencies {
   implementation(project(":lib-datasource"))
   implementation(libs.kotlinx.coroutines.guava)
   testImplementation(project(":test-utils"))
-  testImplementation(project(":test-data"))
   testImplementation(libs.robolectric)
   testImplementation(libs.test.parameter.injector)
   testImplementation(libs.truth)

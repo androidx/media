@@ -25,15 +25,12 @@ android {
 dependencies {
   implementation(project(":lib-session"))
   implementation(project(":test-session-common"))
-  implementation(project(":test-data"))
   implementation(libs.androidx.media)
   implementation(libs.androidx.test.core)
-  implementation(project(":test-data"))
   androidTestImplementation(project(":lib-exoplayer"))
   androidTestImplementation(project(":test-utils"))
   androidTestImplementation(libs.test.parameter.injector)
   androidTestImplementation(libs.androidx.test.ext.junit)
   androidTestImplementation(libs.androidx.test.truth)
-  androidTestImplementation(libs.androidx.test.core)
   androidTestImplementation(libs.androidx.test.runner)
 }

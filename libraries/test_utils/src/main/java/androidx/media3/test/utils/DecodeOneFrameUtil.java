@@ -67,7 +67,6 @@ public final class DecodeOneFrameUtil {
    * @param listener A {@link Listener} implementation.
    * @param surface The {@link Surface} to render the decoded frame to.
    */
-  @SuppressWarnings("CatchingUnchecked")
   public static void decodeOneAssetFileFrame(
       String assetFilePath, Listener listener, Surface surface) throws Exception {
     decodeOneMediaItemFrame(MediaItem.fromUri(buildAssetUri(assetFilePath)), listener, surface);

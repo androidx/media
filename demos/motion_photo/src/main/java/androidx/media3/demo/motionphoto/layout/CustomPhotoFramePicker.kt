@@ -16,7 +16,6 @@
 
 package androidx.media3.demo.motionphoto.layout
 
-import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.foundation.Canvas
@@ -42,7 +41,6 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,48 +48,37 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.scale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.media3.common.C
-import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.listenTo
 import androidx.media3.common.util.ExperimentalApi
-import androidx.media3.common.util.Log
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
-import androidx.media3.demo.motionphoto.MotionPhotoApplication
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import androidx.media3.exoplayer.util.EventLogger
-import androidx.media3.inspector.frame.FrameExtractor
 import androidx.media3.ui.compose.ContentFrame
 import androidx.media3.ui.compose.SURFACE_TYPE_TEXTURE_VIEW
 import androidx.media3.ui.compose.material3.indicator.ProgressSlider
 import androidx.media3.ui.compose.material3.indicator.ProgressSliderDefaults
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.guava.await
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
-private const val TAG = "CustomPhotoFramePicker"
 private val FRAME_MARKER_STROKE_WIDTH = 2.5.dp
 private val FRAME_MARKER_GAP_WIDTH = 1.5.dp
 private val LEGEND_DOT_SIZE = 8.dp
 
-/** A custom still photo frame extracted from a Motion Photo's video track. */
-internal class CustomPhotoFrame(val timestampMs: Long, val bitmap: Bitmap)
-
 /**
- * Full-screen picker that lets the user scrub [mediaItem]'s video track and extract a custom still
- * photo frame via [FrameExtractor].
+ * Full-screen picker that lets the user scrub a Motion Photo's video track and extract a custom
+ * still photo frame.
  *
- * @param mediaItem The [MediaItem] representing the Motion Photo.
+ * @param player The [Player] previewing the Motion Photo's video track, or `null` while detached.
  * @param customPhotoFrameTimestampMs Current custom photo frame timestamp in milliseconds, or
  *   [C.TIME_UNSET] if using the original container metadata frame.
- * @param onFramePicked Called with the extracted [CustomPhotoFrame] once extraction completes.
+ * @param onUseFrame Suspend callback invoked with the selected playback position in milliseconds
+ *   when the user asks to use the current frame.
  * @param onDismiss Called when the user cancels picking a frame.
  * @param modifier The [Modifier] to be applied to the picker layout.
  * @param onResetFrame Called when the user asks to go back to the original photo, or `null` to not
@@ -100,35 +87,16 @@ internal class CustomPhotoFrame(val timestampMs: Long, val bitmap: Bitmap)
 @OptIn(UnstableApi::class, ExperimentalApi::class)
 @Composable
 internal fun CustomPhotoFramePicker(
-  mediaItem: MediaItem,
+  player: Player?,
   customPhotoFrameTimestampMs: Long,
-  onFramePicked: (CustomPhotoFrame) -> Unit,
+  onUseFrame: suspend (positionMs: Long) -> Unit,
   onDismiss: () -> Unit,
   modifier: Modifier = Modifier,
   onResetFrame: (() -> Unit)? = null,
 ) {
   BackHandler(onBack = onDismiss)
 
-  val appContext = LocalContext.current.applicationContext
-  val dataSourceFactory = (appContext as MotionPhotoApplication).playerDataSourceFactory
-  var player by remember { mutableStateOf<ExoPlayer?>(null) }
-  val initialPositionMs = customPhotoFrameTimestampMs.takeIf { it != C.TIME_UNSET } ?: 0L
-
-  LifecycleStartEffect(appContext, mediaItem) {
-    val startedPlayer =
-      ExoPlayer.Builder(appContext, DefaultMediaSourceFactory(dataSourceFactory)).build().apply {
-        addAnalyticsListener(EventLogger("CustomPhotoFramePicker"))
-        setMediaItem(mediaItem, initialPositionMs)
-        prepare()
-      }
-    player = startedPlayer
-    onStopOrDispose {
-      player = null
-      startedPlayer.release()
-    }
-  }
-
-  var originalPhotoFrameTimestampMs by remember(mediaItem) { mutableLongStateOf(C.TIME_UNSET) }
+  var originalPhotoFrameTimestampMs by remember(player) { mutableLongStateOf(C.TIME_UNSET) }
   LaunchedEffect(player) {
     val activePlayer = player ?: return@LaunchedEffect
     fun updateOriginalPhotoFrame() {
@@ -140,11 +108,6 @@ internal fun CustomPhotoFramePicker(
     activePlayer.listenTo(Player.EVENT_TRACKS_CHANGED) { updateOriginalPhotoFrame() }
   }
 
-  val coroutineScope = rememberCoroutineScope()
-  val currentOnFramePicked by rememberUpdatedState(onFramePicked)
-  var isExtracting by remember(mediaItem) { mutableStateOf(false) }
-
-  val chipColors = motionPhotoChipColors()
   val interactionSource = remember { MutableInteractionSource() }
   val backgroundColor = MaterialTheme.colorScheme.background
   val originalMarkerColor = MaterialTheme.colorScheme.outline
@@ -202,55 +165,72 @@ internal fun CustomPhotoFramePicker(
         customPhotoFrameTimestampMs = customPhotoFrameTimestampMs,
         customMarkerColor = customMarkerColor,
       )
-      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilterChip(
-          selected = false,
-          enabled = player != null && !isExtracting,
-          onClick = {
-            val positionMs = player?.currentPosition ?: return@FilterChip
-            isExtracting = true
-            coroutineScope.launch {
+      PickerActionChips(
+        canUseFrame = player != null,
+        onUseFrame = {
+          val positionMs = player?.currentPosition ?: return@PickerActionChips
+          onUseFrame(positionMs)
+        },
+        onDismiss = onDismiss,
+        onResetFrame = onResetFrame,
+      )
+    }
+  }
+}
+
+@Composable
+private fun PickerActionChips(
+  canUseFrame: Boolean,
+  onUseFrame: suspend () -> Unit,
+  onDismiss: () -> Unit,
+  onResetFrame: (() -> Unit)?,
+  modifier: Modifier = Modifier,
+  scope: CoroutineScope = rememberCoroutineScope(),
+) {
+  val chipColors = motionPhotoChipColors()
+  var useFrameJob by remember { mutableStateOf<Job?>(null) }
+
+  Row(modifier = modifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    FilterChip(
+      selected = false,
+      enabled = canUseFrame && useFrameJob == null,
+      onClick = {
+        if (useFrameJob == null) {
+          val job =
+            scope.launch(start = CoroutineStart.LAZY) {
               try {
-                val frame =
-                  FrameExtractor.Builder(appContext, mediaItem)
-                    .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
-                    .build()
-                    .use { extractor -> extractor.getFrame(positionMs).await() }
-                currentOnFramePicked(
-                  CustomPhotoFrame(
-                    timestampMs = frame.presentationTimeMs.coerceAtLeast(0L),
-                    bitmap = frame.bitmap,
-                  )
-                )
-              } catch (e: CancellationException) {
-                throw e
-              } catch (e: Exception) {
-                Log.e(TAG, "Failed to extract custom photo frame", e)
+                onUseFrame()
               } finally {
-                isExtracting = false
+                if (useFrameJob === coroutineContext[Job]) {
+                  useFrameJob = null
+                }
               }
             }
-          },
-          label = { Text("Use frame") },
-          colors = chipColors,
-        )
-        if (onResetFrame != null) {
-          FilterChip(
-            selected = false,
-            enabled = !isExtracting,
-            onClick = onResetFrame,
-            label = { Text("Reset frame") },
-            colors = chipColors,
-          )
+          useFrameJob = job
+          job.start()
         }
-        FilterChip(
-          selected = false,
-          onClick = onDismiss,
-          label = { Text("Cancel") },
-          colors = chipColors,
-        )
-      }
+      },
+      label = { Text("Use frame") },
+      colors = chipColors,
+    )
+    if (onResetFrame != null) {
+      FilterChip(
+        selected = false,
+        enabled = useFrameJob == null,
+        onClick = onResetFrame,
+        label = { Text("Reset frame") },
+        colors = chipColors,
+      )
     }
+    FilterChip(
+      selected = false,
+      onClick = {
+        useFrameJob?.cancel()
+        onDismiss()
+      },
+      label = { Text("Cancel") },
+      colors = chipColors,
+    )
   }
 }
 

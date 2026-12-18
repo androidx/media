@@ -418,7 +418,7 @@ public final class DelegatingSubtitleDecoderTtmlParserTest {
 
     Spanned spanned = getOnlyCueTextAtTimeUs(subtitle, 10_000_000);
     assertThat(String.valueOf(spanned)).isEqualTo("text 1");
-    assertThat(spanned).hasAbsoluteSizeSpanBetween(0, spanned.length()).withAbsoluteSize(32);
+    assertThat(spanned).hasAbsoluteSizeSpanBetween(0, spanned.length()).withSizeDp(32);
 
     spanned = getOnlyCueTextAtTimeUs(subtitle, 20_000_000);
     assertThat(spanned.toString()).isEqualTo("text 2");
@@ -430,7 +430,7 @@ public final class DelegatingSubtitleDecoderTtmlParserTest {
 
     spanned = getOnlyCueTextAtTimeUs(subtitle, 40_000_000);
     assertThat(spanned.toString()).isEqualTo("two values");
-    assertThat(spanned).hasAbsoluteSizeSpanBetween(0, spanned.length()).withAbsoluteSize(16);
+    assertThat(spanned).hasAbsoluteSizeSpanBetween(0, spanned.length()).withSizeDp(16);
 
     spanned = getOnlyCueTextAtTimeUs(subtitle, 50_000_000);
     assertThat(spanned.toString()).isEqualTo("leading dot");

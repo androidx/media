@@ -185,20 +185,6 @@ public final class TsExtractor implements Extractor {
   private int pcrPid;
 
   /**
-   * @deprecated Use {@link #TsExtractor(SubtitleParser.Factory)} instead.
-   */
-  @Deprecated
-  public TsExtractor() {
-    this(
-        MODE_SINGLE_PMT,
-        /* extractorFlags= */ FLAG_EMIT_RAW_SUBTITLE_DATA,
-        SubtitleParser.Factory.UNSUPPORTED,
-        new TimestampAdjuster(0),
-        new DefaultTsPayloadReaderFactory(/* flags= */ 0),
-        DEFAULT_TIMESTAMP_SEARCH_BYTES);
-  }
-
-  /**
    * Constructs an instance.
    *
    * @param subtitleParserFactory The {@link SubtitleParser.Factory} for parsing subtitles during
@@ -229,61 +215,6 @@ public final class TsExtractor implements Extractor {
         new TimestampAdjuster(0),
         new DefaultTsPayloadReaderFactory(/* flags= */ 0),
         DEFAULT_TIMESTAMP_SEARCH_BYTES);
-  }
-
-  /**
-   * @deprecated Use {@link #TsExtractor(int, int, SubtitleParser.Factory, TimestampAdjuster,
-   *     TsPayloadReader.Factory, int)} instead.
-   */
-  @Deprecated
-  public TsExtractor(
-      @Mode int mode,
-      @DefaultTsPayloadReaderFactory.Flags int defaultTsPayloadReaderFlags,
-      int timestampSearchBytes) {
-    this(
-        mode,
-        FLAG_EMIT_RAW_SUBTITLE_DATA,
-        SubtitleParser.Factory.UNSUPPORTED,
-        new TimestampAdjuster(0),
-        new DefaultTsPayloadReaderFactory(defaultTsPayloadReaderFlags),
-        timestampSearchBytes);
-  }
-
-  /**
-   * @deprecated Use {@link #TsExtractor(int, int, SubtitleParser.Factory, TimestampAdjuster,
-   *     TsPayloadReader.Factory, int)} instead.
-   */
-  @Deprecated
-  public TsExtractor(
-      @Mode int mode,
-      TimestampAdjuster timestampAdjuster,
-      TsPayloadReader.Factory payloadReaderFactory) {
-    this(
-        mode,
-        FLAG_EMIT_RAW_SUBTITLE_DATA,
-        SubtitleParser.Factory.UNSUPPORTED,
-        timestampAdjuster,
-        payloadReaderFactory,
-        DEFAULT_TIMESTAMP_SEARCH_BYTES);
-  }
-
-  /**
-   * @deprecated Use {@link #TsExtractor(int, int, SubtitleParser.Factory, TimestampAdjuster,
-   *     TsPayloadReader.Factory, int)} instead.
-   */
-  @Deprecated
-  public TsExtractor(
-      @Mode int mode,
-      TimestampAdjuster timestampAdjuster,
-      TsPayloadReader.Factory payloadReaderFactory,
-      int timestampSearchBytes) {
-    this(
-        mode,
-        FLAG_EMIT_RAW_SUBTITLE_DATA,
-        SubtitleParser.Factory.UNSUPPORTED,
-        timestampAdjuster,
-        payloadReaderFactory,
-        timestampSearchBytes);
   }
 
   /**

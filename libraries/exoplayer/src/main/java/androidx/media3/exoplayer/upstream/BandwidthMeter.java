@@ -28,12 +28,17 @@ import org.jspecify.annotations.Nullable;
 @UnstableApi
 public interface BandwidthMeter {
 
-  /** A no-op {@link BandwidthMeter} that doesn't do estimation. */
+  /**
+   * A no-op {@link BandwidthMeter} that doesn't do estimation.
+   *
+   * <p>{@link #getBitrateEstimate()} returns {@link C#RATE_UNSET_INT}, {@link
+   * #getTransferListener()} returns {@code null}, and listener registration methods are no-ops.
+   */
   BandwidthMeter NO_OP =
       new BandwidthMeter() {
         @Override
         public long getBitrateEstimate() {
-          return 0;
+          return C.RATE_UNSET_INT;
         }
 
         @Override
@@ -123,7 +128,10 @@ public interface BandwidthMeter {
     }
   }
 
-  /** Returns the estimated bitrate. */
+  /**
+   * Returns the estimated bitrate in bits/sec, or {@link C#RATE_UNSET_INT} if no estimate is
+   * available.
+   */
   long getBitrateEstimate();
 
   /**

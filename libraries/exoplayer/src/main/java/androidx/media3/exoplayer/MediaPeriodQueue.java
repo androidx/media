@@ -300,6 +300,16 @@ import org.jspecify.annotations.Nullable;
     releaseAndResetPreloadPriorityList(newPreloadPriorityList);
   }
 
+  /** Returns whether any period in the preload pool has started preparing. */
+  public boolean hasStartedPreloading() {
+    for (int i = 0; i < preloadPriorityList.size(); i++) {
+      if (preloadPriorityList.get(i).prepareCalled) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /** Removes all periods from the preload pool and releases them. */
   public void releasePreloadPool() {
     if (!preloadPriorityList.isEmpty()) {
@@ -906,10 +916,22 @@ import org.jspecify.annotations.Nullable;
         if (resolvedPeriodId.isAd()
             && oldPeriodId.periodUid.equals(resolvedPeriodId.periodUid)
             && oldPeriodId.windowSequenceNumber == resolvedPeriodId.windowSequenceNumber
-            && oldPeriodId.adGroupIndex == resolvedPeriodId.adGroupIndex
-            && resolvedPeriodId.adIndexInAdGroup >= oldPeriodId.adIndexInAdGroup) {
-          // Keep playing the current ad or advance to the next unplayed ad in the same ad group.
-          return resolvedPeriodId;
+            && oldPeriodId.adGroupIndex == resolvedPeriodId.adGroupIndex) {
+          int nextAdIndexInAdGroup =
+              period.getNextAdIndexToPlay(
+                  oldPeriodId.adGroupIndex,
+                  /* lastPlayedAdIndex= */ oldPeriodId.adIndexInAdGroup - 1);
+          int adCountInAdGroup = period.getAdCountInAdGroup(oldPeriodId.adGroupIndex);
+          if (adCountInAdGroup == C.LENGTH_UNSET || nextAdIndexInAdGroup < adCountInAdGroup) {
+            // Keep playing the current ad or advance to the next unplayed ad in the same ad group.
+            return nextAdIndexInAdGroup == oldPeriodId.adIndexInAdGroup
+                ? oldPeriodId
+                : new MediaPeriodId(
+                    oldPeriodId.periodUid,
+                    oldPeriodId.adGroupIndex,
+                    nextAdIndexInAdGroup,
+                    oldPeriodId.windowSequenceNumber);
+          }
         }
       }
       // If not enforced, we only make sure windowSequenceNumber and nextAdGroupIndex are correct.

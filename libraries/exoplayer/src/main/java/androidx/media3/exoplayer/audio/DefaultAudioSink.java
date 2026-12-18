@@ -1208,6 +1208,9 @@ public final class DefaultAudioSink implements AudioSink {
     try {
       return audioOutputProvider.getAudioOutput(outputConfig);
     } catch (AudioOutputProvider.InitializationException e) {
+      // Only offload initialization failures are recoverable, because maybeDisableOffload() allows
+      // the player to recover by recreating the sink without offload.
+      boolean isRecoverable = outputConfig.isOffload;
       InitializationException exception =
           new InitializationException(
               AudioTrack.STATE_UNINITIALIZED,
@@ -1216,7 +1219,8 @@ public final class DefaultAudioSink implements AudioSink {
               outputConfig.encoding,
               outputConfig.bufferSize,
               configuration.inputFormat,
-              /* isRecoverable= */ outputConfig.isOffload,
+              isRecoverable,
+              /* isOffload= */ outputConfig.isOffload,
               e);
       if (listener != null) {
         listener.onAudioSinkError(exception);
@@ -1386,17 +1390,22 @@ public final class DefaultAudioSink implements AudioSink {
       // without disabling offload. Offload will be disabled if offload channel was not successfully
       // written to or when a new AudioOutput is created, if no longer supported.
       boolean shouldRetry = false;
+      boolean isOffloadedPlayback = audioOutput.isOffloadedPlayback();
       if (e.isRecoverable) {
         if (getWrittenFrames() > 0) {
           shouldRetry = true;
-        } else if (audioOutput.isOffloadedPlayback()) {
+        } else if (isOffloadedPlayback) {
           maybeDisableOffload();
           shouldRetry = true;
         }
       }
 
       WriteException error =
-          new WriteException(e.errorCode, configuration.inputFormat, shouldRetry);
+          new WriteException(
+              e.errorCode,
+              configuration.inputFormat,
+              /* isRecoverable= */ shouldRetry,
+              /* isOffload= */ isOffloadedPlayback);
       if (listener != null) {
         listener.onAudioSinkError(error);
       }
@@ -1687,6 +1696,11 @@ public final class DefaultAudioSink implements AudioSink {
       audioOutputProvider.addListener(audioOutputProviderListener);
     }
     reconfigureAndFlush();
+  }
+
+  @Override
+  public boolean hasAudibleOutput() {
+    return audioOutputProvider.hasAudibleOutput();
   }
 
   @Override

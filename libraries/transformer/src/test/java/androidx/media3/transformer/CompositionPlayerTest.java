@@ -59,6 +59,7 @@ import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.collect.Iterables.getLast;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.truth.Truth.assertWithMessage;
+import static com.google.common.util.concurrent.MoreExecutors.newDirectExecutorService;
 import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
@@ -77,6 +78,8 @@ import android.os.HandlerThread;
 import android.os.Looper;
 import android.util.Rational;
 import android.view.Surface;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
 import android.view.TextureView;
 import androidx.media3.common.C;
 import androidx.media3.common.Flags;
@@ -95,17 +98,20 @@ import androidx.media3.common.util.Clock;
 import androidx.media3.common.util.ConditionVariable;
 import androidx.media3.common.util.HandlerWrapper;
 import androidx.media3.common.util.Log;
+import androidx.media3.common.util.Size;
 import androidx.media3.common.video.AsyncFrame;
 import androidx.media3.common.video.DefaultImagePlanesFrame;
 import androidx.media3.common.video.Frame;
 import androidx.media3.common.video.FrameProcessor;
 import androidx.media3.common.video.FrameWriter;
 import androidx.media3.common.video.HardwareBufferFrame;
+import androidx.media3.common.video.SurfaceHolderFrameWriter;
 import androidx.media3.common.video.SyncFenceWrapper;
 import androidx.media3.effect.AlphaScale;
 import androidx.media3.effect.ColorConversion;
 import androidx.media3.effect.DebugTraceUtil;
 import androidx.media3.effect.DefaultGlFrameProcessor;
+import androidx.media3.effect.MultipleInputVideoGraph;
 import androidx.media3.effect.SpeedChangeEffect;
 import androidx.media3.effect.TimestampAdjustment;
 import androidx.media3.exoplayer.DefaultLoadControl;
@@ -137,6 +143,7 @@ import java.nio.ByteBuffer;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -469,9 +476,13 @@ public class CompositionPlayerTest {
   }
 
   @After
-  public void tearDown() {
+  public void tearDown() throws InterruptedException {
     if (player != null) {
+      @Nullable Looper playbackLooper = player.getPlaybackLooper();
       player.release();
+      if (playbackLooper != null) {
+        playbackLooper.getThread().join(TEST_TIMEOUT_MS);
+      }
     }
   }
 
@@ -482,6 +493,38 @@ public class CompositionPlayerTest {
     player = builder.build();
 
     assertThrows(IllegalStateException.class, builder::build);
+  }
+
+  @Test
+  public void builder_setVideoGraphFactoryAfterFrameProcessorFactory_throws() {
+    CompositionPlayer.Builder builder =
+        new CompositionPlayer.Builder(getApplicationContext())
+            .setFrameProcessorFactory(frameProcessorFactory);
+    MultipleInputVideoGraph.Factory videoGraphFactory = new MultipleInputVideoGraph.Factory();
+
+    assertThrows(
+        IllegalStateException.class, () -> builder.setVideoGraphFactory(videoGraphFactory));
+  }
+
+  @Test
+  public void builder_setGlThreadExecutorServiceAfterFrameProcessorFactory_throws() {
+    CompositionPlayer.Builder builder =
+        new CompositionPlayer.Builder(getApplicationContext())
+            .setFrameProcessorFactory(frameProcessorFactory);
+    ExecutorService glExecutorService = newDirectExecutorService();
+
+    assertThrows(
+        IllegalStateException.class, () -> builder.setGlThreadExecutorService(glExecutorService));
+  }
+
+  @Test
+  public void builder_setFrameProcessorFactoryAfterGlThreadExecutorService_throws() {
+    CompositionPlayer.Builder builder =
+        new CompositionPlayer.Builder(getApplicationContext())
+            .setGlThreadExecutorService(newDirectExecutorService());
+
+    assertThrows(
+        IllegalStateException.class, () -> builder.setFrameProcessorFactory(frameProcessorFactory));
   }
 
   @Test
@@ -813,6 +856,45 @@ public class CompositionPlayerTest {
   }
 
   @Test
+  public void setVideoSurface_withSizeAndFrameProcessor_throws() {
+    player = createTestHardwareBufferCompositionPlayerBuilder(frameProcessorFactory).build();
+    SurfaceTexture surfaceTexture = new SurfaceTexture(/* texName= */ 0);
+    Surface surface = new Surface(surfaceTexture);
+    Size videoOutputSize = new Size(/* width= */ 100, /* height= */ 100);
+
+    assertThrows(
+        UnsupportedOperationException.class,
+        () -> player.setVideoSurface(surface, videoOutputSize));
+
+    surface.release();
+    surfaceTexture.release();
+  }
+
+  @Test
+  public void clearVideoSurfaceView_frameProcessor_completesPlayback() throws Exception {
+    Composition composition =
+        new Composition.Builder(
+                EditedMediaItemSequence.withAudioAndVideoFrom(
+                    ImmutableList.of(
+                        new EditedMediaItem.Builder(MediaItem.fromUri(MP4_SIMPLE_ASSET.uri))
+                            .setDurationUs(MP4_SIMPLE_ASSET.videoDurationUs)
+                            .build())))
+            .build();
+    player = createTestHardwareBufferCompositionPlayerBuilder(frameProcessorFactory).build();
+    SurfaceView surfaceView = new SurfaceView(getApplicationContext());
+    player.setVideoSurfaceView(surfaceView);
+    player.setComposition(composition);
+    player.prepare();
+    advance(player).untilState(STATE_READY);
+
+    player.clearVideoSurfaceView(surfaceView);
+    play(player).untilState(STATE_ENDED);
+
+    assertThat(player.getPlaybackState()).isEqualTo(STATE_ENDED);
+    assertThat(player.getPlayerError()).isNull();
+  }
+
+  @Test
   public void clearVideoSurface_specifiedSurfaceNotPreviouslySet_throws() {
     player = createTestCompositionPlayer();
     SurfaceTexture surfaceTexture = new SurfaceTexture(/* texName= */ 0);
@@ -823,6 +905,78 @@ public class CompositionPlayerTest {
     player.release();
     surface.release();
     surfaceTexture.release();
+  }
+
+  @Test
+  @Config(minSdk = 35)
+  public void setComposition_surfaceControlFlag_selectsExpectedFrameWriter(
+      @TestParameter boolean useSurfaceControl) {
+    if (useSurfaceControl) {
+      Flags.enableFlag(Flags.FLAG_USE_SURFACE_CONTROL_IN_COMPOSITION_PLAYER);
+    } else {
+      Flags.disableFlag(Flags.FLAG_USE_SURFACE_CONTROL_IN_COMPOSITION_PLAYER);
+    }
+    AtomicReference<FrameWriter> frameWriterRef = new AtomicReference<>();
+    FrameProcessor.Factory capturingFactory =
+        (output, listenerExecutor, listener) -> {
+          frameWriterRef.set(output);
+          return frameProcessorFactory.create(output, listenerExecutor, listener);
+        };
+    player = createTestHardwareBufferCompositionPlayerBuilder(capturingFactory).build();
+
+    player.setComposition(buildComposition());
+
+    assertThat(frameWriterRef.get())
+        .isInstanceOf(
+            useSurfaceControl ? SurfaceViewFrameWriter.class : SurfaceHolderFrameWriter.class);
+  }
+
+  @Test
+  @Config(sdk = 34)
+  public void setComposition_surfaceControlFlagBelowApi35_usesSurfaceHolderFrameWriter() {
+    Flags.enableFlag(Flags.FLAG_USE_SURFACE_CONTROL_IN_COMPOSITION_PLAYER);
+    AtomicReference<FrameWriter> frameWriterRef = new AtomicReference<>();
+    FrameProcessor.Factory capturingFactory =
+        (output, listenerExecutor, listener) -> {
+          frameWriterRef.set(output);
+          return frameProcessorFactory.create(output, listenerExecutor, listener);
+        };
+    player = createTestHardwareBufferCompositionPlayerBuilder(capturingFactory).build();
+
+    player.setComposition(buildComposition());
+
+    assertThat(frameWriterRef.get()).isInstanceOf(SurfaceHolderFrameWriter.class);
+  }
+
+  @Test
+  @Config(minSdk = 35)
+  public void setVideoSurfaceHolder_surfaceControlFlag_throwsUnsupportedOperationException() {
+    Flags.enableFlag(Flags.FLAG_USE_SURFACE_CONTROL_IN_COMPOSITION_PLAYER);
+    player = createTestHardwareBufferCompositionPlayerBuilder(frameProcessorFactory).build();
+    SurfaceView surfaceView = new SurfaceView(getApplicationContext());
+    SurfaceHolder surfaceHolder = surfaceView.getHolder();
+
+    assertThrows(
+        UnsupportedOperationException.class, () -> player.setVideoSurfaceHolder(surfaceHolder));
+  }
+
+  @Test
+  @Config(minSdk = 35)
+  public void setVideoSurface_surfaceControlFlag_throwsUnsupportedOperationException() {
+    Flags.enableFlag(Flags.FLAG_USE_SURFACE_CONTROL_IN_COMPOSITION_PLAYER);
+    player = createTestHardwareBufferCompositionPlayerBuilder(frameProcessorFactory).build();
+    SurfaceTexture surfaceTexture = new SurfaceTexture(/* texName= */ 0);
+    Surface surface = new Surface(surfaceTexture);
+    Size videoOutputSize = new Size(/* width= */ 320, /* height= */ 240);
+
+    try {
+      assertThrows(
+          UnsupportedOperationException.class,
+          () -> player.setVideoSurface(surface, videoOutputSize));
+    } finally {
+      surface.release();
+      surfaceTexture.release();
+    }
   }
 
   @Test

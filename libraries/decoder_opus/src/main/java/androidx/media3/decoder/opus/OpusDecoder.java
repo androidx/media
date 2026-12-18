@@ -16,9 +16,12 @@
 package androidx.media3.decoder.opus;
 
 import static androidx.annotation.VisibleForTesting.PACKAGE_PRIVATE;
+import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
+import static com.google.common.base.Preconditions.checkState;
 import static java.lang.Math.max;
 
+import androidx.annotation.GuardedBy;
 import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.C;
 import androidx.media3.common.util.UnstableApi;
@@ -33,6 +36,7 @@ import com.google.common.primitives.Ints;
 import java.math.RoundingMode;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.ArrayDeque;
 import java.util.List;
 import org.jspecify.annotations.Nullable;
 
@@ -62,12 +66,21 @@ public final class OpusDecoder
   private final int preSkipSamples;
   private final int seekPreRollSamples;
   private final boolean useFirstSampleFlagForPreSkip;
+  private final boolean perStreamPreSkip;
   private final long nativeDecoderContext;
 
   private volatile long outputStreamOffsetUs = C.TIME_UNSET;
+
+  // Only set if perStreamPreSkip is true.
+  private final @Nullable OutputStreams outputStreams;
+
   private boolean isFirstDecode = true;
   private boolean skipSamplesIsPreSkip = true;
   private int skipSamples;
+  // Only used when perStreamPreSkip is true. Propagates BUFFER_FLAG_FIRST_SAMPLE across skipped
+  // output buffers (e.g. multi-packet pre-skip or seek pre-roll) to the first emitted output
+  // buffer of a stream.
+  private boolean pendingFirstSampleFlag;
 
   /**
    * Creates an Opus decoder.
@@ -110,10 +123,47 @@ public final class OpusDecoder
       boolean outputFloat,
       boolean useFirstSampleFlagForPreSkip)
       throws OpusDecoderException {
+    this(
+        numInputBuffers,
+        numOutputBuffers,
+        initialInputBufferSize,
+        initializationData,
+        cryptoConfig,
+        outputFloat,
+        useFirstSampleFlagForPreSkip,
+        /* perStreamPreSkip= */ false);
+  }
+
+  /**
+   * Creates an Opus decoder.
+   *
+   * @param useFirstSampleFlagForPreSkip Whether {@link C#BUFFER_FLAG_FIRST_SAMPLE} selects the
+   *     pre-skip rather than the seek pre-roll. The flag is expected only at the start of a stream.
+   * @param perStreamPreSkip Whether to trim the pre-skip at the start of every stream decoded by
+   *     this decoder, as used by {@code LibopusAudioRenderer}. {@link C#BUFFER_FLAG_FIRST_SAMPLE}
+   *     then marks the first sample of every stream, including streams read from a mid-stream
+   *     position, and the decoder tells stream starts from mid-stream starts using the output
+   *     streams set with {@link #setOutputStreamOffsetUs(long, boolean)}, {@link
+   *     #queueOutputStreamOffsetUs}, {@link #replaceLastQueuedOutputStreamOffsetUs} and {@link
+   *     #resetOutputStreamOffsetUs}. Requires {@code useFirstSampleFlagForPreSkip}.
+   */
+  /* package */ OpusDecoder(
+      int numInputBuffers,
+      int numOutputBuffers,
+      int initialInputBufferSize,
+      List<byte[]> initializationData,
+      @Nullable CryptoConfig cryptoConfig,
+      boolean outputFloat,
+      boolean useFirstSampleFlagForPreSkip,
+      boolean perStreamPreSkip)
+      throws OpusDecoderException {
     super(new DecoderInputBuffer[numInputBuffers], new SimpleDecoderOutputBuffer[numOutputBuffers]);
     this.useFirstSampleFlagForPreSkip = useFirstSampleFlagForPreSkip;
+    this.perStreamPreSkip = perStreamPreSkip;
+    outputStreams = perStreamPreSkip ? new OutputStreams() : null;
     long context = 0;
     try {
+      checkArgument(!perStreamPreSkip || useFirstSampleFlagForPreSkip);
       if (!OpusLibrary.isAvailable()) {
         throw new OpusDecoderException("Failed to load decoder native libraries");
       }
@@ -199,7 +249,91 @@ public final class OpusDecoder
    *     if unset.
    */
   /* package */ void setOutputStreamOffsetUs(long outputStreamOffsetUs) {
+    checkState(!perStreamPreSkip);
     this.outputStreamOffsetUs = outputStreamOffsetUs;
+  }
+
+  /**
+   * Sets the output stream offset, in microseconds, for the next input buffers and clears any
+   * queued offsets. Requires {@code perStreamPreSkip}.
+   *
+   * <p>Must be called before queuing input buffers for the new stream, and while no input buffers
+   * of a previous stream are queued (for example, when the decoder is created, or when it hasn't
+   * received input buffers since it was last {@linkplain #flush() flushed}). After a flush, call
+   * {@link #resetOutputStreamOffsetUs} first.
+   *
+   * @param outputStreamOffsetUs The output stream offset, in microseconds, or {@link C#TIME_UNSET}
+   *     if unset.
+   * @param isAtStreamStart Whether the next input buffers start at the start of the stream, in
+   *     which case the first one marked with {@link C#BUFFER_FLAG_FIRST_SAMPLE} has the pre-skip
+   *     trimmed even if its timestamp is after {@code outputStreamOffsetUs}.
+   */
+  /* package */ void setOutputStreamOffsetUs(long outputStreamOffsetUs, boolean isAtStreamStart) {
+    getOutputStreams()
+        .set(
+            new OutputStreamInfo(outputStreamOffsetUs, isAtStreamStart),
+            /* markAwaitingReset= */ false);
+  }
+
+  /** Returns whether the decoder was created with {@code perStreamPreSkip}. */
+  /* package */ boolean usesPerStreamPreSkip() {
+    return perStreamPreSkip;
+  }
+
+  private OutputStreams getOutputStreams() {
+    checkState(perStreamPreSkip, "Requires perStreamPreSkip");
+    return checkNotNull(outputStreams);
+  }
+
+  /**
+   * Sets the output stream offset, in microseconds, after the decoder was {@linkplain #flush()
+   * flushed} for a position reset, and clears any queued offsets. Requires {@code
+   * perStreamPreSkip}.
+   *
+   * <p>Must be called after {@link #flush()} and before queuing input buffers at the new position.
+   * An input buffer dequeued before the flush may still be decoding. Until the first input buffer
+   * after the flush is decoded, such buffers don't consume queued offsets.
+   *
+   * @param outputStreamOffsetUs The output stream offset, in microseconds, or {@link C#TIME_UNSET}
+   *     if unset.
+   * @param isAtStreamStart Whether the position was reset to the start of the stream, in which case
+   *     the first input buffer after the flush has the pre-skip trimmed rather than the seek
+   *     pre-roll.
+   */
+  /* package */ void resetOutputStreamOffsetUs(long outputStreamOffsetUs, boolean isAtStreamStart) {
+    getOutputStreams()
+        .set(
+            new OutputStreamInfo(outputStreamOffsetUs, isAtStreamStart),
+            /* markAwaitingReset= */ true);
+  }
+
+  /**
+   * Queues the output stream offset, in microseconds, for a subsequent stream whose first input
+   * buffer will be marked with {@link C#BUFFER_FLAG_FIRST_SAMPLE}. Requires {@code
+   * perStreamPreSkip}.
+   *
+   * @param outputStreamOffsetUs The output stream offset, in microseconds, or {@link C#TIME_UNSET}
+   *     if unset.
+   * @param isAtStreamStart Whether the subsequent stream is read from its start, rather than from a
+   *     later position.
+   */
+  /* package */ void queueOutputStreamOffsetUs(long outputStreamOffsetUs, boolean isAtStreamStart) {
+    getOutputStreams().queue(new OutputStreamInfo(outputStreamOffsetUs, isAtStreamStart));
+  }
+
+  /**
+   * Replaces the most recently queued output stream offset (or queues one if none is pending), in
+   * microseconds, when an intermediate stream produced no input buffers. Requires {@code
+   * perStreamPreSkip}.
+   *
+   * @param outputStreamOffsetUs The output stream offset, in microseconds, or {@link C#TIME_UNSET}
+   *     if unset.
+   * @param isAtStreamStart Whether the subsequent stream is read from its start, rather than from a
+   *     later position.
+   */
+  /* package */ void replaceLastQueuedOutputStreamOffsetUs(
+      long outputStreamOffsetUs, boolean isAtStreamStart) {
+    getOutputStreams().replaceLast(new OutputStreamInfo(outputStreamOffsetUs, isAtStreamStart));
   }
 
   @Override
@@ -220,8 +354,13 @@ public final class OpusDecoder
   @Override
   protected @Nullable OpusDecoderException decode(
       DecoderInputBuffer inputBuffer, SimpleDecoderOutputBuffer outputBuffer, boolean reset) {
-    long streamOffsetUs = this.outputStreamOffsetUs;
-    maybeResetSkipSamples(inputBuffer, reset, streamOffsetUs);
+    long streamOffsetUs;
+    if (perStreamPreSkip) {
+      streamOffsetUs = maybeResetSkipSamplesForCurrentStream(inputBuffer, reset);
+    } else {
+      streamOffsetUs = this.outputStreamOffsetUs;
+      maybeResetSkipSamples(inputBuffer, reset, streamOffsetUs);
+    }
     ByteBuffer inputData = Util.castNonNull(inputBuffer.data);
     if (inputData.position() > 0) {
       inputData = inputData.slice();
@@ -298,6 +437,18 @@ public final class OpusDecoder
         }
       }
     }
+    if (perStreamPreSkip) {
+      boolean willBeSkipped =
+          outputBuffer.shouldBeSkipped || !isAtLeastOutputStartTimeUs(outputBuffer.timeUs);
+      if (willBeSkipped) {
+        if (inputBuffer.isFirstSample()) {
+          pendingFirstSampleFlag = true;
+        }
+      } else if (pendingFirstSampleFlag) {
+        outputBuffer.addFlag(C.BUFFER_FLAG_FIRST_SAMPLE);
+        pendingFirstSampleFlag = false;
+      }
+    }
     return null;
   }
 
@@ -336,6 +487,56 @@ public final class OpusDecoder
     if (reset || !isFirstDecode) {
       opusReset(nativeDecoderContext);
     }
+  }
+
+  /**
+   * Switches to the next queued output stream if needed, resets the samples to skip like {@link
+   * #maybeResetSkipSamples} for {@code perStreamPreSkip}, and returns the output stream offset to
+   * use for {@code inputBuffer}.
+   */
+  private long maybeResetSkipSamplesForCurrentStream(
+      DecoderInputBuffer inputBuffer, boolean reset) {
+    if (reset) {
+      pendingFirstSampleFlag = false;
+    }
+    OutputStreamInfo outputStream =
+        checkNotNull(outputStreams)
+            .maybeAdvance(
+                inputBuffer.isFirstSample(), reset, /* isFirstDecode= */ this.isFirstDecode);
+    long streamOffsetUs = outputStream.offsetUs;
+    boolean isAtStreamStart = outputStream.isAtStreamStart;
+    boolean isFirstDecode = this.isFirstDecode;
+    this.isFirstDecode = false;
+    boolean isStreamStart;
+    if (reset) {
+      isStreamStart =
+          isAtStreamStart
+              || (streamOffsetUs != C.TIME_UNSET
+                  ? inputBuffer.timeUs <= streamOffsetUs
+                  : (inputBuffer.isFirstSample() || inputBuffer.timeUs <= 0));
+    } else if (inputBuffer.isFirstSample()) {
+      isStreamStart =
+          isAtStreamStart || streamOffsetUs == C.TIME_UNSET || inputBuffer.timeUs <= streamOffsetUs;
+    } else if (!isFirstDecode || isAtStreamStart) {
+      // Mid-stream buffers keep the current skip samples, and a new decoder already trims the
+      // pre-skip.
+      return streamOffsetUs;
+    } else if (!isAtLeastOutputStartTimeUs(inputBuffer.timeUs)) {
+      isStreamStart =
+          streamOffsetUs != C.TIME_UNSET
+              ? inputBuffer.timeUs <= streamOffsetUs
+              : inputBuffer.timeUs <= 0;
+    } else if (streamOffsetUs != C.TIME_UNSET && inputBuffer.timeUs > streamOffsetUs) {
+      isStreamStart = false;
+    } else {
+      return streamOffsetUs;
+    }
+    skipSamplesIsPreSkip = isStreamStart;
+    skipSamples = isStreamStart ? preSkipSamples : seekPreRollSamples;
+    if (reset || !isFirstDecode) {
+      opusReset(nativeDecoderContext);
+    }
+    return streamOffsetUs;
   }
 
   /**
@@ -469,4 +670,75 @@ public final class OpusDecoder
   private native String opusGetErrorMessage(long decoder);
 
   private native void opusSetFloatOutput(long decoder);
+
+  private static final class OutputStreamInfo {
+
+    final long offsetUs;
+    final boolean isAtStreamStart;
+
+    OutputStreamInfo(long offsetUs, boolean isAtStreamStart) {
+      this.offsetUs = offsetUs;
+      this.isAtStreamStart = isAtStreamStart;
+    }
+  }
+
+  /** The current and queued output streams of a decoder with {@code perStreamPreSkip}. */
+  private static final class OutputStreams {
+
+    @GuardedBy("this")
+    private OutputStreamInfo current;
+
+    @GuardedBy("this")
+    private final ArrayDeque<OutputStreamInfo> pending;
+
+    @GuardedBy("this")
+    private boolean awaitingReset;
+
+    OutputStreams() {
+      current = new OutputStreamInfo(C.TIME_UNSET, /* isAtStreamStart= */ false);
+      pending = new ArrayDeque<>();
+    }
+
+    /**
+     * Sets the current output stream and clears any queued ones. If {@code markAwaitingReset},
+     * queued output streams aren't applied until the next decode with a reset; otherwise any
+     * existing awaiting-reset state is preserved.
+     */
+    synchronized void set(OutputStreamInfo outputStream, boolean markAwaitingReset) {
+      current = outputStream;
+      pending.clear();
+      if (markAwaitingReset) {
+        this.awaitingReset = true;
+      }
+    }
+
+    synchronized void queue(OutputStreamInfo outputStream) {
+      pending.addLast(outputStream);
+    }
+
+    synchronized void replaceLast(OutputStreamInfo outputStream) {
+      if (!pending.isEmpty()) {
+        pending.removeLast();
+      }
+      pending.addLast(outputStream);
+    }
+
+    /**
+     * Switches to the next queued output stream on the first input buffer of a subsequent stream,
+     * and returns the current output stream.
+     *
+     * <p>Queued output streams aren't applied on the first decode (they belong to streams after the
+     * one the decoder was created for), on the first decode after a flush (the queue was reset with
+     * the new position), or for input buffers dequeued before a flush that are still decoding.
+     */
+    synchronized OutputStreamInfo maybeAdvance(
+        boolean isFirstSample, boolean reset, boolean isFirstDecode) {
+      if (reset) {
+        awaitingReset = false;
+      } else if (isFirstSample && !isFirstDecode && !awaitingReset && !pending.isEmpty()) {
+        current = pending.removeFirst();
+      }
+      return current;
+    }
+  }
 }

@@ -28,12 +28,15 @@ import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.HttpUtil
 import androidx.media3.datasource.RedirectedUriCache
 import androidx.media3.datasource.TransferListener
+import androidx.media3.datasource.UnexpectedEndOfInputTracker
 import com.google.common.base.Predicate
 import com.google.common.collect.ImmutableSortedSet
 import com.google.common.collect.Maps
 import com.google.common.net.HttpHeaders
 import com.google.errorprone.annotations.CanIgnoreReturnValue
 import io.ktor.client.HttpClient
+import io.ktor.client.plugins.HttpResponseRedirectEvent
+import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.headers
 import io.ktor.client.request.prepareRequest
 import io.ktor.client.request.setBody
@@ -51,6 +54,8 @@ import java.io.IOException
 import java.io.InterruptedIOException
 import kotlin.math.min
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.DisposableHandle
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
 
 /**
@@ -70,6 +75,8 @@ private constructor(
   private val requestProperties: HttpDataSource.RequestProperties,
   reuseRedirectedUri: Boolean,
 ) : BaseDataSource(/* isNetwork= */ true), HttpDataSource {
+
+  private val unexpectedEndOfInputTracker = UnexpectedEndOfInputTracker(TAG)
 
   private var dataSpec: DataSpec? = null
   private var response: HttpResponse? = null
@@ -116,6 +123,7 @@ private constructor(
     this.dataSpec = dataSpec
     bytesRead = 0
     bytesToRead = 0
+    unexpectedEndOfInputTracker.reset()
     transferInitializing(dataSpec)
 
     val requestHeaders = buildRequestHeaders(dataSpec)
@@ -131,44 +139,74 @@ private constructor(
       )
     }
 
+    val permanentRedirectTracker = redirectedUriCache.createPermanentRedirectTracker(dataSpec)
+    var redirectSubscription: DisposableHandle? = null
     val httpResponse: HttpResponse
     val channel: ByteReadChannel
     try {
       runBlocking {
-        httpResponse =
-          httpClient
-            .prepareRequest {
-              url(urlString)
+        val requestBuilder =
+          HttpRequestBuilder().apply {
+            url(urlString)
 
-              headers {
-                for ((key, value) in requestHeaders) {
-                  set(key, value)
-                }
-
-                val rangeHeader =
-                  HttpUtil.buildRangeRequestHeader(dataSpec.position, dataSpec.length)
-                rangeHeader?.let { set(HttpHeaders.RANGE, rangeHeader) }
-
-                userAgent?.let { set(HttpHeaders.USER_AGENT, userAgent) }
-
-                if (!dataSpec.isFlagSet(DataSpec.FLAG_ALLOW_GZIP)) {
-                  set(HttpHeaders.ACCEPT_ENCODING, "identity")
-                }
+            headers {
+              for ((key, value) in requestHeaders) {
+                set(key, value)
               }
 
-              method =
-                when (dataSpec.httpMethod) {
-                  DataSpec.HTTP_METHOD_GET -> HttpMethod.Get
-                  DataSpec.HTTP_METHOD_POST -> HttpMethod.Post
-                  DataSpec.HTTP_METHOD_HEAD -> HttpMethod.Head
-                  else -> HttpMethod.Get
-                }
+              val rangeHeader = HttpUtil.buildRangeRequestHeader(dataSpec.position, dataSpec.length)
+              rangeHeader?.let { set(HttpHeaders.RANGE, rangeHeader) }
 
-              if (dataSpec.httpBody != null) {
-                setBody(dataSpec.httpBody!!)
+              userAgent?.let { set(HttpHeaders.USER_AGENT, userAgent) }
+
+              if (!dataSpec.isFlagSet(DataSpec.FLAG_ALLOW_GZIP)) {
+                set(HttpHeaders.ACCEPT_ENCODING, "identity")
               }
             }
-            .body<HttpResponse>()
+
+            method =
+              when (dataSpec.httpMethod) {
+                DataSpec.HTTP_METHOD_GET -> HttpMethod.Get
+                DataSpec.HTTP_METHOD_POST -> HttpMethod.Post
+                DataSpec.HTTP_METHOD_HEAD -> HttpMethod.Head
+                else -> HttpMethod.Get
+              }
+
+            dataSpec.httpBody?.let { setBody(it) }
+          }
+        var pendingRedirectStatusCode = 0
+        var pendingRedirectCacheControl: List<String> = emptyList()
+        if (permanentRedirectTracker != null) {
+          val executionJob = requestBuilder.executionContext
+          // httpClient.monitor is shared across requests, so filter to this request's job tree.
+          // Each redirect hop is buffered until the next redirect or final response because
+          // HttpResponseRedirectEvent exposes the hop's source URL rather than its resolved target.
+          redirectSubscription =
+            httpClient.monitor.subscribe(HttpResponseRedirectEvent) { redirectResponse ->
+              val responseJob = redirectResponse.coroutineContext[Job] ?: return@subscribe
+              if (!isDescendantJob(executionJob, responseJob)) {
+                return@subscribe
+              }
+              if (pendingRedirectStatusCode != 0) {
+                permanentRedirectTracker.onRedirect(
+                  pendingRedirectStatusCode,
+                  pendingRedirectCacheControl,
+                  redirectResponse.request.url.toString(),
+                )
+              }
+              pendingRedirectStatusCode = redirectResponse.status.value
+              pendingRedirectCacheControl =
+                redirectResponse.headers.getAll(HttpHeaders.CACHE_CONTROL).orEmpty()
+            }
+        }
+        httpResponse = httpClient.prepareRequest(requestBuilder).body<HttpResponse>()
+        if (permanentRedirectTracker != null && pendingRedirectStatusCode != 0) {
+          permanentRedirectTracker.onRedirect(
+            pendingRedirectStatusCode,
+            pendingRedirectCacheControl,
+            httpResponse.request.url.toString(),
+          )
+        }
         channel = httpResponse.bodyAsChannel()
       }
       this.response = httpResponse
@@ -192,6 +230,8 @@ private constructor(
         dataSpec,
         HttpDataSource.HttpDataSourceException.TYPE_OPEN,
       )
+    } finally {
+      redirectSubscription?.dispose()
     }
 
     val responseCode = httpResponse.status.value
@@ -201,7 +241,11 @@ private constructor(
         val contentRange = httpResponse.headers[HttpHeaders.CONTENT_RANGE]
         val documentSize = HttpUtil.getDocumentSize(contentRange)
         if (dataSpec.position == documentSize) {
-          redirectedUriCache.onOpenSuccess(dataSpec, httpResponse.request.url.toString())
+          redirectedUriCache.onOpenSuccess(
+            dataSpec,
+            httpResponse.request.url.toString(),
+            permanentRedirectTracker,
+          )
           connectionEstablished = true
           transferStarted(dataSpec)
           return if (dataSpec.length != C.LENGTH_UNSET.toLong()) dataSpec.length else 0
@@ -259,18 +303,25 @@ private constructor(
 
     val bytesToSkip = if (responseCode != 206 && dataSpec.position != 0L) dataSpec.position else 0L
 
+    val contentLength =
+      HttpUtil.getContentLength(
+        httpResponse.headers[HttpHeaders.CONTENT_LENGTH],
+        httpResponse.headers[HttpHeaders.CONTENT_RANGE],
+      )
     if (dataSpec.length != C.LENGTH_UNSET.toLong()) {
       bytesToRead = dataSpec.length
     } else {
-      val contentLength =
-        HttpUtil.getContentLength(
-          httpResponse.headers[HttpHeaders.CONTENT_LENGTH],
-          httpResponse.headers[HttpHeaders.CONTENT_RANGE],
-        )
       bytesToRead =
         if (contentLength != C.LENGTH_UNSET.toLong()) contentLength - bytesToSkip
         else C.LENGTH_UNSET.toLong()
     }
+    unexpectedEndOfInputTracker.onOpen(
+      dataSpec,
+      responseCode,
+      contentLength,
+      bytesToSkip,
+      /* hasTransferEncoding= */ HttpHeaders.TRANSFER_ENCODING in httpResponse.headers,
+    )
 
     connectionEstablished = true
     transferStarted(dataSpec)
@@ -297,7 +348,11 @@ private constructor(
       )
     }
 
-    redirectedUriCache.onOpenSuccess(dataSpec, httpResponse.request.url.toString())
+    redirectedUriCache.onOpenSuccess(
+      dataSpec,
+      httpResponse.request.url.toString(),
+      permanentRedirectTracker,
+    )
 
     return bytesToRead
   }
@@ -330,6 +385,7 @@ private constructor(
     redirectedUriCache.onClose()
     response = null
     dataSpec = null
+    unexpectedEndOfInputTracker.reset()
   }
 
   @Throws(HttpDataSource.HttpDataSourceException::class)
@@ -428,6 +484,7 @@ private constructor(
       // readAvailable also returns -1 if the channel was closed because of an error (e.g. the
       // connection was lost before the end of the response body), so rethrow the cause if present.
       channel.closedCause?.let { throw it }
+      unexpectedEndOfInputTracker.onEndOfInput(bytesRead)
       return C.RESULT_END_OF_INPUT
     }
 
@@ -488,7 +545,9 @@ private constructor(
    *       example, via `DefaultMediaSourceFactory`), because those components reuse a
    *       [androidx.media3.datasource.DataSource] for periodic playlist reloads and may rely on
    *       temporary redirects for CDN steering or failover.
-   *     - The default is `false`.
+   *     - The default is `false`. Even when `false`, cacheable permanent redirects (`301` and
+   *       `308`) are reused when [androidx.media3.common.Flags.FLAG_REUSE_PERMANENT_REDIRECTED_URI]
+   *       is enabled.
    */
   class Factory
   @JvmOverloads
@@ -528,6 +587,9 @@ private constructor(
 
   companion object {
     private const val TAG = "KtorDataSource"
+
+    private fun isDescendantJob(root: Job, target: Job): Boolean =
+      root === target || root.children.any { isDescendantJob(it, target) }
 
     init {
       MediaLibraryInfo.registerModule("media3.datasource.ktor")

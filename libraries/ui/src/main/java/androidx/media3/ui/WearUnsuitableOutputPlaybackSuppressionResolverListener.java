@@ -17,6 +17,7 @@ package androidx.media3.ui;
 
 import static com.google.common.base.Preconditions.checkArgument;
 import static java.util.concurrent.TimeUnit.MINUTES;
+import static java.util.concurrent.TimeUnit.SECONDS;
 
 import android.content.ComponentName;
 import android.content.Context;
@@ -31,8 +32,10 @@ import android.provider.Settings;
 import androidx.annotation.IntRange;
 import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.C;
+import androidx.media3.common.Flags;
 import androidx.media3.common.Player;
 import androidx.media3.common.Player.Events;
+import androidx.media3.common.Player.PlayWhenReadyChangeReason;
 import androidx.media3.common.util.Clock;
 import androidx.media3.common.util.SystemClock;
 import androidx.media3.common.util.UnstableApi;
@@ -108,6 +111,16 @@ public final class WearUnsuitableOutputPlaybackSuppressionResolverListener
   public static final long DEFAULT_PLAYBACK_SUPPRESSION_AUTO_RESUME_TIMEOUT_MS =
       MINUTES.toMillis(5);
 
+  /**
+   * Maximum time after a pause caused by {@link
+   * Player#PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY} within which a subsequent {@link
+   * Player#PLAYBACK_SUPPRESSION_REASON_UNSUITABLE_AUDIO_OUTPUT} is still treated as mid-playback
+   * suppression for auto-resume, covering Android's ~1 s delay between broadcasting {@code
+   * ACTION_AUDIO_BECOMING_NOISY} and removing the disconnected audio route.
+   */
+  @VisibleForTesting
+  /* package */ static final long AUDIO_BECOMING_NOISY_SUPPRESSION_TIMEOUT_MS = SECONDS.toMillis(2);
+
   private final Context applicationContext;
   private final long autoResumeTimeoutAfterUnsuitableOutputSuppressionMs;
   private final Clock clock;
@@ -115,6 +128,7 @@ public final class WearUnsuitableOutputPlaybackSuppressionResolverListener
   private final @Nullable WakeLock wakeLock;
 
   private long unsuitableOutputPlaybackSuppressionStartRealtimeMs;
+  private long audioBecomingNoisyPauseRealtimeMs;
 
   /**
    * Creates a new instance.
@@ -152,6 +166,7 @@ public final class WearUnsuitableOutputPlaybackSuppressionResolverListener
     autoResumeTimeoutAfterUnsuitableOutputSuppressionMs = autoResumeTimeoutMs;
     this.clock = clock;
     unsuitableOutputPlaybackSuppressionStartRealtimeMs = C.TIME_UNSET;
+    audioBecomingNoisyPauseRealtimeMs = C.TIME_UNSET;
     WakeLock wakeLock = null;
     PowerManager powerManager =
         (PowerManager) applicationContext.getSystemService(Context.POWER_SERVICE);
@@ -163,22 +178,56 @@ public final class WearUnsuitableOutputPlaybackSuppressionResolverListener
   }
 
   @Override
+  public void onPlayWhenReadyChanged(boolean playWhenReady, @PlayWhenReadyChangeReason int reason) {
+    if (!Util.isWear(applicationContext)
+        || !Flags.isEnabled(Flags.FLAG_HANDLE_AUDIO_BECOMING_NOISY_ONLY_WHEN_PLAYING)) {
+      return;
+    }
+    if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY) {
+      audioBecomingNoisyPauseRealtimeMs = clock.elapsedRealtime();
+    } else {
+      audioBecomingNoisyPauseRealtimeMs = C.TIME_UNSET;
+    }
+  }
+
+  @Override
+  public void onPlaybackStateChanged(@Player.State int playbackState) {
+    if (playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED) {
+      audioBecomingNoisyPauseRealtimeMs = C.TIME_UNSET;
+    }
+  }
+
+  @Override
   public void onEvents(Player player, Events events) {
     if (!Util.isWear(applicationContext)) {
       return;
     }
+    int playbackState = player.getPlaybackState();
+    if (playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED) {
+      audioBecomingNoisyPauseRealtimeMs = C.TIME_UNSET;
+    }
+    boolean playWhenReady = player.getPlayWhenReady();
     if ((events.contains(Player.EVENT_PLAYBACK_SUPPRESSION_REASON_CHANGED)
             || events.contains(Player.EVENT_PLAY_WHEN_READY_CHANGED))
-        && player.getPlayWhenReady()
         && player.getPlaybackSuppressionReason()
             == Player.PLAYBACK_SUPPRESSION_REASON_UNSUITABLE_AUDIO_OUTPUT) {
-      player.pause();
-      unsuitableOutputPlaybackSuppressionStartRealtimeMs = clock.elapsedRealtime();
-      if (wakeLock != null && !wakeLock.isHeld()) {
-        wakeLock.acquire(autoResumeTimeoutAfterUnsuitableOutputSuppressionMs);
-      }
-      if (events.contains(Player.EVENT_PLAY_WHEN_READY_CHANGED)) {
-        launchSystemMediaOutputSwitcherUi(applicationContext);
+      boolean isPausedDueToRecentAudioBecomingNoisy =
+          !playWhenReady
+              && audioBecomingNoisyPauseRealtimeMs != C.TIME_UNSET
+              && (clock.elapsedRealtime() - audioBecomingNoisyPauseRealtimeMs
+                  < AUDIO_BECOMING_NOISY_SUPPRESSION_TIMEOUT_MS);
+      if (playWhenReady || isPausedDueToRecentAudioBecomingNoisy) {
+        if (playWhenReady) {
+          player.pause();
+        }
+        audioBecomingNoisyPauseRealtimeMs = C.TIME_UNSET;
+        unsuitableOutputPlaybackSuppressionStartRealtimeMs = clock.elapsedRealtime();
+        if (wakeLock != null && !wakeLock.isHeld()) {
+          wakeLock.acquire(autoResumeTimeoutAfterUnsuitableOutputSuppressionMs);
+        }
+        if (playWhenReady && events.contains(Player.EVENT_PLAY_WHEN_READY_CHANGED)) {
+          launchSystemMediaOutputSwitcherUi(applicationContext);
+        }
       }
     } else if (events.contains(Player.EVENT_PLAYBACK_SUPPRESSION_REASON_CHANGED)
         && player.getPlaybackSuppressionReason() == Player.PLAYBACK_SUPPRESSION_REASON_NONE

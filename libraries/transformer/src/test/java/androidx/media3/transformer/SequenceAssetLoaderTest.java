@@ -24,6 +24,7 @@ import static androidx.media3.transformer.TransformerUtil.releaseIfNeeded;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.truth.Truth.assertWithMessage;
+import static org.robolectric.Shadows.shadowOf;
 
 import android.content.Context;
 import android.os.Looper;
@@ -72,6 +73,7 @@ public class SequenceAssetLoaderTest {
               ShadowMediaCodecConfig.CODEC_INFO_AV1, ShadowMediaCodecConfig.CODEC_INFO_AVC),
           /* encoders= */ ImmutableList.of());
 
+  private final List<AsyncFrame> receivedFrames = Collections.synchronizedList(new ArrayList<>());
   private @Nullable SequenceAssetLoader sequenceAssetLoader;
   private @Nullable HardwareBufferSampleConsumer sampleConsumer;
 
@@ -83,6 +85,13 @@ public class SequenceAssetLoaderTest {
     if (sampleConsumer != null) {
       sampleConsumer.release();
     }
+    synchronized (receivedFrames) {
+      for (AsyncFrame frame : receivedFrames) {
+        releaseIfNeeded(frame.frame, /* releaseFence= */ null);
+      }
+      receivedFrames.clear();
+    }
+    shadowOf(Looper.getMainLooper()).idle();
   }
 
   @Test
@@ -102,8 +111,7 @@ public class SequenceAssetLoaderTest {
             EditedMediaItemSequence.withVideoFrom(
                 ImmutableList.of(editedMediaItem, editedMediaItem)),
             assetLoaderFactory,
-            new CompositionSettings(
-                Composition.HDR_MODE_KEEP_HDR, /* retainHdrFromUltraHdrImage= */ false),
+            CompositionSettings.DEFAULT,
             listener,
             Clock.DEFAULT,
             Looper.myLooper());
@@ -141,7 +149,6 @@ public class SequenceAssetLoaderTest {
     EditedMediaItemSequence sequence =
         EditedMediaItemSequence.withVideoFrom(ImmutableList.of(editedMediaItem));
     Composition composition = new Composition.Builder(sequence).build();
-    List<AsyncFrame> receivedFrames = Collections.synchronizedList(new ArrayList<>());
     AtomicReference<ExportException> exceptionRef = new AtomicReference<>();
     AtomicBoolean stalledAtCapacity = new AtomicBoolean();
     sampleConsumer =
@@ -168,8 +175,7 @@ public class SequenceAssetLoaderTest {
             sequence,
             new ExoPlayerAssetLoader.Factory(
                 context, new DefaultDecoderFactory.Builder(context).build(), clock),
-            new CompositionSettings(
-                Composition.HDR_MODE_KEEP_HDR, /* retainHdrFromUltraHdrImage= */ false),
+            CompositionSettings.DEFAULT,
             new SingleConsumerAssetLoaderListener(stallTrackingConsumer, exceptionRef),
             clock,
             looper);

@@ -30,10 +30,6 @@ android {
   lint.disable += listOf("GoogleAppIndexingWarning", "MissingTranslation")
 
   buildFeatures { viewBinding = true }
-  sourceSets {
-    getByName("main").java.directories.add("src/main/java")
-    getByName("test").java.directories.add("src/test/java")
-  }
 }
 
 dependencies {

@@ -15,6 +15,7 @@
  */
 package androidx.media3.muxer;
 
+import static androidx.media3.common.util.Util.getBufferFlagsFromMediaCodecFlags;
 import static androidx.media3.common.util.Util.getPcmFormat;
 import static androidx.media3.common.util.Util.getPcmFrameSize;
 import static androidx.media3.common.util.Util.isPcmEncodingBigEndian;
@@ -28,6 +29,7 @@ import static androidx.media3.muxer.MuxerTestUtil.FailingCloseSeekableMuxerOutpu
 import static androidx.media3.muxer.MuxerTestUtil.XMP_SAMPLE_DATA;
 import static androidx.media3.muxer.MuxerTestUtil.feedInputDataToMuxer;
 import static androidx.media3.muxer.MuxerTestUtil.getFakeSampleAndSampleInfo;
+import static androidx.media3.test.utils.AssetInfo.H265_DOLBY_VISION_MP4_ASSET;
 import static androidx.media3.test.utils.AssetInfo.IT35_MP4_ASSET;
 import static androidx.media3.test.utils.AssetInfo.MP4_ASSET_720P_4_SECOND_HDR10;
 import static androidx.media3.test.utils.AssetInfo.MP4_ASSET_AV1_VIDEO;
@@ -43,11 +45,14 @@ import static org.junit.Assert.assertThrows;
 
 import android.annotation.SuppressLint;
 import android.content.Context;
+import android.media.MediaFormat;
+import android.net.Uri;
 import android.util.Pair;
 import androidx.media3.common.C;
 import androidx.media3.common.ColorInfo;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
+import androidx.media3.common.util.MediaFormatUtil;
 import androidx.media3.common.util.Util;
 import androidx.media3.container.MdtaMetadataEntry;
 import androidx.media3.container.Mp4LocationData;
@@ -56,6 +61,7 @@ import androidx.media3.container.Mp4TimestampData;
 import androidx.media3.container.XmpData;
 import androidx.media3.extractor.mp4.Mp4Extractor;
 import androidx.media3.extractor.text.DefaultSubtitleParserFactory;
+import androidx.media3.inspector.MediaExtractorCompat;
 import androidx.media3.muxer.MuxerTestUtil.FailingCloseSeekableMuxerOutput;
 import androidx.media3.test.utils.DumpFileAsserts;
 import androidx.media3.test.utils.DumpableMp4Box;
@@ -72,6 +78,7 @@ import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.Objects;
 import java.util.Random;
 import org.junit.Rule;
 import org.junit.Test;
@@ -1718,6 +1725,71 @@ public class Mp4MuxerEndToEndTest {
         .isEqualTo(280_000L);
   }
 
+  // An rndr track with only negative samples and no own EOS stretches to the referenced track end.
+  @Test
+  public void createMp4File_rndrTrackNegativePts_endsWithReferencedTrack() throws Exception {
+    String outputFilePath = temporaryFolder.newFile().getPath();
+
+    try (Mp4Muxer muxer = new Mp4Muxer.Builder(SeekableMuxerOutput.of(outputFilePath)).build()) {
+      int videoTrackId = muxer.addTrack(FAKE_VIDEO_FORMAT);
+      int t35TrackId = muxer.addTrack(FAKE_T35_FORMAT);
+      muxer.addTrackReference(
+          t35TrackId, Mp4Muxer.TRACK_REFERENCE_TYPE_RNDR, ImmutableList.of(videoTrackId));
+      writeFakeSamplesAtTimestamps(muxer, videoTrackId, -200_000L, 0L, 100_000L, 200_000L);
+      // Single sample before presentation start and no explicit EOS buffer on the rndr track.
+      writeFakeSamplesAtTimestamps(muxer, t35TrackId, -200_000L);
+    }
+
+    FakeExtractorOutput fakeExtractorOutput =
+        TestUtil.extractAllSamplesFromFilePath(
+            new Mp4Extractor(new DefaultSubtitleParserFactory()), outputFilePath);
+    assertThat(fakeExtractorOutput.seekMap.getDurationUs()).isEqualTo(300_000L);
+    assertThat(getOnlyTrackDurationUs(fakeExtractorOutput, C.TRACK_TYPE_VIDEO)).isEqualTo(300_000L);
+    FakeTrackOutput t35TrackOutput =
+        Iterables.getOnlyElement(fakeExtractorOutput.getTrackOutputsForType(C.TRACK_TYPE_METADATA));
+    assertThat(t35TrackOutput.getDurationUs()).isEqualTo(300_000L);
+    assertThat(t35TrackOutput.getSampleCount()).isEqualTo(1);
+    assertThat(t35TrackOutput.getSampleTimeUs(/* index= */ 0)).isEqualTo(-200_000L);
+  }
+
+  // An rndr track without its own EOS ends at the referenced video track's edit list end.
+  @Test
+  public void createMp4File_rndrTrackEndTrimmedVideo_endsWithEditList() throws Exception {
+    String outputFilePath = temporaryFolder.newFile().getPath();
+
+    try (Mp4Muxer muxer = new Mp4Muxer.Builder(SeekableMuxerOutput.of(outputFilePath)).build()) {
+      int videoTrackId = muxer.addTrack(FAKE_VIDEO_FORMAT);
+      int t35TrackId = muxer.addTrack(FAKE_T35_FORMAT);
+      muxer.addTrackReference(
+          t35TrackId, Mp4Muxer.TRACK_REFERENCE_TYPE_RNDR, ImmutableList.of(videoTrackId));
+      // Video has a trailing non-keyframe P-frame after the edit list end (250 ms) in decode order.
+      long[] videoTimestampsUs = {-200_000L, 0L, 100_000L, 300_000L, 200_000L};
+      for (int i = 0; i < videoTimestampsUs.length; i++) {
+        Pair<ByteBuffer, BufferInfo> sample =
+            getFakeSampleAndSampleInfo(videoTimestampsUs[i], /* isVideo= */ true);
+        int flags = i == 0 ? C.BUFFER_FLAG_KEY_FRAME : 0;
+        muxer.writeSampleData(
+            videoTrackId,
+            sample.first,
+            new BufferInfo(sample.second.presentationTimeUs, sample.second.size, flags));
+      }
+      muxer.writeSampleData(
+          videoTrackId,
+          ByteBuffer.allocate(0),
+          new BufferInfo(
+              /* presentationTimeUs= */ 250_000L, /* size= */ 0, C.BUFFER_FLAG_END_OF_STREAM));
+      writeFakeSamplesAtTimestamps(muxer, t35TrackId, -200_000L);
+    }
+
+    FakeExtractorOutput fakeExtractorOutput =
+        TestUtil.extractAllSamplesFromFilePath(
+            new Mp4Extractor(new DefaultSubtitleParserFactory()), outputFilePath);
+    assertThat(fakeExtractorOutput.seekMap.getDurationUs()).isEqualTo(250_000L);
+    assertThat(getOnlyTrackDurationUs(fakeExtractorOutput, C.TRACK_TYPE_VIDEO)).isEqualTo(250_000L);
+    assertThat(getOnlyTrackDurationUs(fakeExtractorOutput, C.TRACK_TYPE_METADATA))
+        .isEqualTo(250_000L);
+  }
+
   @Test
   @SuppressLint("WrongConstant") // Intentionally assigned wrong constant.
   public void addTrackReference_withUnsupportedTrackReferenceType_throws() throws Exception {
@@ -1789,6 +1861,351 @@ public class Mp4MuxerEndToEndTest {
 
     byte[] outputFileBytes = TestUtil.getByteArrayFromFilePath(outputFilePath);
     assertThat(outputFileBytes).isEmpty();
+  }
+
+  @Test
+  public void writeMp4File_av1WithoutCsdAndOnlyEndOfStreamSample_doesNotCrash() throws Exception {
+    String outputFilePath = temporaryFolder.newFile().getPath();
+    Format av1FormatWithoutCsd =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.VIDEO_AV1)
+            .setWidth(640)
+            .setHeight(480)
+            .build();
+    try (Mp4Muxer mp4Muxer = new Mp4Muxer.Builder(SeekableMuxerOutput.of(outputFilePath)).build()) {
+      int track = mp4Muxer.addTrack(av1FormatWithoutCsd);
+      BufferInfo endOfStreamBufferInfo =
+          new BufferInfo(
+              /* presentationTimeUs= */ 2_000_000L, /* size= */ 0, C.BUFFER_FLAG_END_OF_STREAM);
+      mp4Muxer.writeSampleData(track, ByteBuffer.allocate(0), endOfStreamBufferInfo);
+    }
+
+    byte[] outputFileBytes = TestUtil.getByteArrayFromFilePath(outputFilePath);
+    assertThat(outputFileBytes).isEmpty();
+  }
+
+  // All samples before 0 with a positive EOS buffer produce a presentation lasting until EOS.
+  @Test
+  public void writeMp4File_negativePtsPositiveEos_setsExpectedDuration() throws Exception {
+    String outputFilePath = temporaryFolder.newFile().getPath();
+    Pair<ByteBuffer, BufferInfo> sample0 =
+        getFakeSampleAndSampleInfo(/* presentationTimeUs= */ -400_000L, /* isVideo= */ true);
+    Pair<ByteBuffer, BufferInfo> sample1 =
+        getFakeSampleAndSampleInfo(/* presentationTimeUs= */ -200_000L, /* isVideo= */ true);
+    BufferInfo endOfStreamBufferInfo =
+        new BufferInfo(
+            /* presentationTimeUs= */ 1_000_000L, /* size= */ 0, C.BUFFER_FLAG_END_OF_STREAM);
+
+    try (Mp4Muxer mp4Muxer = new Mp4Muxer.Builder(SeekableMuxerOutput.of(outputFilePath)).build()) {
+      int track = mp4Muxer.addTrack(FAKE_VIDEO_FORMAT);
+      mp4Muxer.writeSampleData(track, sample0.first, sample0.second);
+      mp4Muxer.writeSampleData(track, sample1.first, sample1.second);
+      mp4Muxer.writeSampleData(track, ByteBuffer.allocate(0), endOfStreamBufferInfo);
+    }
+
+    FakeExtractorOutput fakeExtractorOutput =
+        TestUtil.extractAllSamplesFromFilePath(
+            new Mp4Extractor(new DefaultSubtitleParserFactory()), outputFilePath);
+    // Both samples are before the presentation start (at -400 ms and -200 ms), so the presentation
+    // runs from 0 to the end of stream timestamp (1 s). The extractor only outputs the sample at
+    // -200 ms, because it is the last key frame at or before the start of the presentation.
+    assertThat(fakeExtractorOutput.trackOutputs.get(0).getSampleCount()).isEqualTo(1);
+    assertThat(fakeExtractorOutput.trackOutputs.get(0).getSampleTimeUs(/* index= */ 0))
+        .isEqualTo(-200_000L);
+    assertThat(fakeExtractorOutput.seekMap.getDurationUs()).isEqualTo(1_000_000L);
+    assertThat(fakeExtractorOutput.trackOutputs.get(0).getDurationUs()).isEqualTo(1_000_000L);
+  }
+
+  // All samples before 0 with a negative EOS timestamp leave no presentable duration.
+  @Test
+  public void writeMp4File_negativePtsAndNegativeEos_throws() throws Exception {
+    String outputFilePath = temporaryFolder.newFile().getPath();
+    Pair<ByteBuffer, BufferInfo> sample0 =
+        getFakeSampleAndSampleInfo(/* presentationTimeUs= */ -400_000L, /* isVideo= */ true);
+    Pair<ByteBuffer, BufferInfo> sample1 =
+        getFakeSampleAndSampleInfo(/* presentationTimeUs= */ -200_000L, /* isVideo= */ true);
+    BufferInfo endOfStreamBufferInfo =
+        new BufferInfo(
+            /* presentationTimeUs= */ -100_000L, /* size= */ 0, C.BUFFER_FLAG_END_OF_STREAM);
+    Mp4Muxer mp4Muxer = new Mp4Muxer.Builder(SeekableMuxerOutput.of(outputFilePath)).build();
+    int track = mp4Muxer.addTrack(FAKE_VIDEO_FORMAT);
+    mp4Muxer.writeSampleData(track, sample0.first, sample0.second);
+    mp4Muxer.writeSampleData(track, sample1.first, sample1.second);
+    mp4Muxer.writeSampleData(track, ByteBuffer.allocate(0), endOfStreamBufferInfo);
+
+    assertThrows(IllegalStateException.class, mp4Muxer::close);
+  }
+
+  @Test
+  public void writeMp4File_withNoEndOfStreamAndTrackEndingBeforeZero_throws() throws Exception {
+    String outputFilePath = temporaryFolder.newFile().getPath();
+    Pair<ByteBuffer, BufferInfo> sample0 =
+        getFakeSampleAndSampleInfo(/* presentationTimeUs= */ -400_000L, /* isVideo= */ true);
+    Pair<ByteBuffer, BufferInfo> sample1 =
+        getFakeSampleAndSampleInfo(/* presentationTimeUs= */ -300_000L, /* isVideo= */ true);
+    Mp4Muxer mp4Muxer = new Mp4Muxer.Builder(SeekableMuxerOutput.of(outputFilePath)).build();
+    int track = mp4Muxer.addTrack(FAKE_VIDEO_FORMAT);
+    mp4Muxer.writeSampleData(track, sample0.first, sample0.second);
+    // With fewer than 3 samples, the last sample duration is 0, so the track ends at -300 ms.
+    mp4Muxer.writeSampleData(track, sample1.first, sample1.second);
+
+    assertThrows(IllegalStateException.class, mp4Muxer::close);
+  }
+
+  // Remuxes video and mebx tracks from sample_edit_list.mp4 with KEY_DURATION as the EOS buffer.
+  @Test
+  public void writeMp4File_editListInputWithEos_trimsToEditListDuration() throws Exception {
+    String outputFilePath = temporaryFolder.newFile().getPath();
+    // In sample_edit_list.mp4, the edit list trims the video track after a reference P-frame that
+    // is still output by the extractor (case: trailing samples completely outside the edit list),
+    // and the 1-sample mebx tracks start before 0 (case: all samples outside the edit list). For
+    // these tracks, KEY_DURATION is the edited presentation duration, so it is passed as the end
+    // of stream timestamp. The audio track is skipped because the extractor outputs its samples
+    // without applying the edit list (it uses gapless metadata instead), so KEY_DURATION does not
+    // match its sample timestamps.
+    // KEY_DURATION is the edit list duration of the input (2,548,333 us). The output stores it in
+    // the movie timescale (10,000 Hz), so it reads back as 2,548,300 us.
+    long expectedDurationUs = 2_548_300L;
+    MediaExtractorCompat extractor = new MediaExtractorCompat(context);
+    extractor.setDataSource(Uri.parse(H265_DOLBY_VISION_MP4_ASSET.uri), /* offset= */ 0);
+    // Remux the video and mebx tracks with their original timestamps (skipping audio), then write
+    // an end of stream buffer at KEY_DURATION for each remuxed track.
+    try (Mp4Muxer mp4Muxer = new Mp4Muxer.Builder(SeekableMuxerOutput.of(outputFilePath)).build()) {
+      mp4Muxer.addMetadataEntry(
+          new Mp4TimestampData(
+              /* creationTimestampSeconds= */ 100_000_000L,
+              /* modificationTimestampSeconds= */ 500_000_000L));
+      int[] trackMapping = new int[extractor.getTrackCount()];
+      for (int i = 0; i < extractor.getTrackCount(); i++) {
+        Format format = MediaFormatUtil.createFormatFromMediaFormat(extractor.getTrackFormat(i));
+        if (MimeTypes.isAudio(format.sampleMimeType)) {
+          trackMapping[i] = C.INDEX_UNSET;
+          continue;
+        }
+        trackMapping[i] = mp4Muxer.addTrack(format);
+        extractor.selectTrack(i);
+      }
+      do {
+        int sampleSize = (int) extractor.getSampleSize();
+        ByteBuffer sampleBuffer = ByteBuffer.allocateDirect(sampleSize);
+        int unused = extractor.readSampleData(sampleBuffer, /* offset= */ 0);
+        sampleBuffer.rewind();
+        mp4Muxer.writeSampleData(
+            trackMapping[extractor.getSampleTrackIndex()],
+            sampleBuffer,
+            new BufferInfo(
+                extractor.getSampleTime(),
+                sampleSize,
+                getBufferFlagsFromMediaCodecFlags(extractor.getSampleFlags())));
+      } while (extractor.advance());
+      for (int i = 0; i < extractor.getTrackCount(); i++) {
+        if (trackMapping[i] == C.INDEX_UNSET) {
+          continue;
+        }
+        long durationUs = extractor.getTrackFormat(i).getLong(MediaFormat.KEY_DURATION);
+        mp4Muxer.writeSampleData(
+            trackMapping[i],
+            ByteBuffer.allocateDirect(0),
+            new BufferInfo(durationUs, /* size= */ 0, C.BUFFER_FLAG_END_OF_STREAM));
+      }
+    } finally {
+      extractor.release();
+    }
+
+    FakeExtractorOutput fakeExtractorOutput =
+        TestUtil.extractAllSamplesFromFilePath(
+            new Mp4Extractor(
+                new DefaultSubtitleParserFactory(), Mp4Extractor.FLAG_EMIT_RAW_MEBX_DATA),
+            outputFilePath);
+    int mebxTrackCount = 0;
+    for (int i = 0; i < fakeExtractorOutput.trackOutputs.size(); i++) {
+      FakeTrackOutput trackOutput = fakeExtractorOutput.trackOutputs.valueAt(i);
+      if (Objects.equals(
+          checkNotNull(trackOutput.lastFormat).sampleMimeType, MimeTypes.APPLICATION_MEBX)) {
+        mebxTrackCount++;
+      }
+      assertThat(trackOutput.getDurationUs()).isEqualTo(expectedDurationUs);
+    }
+    assertThat(mebxTrackCount).isGreaterThan(0);
+    assertThat(fakeExtractorOutput.seekMap.getDurationUs()).isEqualTo(expectedDurationUs);
+    DumpFileAsserts.assertOutput(
+        context,
+        fakeExtractorOutput,
+        MuxerTestUtil.getExpectedMp4DumpFilePath("sample_edit_list.mp4_with_end_of_stream"));
+  }
+
+  @Test
+  public void writeMp4File_it35AssetWithEditList_trimsToEditListDuration() throws Exception {
+    // Shift IT35_MP4_ASSET samples by -200 ms and trim at 500 ms so both video and it35 tracks
+    // have negative pre-roll samples and trailing samples past the edit list end.
+    long startShiftUs = -200_000L;
+    long expectedDurationUs = 500_000L;
+    String outputFilePath = temporaryFolder.newFile().getPath();
+    MediaExtractorCompat extractor = new MediaExtractorCompat(context);
+    extractor.setDataSource(Uri.parse(IT35_MP4_ASSET.uri), /* offset= */ 0);
+
+    try (Mp4Muxer mp4Muxer = new Mp4Muxer.Builder(SeekableMuxerOutput.of(outputFilePath)).build()) {
+      int[] trackMapping = new int[extractor.getTrackCount()];
+      int videoTrackId = C.INDEX_UNSET;
+      int t35TrackId = C.INDEX_UNSET;
+      for (int i = 0; i < extractor.getTrackCount(); i++) {
+        Format format = MediaFormatUtil.createFormatFromMediaFormat(extractor.getTrackFormat(i));
+        int muxerTrackId = mp4Muxer.addTrack(format);
+        trackMapping[i] = muxerTrackId;
+        if (MimeTypes.isVideo(format.sampleMimeType)) {
+          videoTrackId = muxerTrackId;
+        } else if (Objects.equals(format.sampleMimeType, MimeTypes.APPLICATION_ITUT_T35)) {
+          t35TrackId = muxerTrackId;
+        }
+        extractor.selectTrack(i);
+      }
+      assertThat(videoTrackId).isNotEqualTo(C.INDEX_UNSET);
+      assertThat(t35TrackId).isNotEqualTo(C.INDEX_UNSET);
+      mp4Muxer.addTrackReference(
+          t35TrackId, Mp4Muxer.TRACK_REFERENCE_TYPE_RNDR, ImmutableList.of(videoTrackId));
+      do {
+        int sampleSize = (int) extractor.getSampleSize();
+        ByteBuffer sampleBuffer = ByteBuffer.allocateDirect(sampleSize);
+        int unused = extractor.readSampleData(sampleBuffer, /* offset= */ 0);
+        sampleBuffer.rewind();
+        mp4Muxer.writeSampleData(
+            trackMapping[extractor.getSampleTrackIndex()],
+            sampleBuffer,
+            new BufferInfo(
+                extractor.getSampleTime() + startShiftUs,
+                sampleSize,
+                getBufferFlagsFromMediaCodecFlags(extractor.getSampleFlags())));
+      } while (extractor.advance());
+      for (int i = 0; i < extractor.getTrackCount(); i++) {
+        mp4Muxer.writeSampleData(
+            trackMapping[i],
+            ByteBuffer.allocateDirect(0),
+            new BufferInfo(expectedDurationUs, /* size= */ 0, C.BUFFER_FLAG_END_OF_STREAM));
+      }
+    } finally {
+      extractor.release();
+    }
+
+    FakeExtractorOutput fakeExtractorOutput =
+        TestUtil.extractAllSamplesFromFilePath(
+            new Mp4Extractor(new DefaultSubtitleParserFactory()), outputFilePath);
+    assertThat(fakeExtractorOutput.seekMap.getDurationUs()).isEqualTo(expectedDurationUs);
+    assertThat(getOnlyTrackDurationUs(fakeExtractorOutput, C.TRACK_TYPE_VIDEO))
+        .isEqualTo(expectedDurationUs);
+    FakeTrackOutput t35TrackOutput =
+        Iterables.getOnlyElement(fakeExtractorOutput.getTrackOutputsForType(C.TRACK_TYPE_METADATA));
+    assertThat(checkNotNull(t35TrackOutput.lastFormat).sampleMimeType)
+        .isEqualTo(MimeTypes.APPLICATION_ITUT_T35);
+    assertThat(t35TrackOutput.getDurationUs()).isEqualTo(expectedDurationUs);
+    assertThat(t35TrackOutput.getSampleCount()).isGreaterThan(0);
+    assertThat(t35TrackOutput.getSampleTimeUs(/* index= */ 0)).isLessThan(0L);
+    assertThat(t35TrackOutput.getSampleTimeUs(t35TrackOutput.getSampleCount() - 1))
+        .isLessThan(expectedDurationUs);
+  }
+
+  @Test
+  public void close_withInvalidTrackDuration_stillClosesOutput() throws Exception {
+    Mp4Muxer mp4Muxer =
+        new Mp4Muxer.Builder(
+                new FailingCloseSeekableMuxerOutput(
+                    SeekableMuxerOutput.of(temporaryFolder.newFile().getPath())))
+            .build();
+    int track = mp4Muxer.addTrack(FAKE_VIDEO_FORMAT);
+    Pair<ByteBuffer, BufferInfo> sample0 =
+        getFakeSampleAndSampleInfo(/* presentationTimeUs= */ -400_000L, /* isVideo= */ true);
+    Pair<ByteBuffer, BufferInfo> sample1 =
+        getFakeSampleAndSampleInfo(/* presentationTimeUs= */ -300_000L, /* isVideo= */ true);
+    // Without an end of stream buffer, the track ends before 0, which is invalid.
+    mp4Muxer.writeSampleData(track, sample0.first, sample0.second);
+    mp4Muxer.writeSampleData(track, sample1.first, sample1.second);
+
+    IllegalStateException exception = assertThrows(IllegalStateException.class, mp4Muxer::close);
+
+    // The output close failure is attached to the exception, so the output was still closed.
+    assertThat(exception.getSuppressed()).hasLength(1);
+    assertThat(exception.getSuppressed()[0]).hasMessageThat().isEqualTo(CLOSE_FAILURE_MESSAGE);
+  }
+
+  @Test
+  public void writeMp4File_withNoEndOfStreamAndTrackEndingAtZero_throws() throws Exception {
+    String outputFilePath = temporaryFolder.newFile().getPath();
+    Pair<ByteBuffer, BufferInfo> sample0 =
+        getFakeSampleAndSampleInfo(/* presentationTimeUs= */ -300_000L, /* isVideo= */ true);
+    Pair<ByteBuffer, BufferInfo> sample1 =
+        getFakeSampleAndSampleInfo(/* presentationTimeUs= */ -200_000L, /* isVideo= */ true);
+    Pair<ByteBuffer, BufferInfo> sample2 =
+        getFakeSampleAndSampleInfo(/* presentationTimeUs= */ -100_000L, /* isVideo= */ true);
+    Mp4Muxer mp4Muxer = new Mp4Muxer.Builder(SeekableMuxerOutput.of(outputFilePath)).build();
+    int track = mp4Muxer.addTrack(FAKE_VIDEO_FORMAT);
+    mp4Muxer.writeSampleData(track, sample0.first, sample0.second);
+    mp4Muxer.writeSampleData(track, sample1.first, sample1.second);
+    // The last sample duration duplicates the previous one, so the track ends exactly at 0.
+    mp4Muxer.writeSampleData(track, sample2.first, sample2.second);
+
+    assertThrows(IllegalStateException.class, mp4Muxer::close);
+  }
+
+  @Test
+  public void writeMp4File_withSingleSampleAtZeroAndNoEndOfStream_doesNotThrow() throws Exception {
+    String outputFilePath = temporaryFolder.newFile().getPath();
+    Pair<ByteBuffer, BufferInfo> sample =
+        getFakeSampleAndSampleInfo(/* presentationTimeUs= */ 0L, /* isVideo= */ true);
+
+    try (Mp4Muxer mp4Muxer = new Mp4Muxer.Builder(SeekableMuxerOutput.of(outputFilePath)).build()) {
+      int track = mp4Muxer.addTrack(FAKE_VIDEO_FORMAT);
+      mp4Muxer.writeSampleData(track, sample.first, sample.second);
+    }
+
+    FakeExtractorOutput fakeExtractorOutput =
+        TestUtil.extractAllSamplesFromFilePath(
+            new Mp4Extractor(new DefaultSubtitleParserFactory()), outputFilePath);
+    assertThat(fakeExtractorOutput.trackOutputs.get(0).getSampleCount()).isEqualTo(1);
+  }
+
+  // An EOS timestamp earlier than the last sample PTS trims presentation duration via an edit list.
+  @Test
+  public void writeMp4File_eosBeforeLastSample_trimsWithEditList() throws Exception {
+    String outputFilePath = temporaryFolder.newFile().getPath();
+    Pair<ByteBuffer, BufferInfo> sample0 =
+        getFakeSampleAndSampleInfo(/* presentationTimeUs= */ 0L, /* isVideo= */ true);
+    Pair<ByteBuffer, BufferInfo> sample1 =
+        getFakeSampleAndSampleInfo(/* presentationTimeUs= */ 100_000L, /* isVideo= */ true);
+    Pair<ByteBuffer, BufferInfo> sample2 =
+        getFakeSampleAndSampleInfo(/* presentationTimeUs= */ 300_000L, /* isVideo= */ true);
+    Pair<ByteBuffer, BufferInfo> sample3 =
+        getFakeSampleAndSampleInfo(/* presentationTimeUs= */ 200_000L, /* isVideo= */ true);
+    BufferInfo endOfStreamBufferInfo =
+        new BufferInfo(
+            /* presentationTimeUs= */ 250_000L, /* size= */ 0, C.BUFFER_FLAG_END_OF_STREAM);
+
+    try (Mp4Muxer mp4Muxer = new Mp4Muxer.Builder(SeekableMuxerOutput.of(outputFilePath)).build()) {
+      int track = mp4Muxer.addTrack(FAKE_VIDEO_FORMAT);
+      mp4Muxer.writeSampleData(track, sample0.first, sample0.second);
+      mp4Muxer.writeSampleData(
+          track,
+          sample1.first,
+          new BufferInfo(sample1.second.presentationTimeUs, sample1.second.size, /* flags= */ 0));
+      mp4Muxer.writeSampleData(
+          track,
+          sample2.first,
+          new BufferInfo(sample2.second.presentationTimeUs, sample2.second.size, /* flags= */ 0));
+      mp4Muxer.writeSampleData(
+          track,
+          sample3.first,
+          new BufferInfo(sample3.second.presentationTimeUs, sample3.second.size, /* flags= */ 0));
+      mp4Muxer.writeSampleData(track, ByteBuffer.allocate(0), endOfStreamBufferInfo);
+    }
+
+    FakeExtractorOutput fakeExtractorOutput =
+        TestUtil.extractAllSamplesFromFilePath(
+            new Mp4Extractor(new DefaultSubtitleParserFactory()), outputFilePath);
+    assertThat(fakeExtractorOutput.seekMap.getDurationUs()).isEqualTo(250_000L);
+    assertThat(fakeExtractorOutput.trackOutputs.get(0).getDurationUs()).isEqualTo(250_000L);
+    assertThat(fakeExtractorOutput.trackOutputs.get(0).getSampleCount()).isEqualTo(4);
+    assertThat(fakeExtractorOutput.trackOutputs.get(0).getSampleTimeUs(/* index= */ 2))
+        .isEqualTo(300_000L);
+    assertThat(fakeExtractorOutput.trackOutputs.get(0).getSampleTimeUs(/* index= */ 3))
+        .isEqualTo(200_000L);
   }
 
   @Test

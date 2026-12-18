@@ -15,15 +15,19 @@
  */
 package androidx.media3.test.utils;
 
+import static android.os.Build.VERSION.SDK_INT;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
 import static com.google.common.base.Strings.isNullOrEmpty;
 import static com.google.common.truth.Truth.assertThat;
+import static com.google.common.truth.Truth.assertWithMessage;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.junit.Assert.assertThrows;
+import static org.junit.Assume.assumeTrue;
 
 import android.net.Uri;
 import androidx.media3.common.C;
+import androidx.media3.common.Flags;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
@@ -43,6 +47,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.RecordedRequest;
@@ -50,6 +55,8 @@ import org.jspecify.annotations.Nullable;
 import org.junit.Ignore;
 import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.RuleChain;
+import org.junit.rules.TestRule;
 
 /**
  * A collection of contract tests for {@link HttpDataSource} implementations.
@@ -59,6 +66,13 @@ import org.junit.Test;
  * #createHttpDataSourceFactories()}). They shouldn't include any new {@link Test @Test} methods -
  * implementation-specific tests should be in a separate class.
  *
+ * <p>By default, every test runs against both cleartext HTTP/1.1 and HTTPS (with ALPN for HTTP/2
+ * negotiation) using a bundled localhost certificate. To trust this certificate, add {@code
+ * android:networkSecurityConfig="@xml/media3_test_network_security_config"} to the test manifest's
+ * {@code <application>} tag, or add {@code @raw/media3_test_localhost_cert} to a custom network
+ * security config. Subclasses that do not want HTTPS testing can opt out via {@link
+ * #HttpDataSourceContractTest(boolean)}.
+ *
  * <p>Most implementations should pass all these tests. If necessary, subclasses can disable tests
  * by overriding the {@link Test @Test} method with a no-op implementation. It's recommended (but
  * not required) to also annotate this {@link Ignore @Ignore} so that JUnit correctly reports the
@@ -67,7 +81,43 @@ import org.junit.Test;
 @UnstableApi
 public abstract class HttpDataSourceContractTest extends DataSourceContractTest {
 
-  @Rule public final HttpDataSourceTestEnv httpDataSourceTestEnv = new HttpDataSourceTestEnv();
+  @Rule public final TestRule testEnvRule;
+
+  private final HttpDataSourceTestEnv httpDataSourceTestEnv;
+  private final @Nullable HttpDataSourceTestEnv httpsDataSourceTestEnv;
+
+  /** Creates a contract test suite running against both cleartext HTTP/1.1 and HTTPS. */
+  protected HttpDataSourceContractTest() {
+    this(/* useHttps= */ true);
+  }
+
+  /**
+   * Creates a contract test suite.
+   *
+   * @param useHttps Whether to also run tests against HTTPS servers in addition to cleartext
+   *     HTTP/1.1. See the class Javadoc for the required network security config when {@code true}.
+   */
+  protected HttpDataSourceContractTest(boolean useHttps) {
+    // On API 25-28, platform Conscrypt's ExtendedSSLSession.getRequestedServerNames() returns null
+    // instead of an empty list when no SNI is sent for localhost
+    // (https://github.com/google/conscrypt/issues/977), causing OkHttp 5 MockWebServer to throw
+    // NullPointerException (fixed in https://github.com/lysine-dev/okhttp/issues/9523).
+    boolean enableHttps = useHttps && (SDK_INT <= 24 || SDK_INT >= 29);
+    this.httpDataSourceTestEnv = HttpDataSourceTestEnv.createHttp();
+    this.httpsDataSourceTestEnv = enableHttps ? HttpDataSourceTestEnv.createHttps() : null;
+    this.testEnvRule =
+        httpsDataSourceTestEnv != null
+            ? RuleChain.outerRule(httpDataSourceTestEnv).around(httpsDataSourceTestEnv)
+            : httpDataSourceTestEnv;
+  }
+
+  // Passing 'this' during field initialization to Media3FlagsRule.
+  @SuppressWarnings({
+    "nullness:assignment.type.incompatible",
+    "nullness:argument.type.incompatible"
+  })
+  @Rule
+  public final Media3FlagsRule flagsRule = new Media3FlagsRule(this);
 
   /**
    * Creates and returns an instance of {@link HttpDataSource.Factory}.
@@ -110,12 +160,62 @@ public abstract class HttpDataSourceContractTest extends DataSourceContractTest 
 
   @Override
   protected ImmutableList<TestResource> getTestResources() {
-    return httpDataSourceTestEnv.getServedResources();
+    if (httpsDataSourceTestEnv == null) {
+      return httpDataSourceTestEnv.getServedResources();
+    }
+    return ImmutableList.<TestResource>builder()
+        .addAll(httpDataSourceTestEnv.getServedResources())
+        .addAll(httpsDataSourceTestEnv.getServedResources())
+        .build();
   }
 
   @Override
   protected List<TestResource> getNotFoundResources() {
-    return httpDataSourceTestEnv.getNotFoundResources();
+    if (httpsDataSourceTestEnv == null) {
+      return httpDataSourceTestEnv.getNotFoundResources();
+    }
+    return ImmutableList.<TestResource>builder()
+        .addAll(httpDataSourceTestEnv.getNotFoundResources())
+        .addAll(httpsDataSourceTestEnv.getNotFoundResources())
+        .build();
+  }
+
+  /**
+   * Verifies that at least one {@link HttpDataSource.Factory} under test negotiates HTTP/2 over
+   * HTTPS ALPN. Subclasses testing HTTP/1.1-only implementations should override and {@link
+   * Ignore @Ignore} this test.
+   */
+  @Test
+  public void open_https_negotiatesHttp2() throws Exception {
+    assumeTrue(httpsDataSourceTestEnv != null);
+    // Multi-factory suites may mix HTTP/2-capable and HTTP/1.1-only implementations (for example,
+    // Ktor's Android engine alongside OkHttp, or Cronet's fallback provider alongside native
+    // Cronet), so assert that at least one factory negotiates HTTP/2.
+    AtomicBoolean negotiatedHttp2 = new AtomicBoolean();
+
+    forAllHttpDataSourceFactories(
+        /* useHttps= */ true,
+        /* extraFailureInfo= */ null,
+        (mockWebServer, factory) -> {
+          mockWebServer.enqueue(new MockResponse().setResponseCode(200).setBody("hello"));
+          DataSpec dataSpec =
+              new DataSpec.Builder().setUri(mockWebServer.url("/test").toString()).build();
+          HttpDataSource dataSource = factory.createDataSource();
+          try {
+            dataSource.open(dataSpec);
+            DataSourceUtil.readToEnd(dataSource);
+          } finally {
+            dataSource.close();
+          }
+          RecordedRequest request = checkNotNull(mockWebServer.takeRequest(10, SECONDS));
+          if (WebServerDispatcher.isHttp2Request(request)) {
+            negotiatedHttp2.set(true);
+          }
+        });
+
+    assertWithMessage("None of the HttpDataSource factories negotiated HTTP/2 over HTTPS.")
+        .that(negotiatedHttp2.get())
+        .isTrue();
   }
 
   @Test
@@ -719,6 +819,177 @@ public abstract class HttpDataSourceContractTest extends DataSourceContractTest 
     });
   }
 
+  @Test
+  public void open_permanentRedirect301And308_reusesRedirectedUri() throws Exception {
+    for (int statusCode : new int[] {301, 308}) {
+      forAllHttpDataSources(
+          "statusCode=" + statusCode,
+          (mockWebServer, dataSource) -> {
+            String redirectedUrl = mockWebServer.url("/redirected").toString();
+            mockWebServer.enqueue(redirectResponse(statusCode, redirectedUrl));
+            mockWebServer.enqueue(new MockResponse().setBody("first"));
+            mockWebServer.enqueue(new MockResponse().setBody("second"));
+            DataSpec dataSpec =
+                new DataSpec.Builder().setUri(mockWebServer.url("/original").toString()).build();
+
+            dataSource.open(dataSpec);
+            @Nullable Uri firstUri = dataSource.getUri();
+            dataSource.close();
+            dataSource.open(dataSpec);
+            @Nullable Uri secondUri = dataSource.getUri();
+            byte[] secondBytes = DataSourceUtil.readToEnd(dataSource);
+            dataSource.close();
+
+            assertThat(firstUri).isEqualTo(Uri.parse(redirectedUrl));
+            assertThat(secondUri).isEqualTo(Uri.parse(redirectedUrl));
+            assertThat(secondBytes).isEqualTo(Util.getUtf8Bytes("second"));
+            assertThat(takeAllRequestPaths(mockWebServer))
+                .containsExactly("/original", "/redirected", "/redirected")
+                .inOrder();
+          });
+    }
+  }
+
+  @Test
+  public void open_permanentRedirect301FlagDisabled_doesNotReuseUri() throws Exception {
+    Flags.disableFlag(Flags.FLAG_REUSE_PERMANENT_REDIRECTED_URI);
+    forAllHttpDataSources((mockWebServer, dataSource) ->
+        assertRedirectNotReused(
+            mockWebServer, dataSource, /* statusCode= */ 301, /* cacheControl= */ null));
+  }
+
+  @Test
+  public void open_temporaryRedirect302And307_doesNotReuseUri() throws Exception {
+    for (int statusCode : new int[] {302, 307}) {
+      forAllHttpDataSources(
+          "statusCode=" + statusCode,
+          (mockWebServer, dataSource) ->
+              assertRedirectNotReused(
+                  mockWebServer, dataSource, statusCode, /* cacheControl= */ null));
+    }
+  }
+
+  @Test
+  public void open_permanentThenTemporaryRedirect_reusesPermanentPrefix() throws Exception {
+    forAllHttpDataSources((mockWebServer, dataSource) -> {
+      String permanentUrl = mockWebServer.url("/permanent").toString();
+      String temp1Url = mockWebServer.url("/temp1").toString();
+      String temp2Url = mockWebServer.url("/temp2").toString();
+      String temp3Url = mockWebServer.url("/temp3").toString();
+      mockWebServer.enqueue(redirectResponse(/* responseCode= */ 301, permanentUrl));
+      mockWebServer.enqueue(redirectResponse(/* responseCode= */ 302, temp1Url));
+      mockWebServer.enqueue(new MockResponse().setBody("one"));
+      mockWebServer.enqueue(redirectResponse(/* responseCode= */ 302, temp2Url));
+      mockWebServer.enqueue(new MockResponse().setBody("two"));
+      mockWebServer.enqueue(redirectResponse(/* responseCode= */ 302, temp3Url));
+      mockWebServer.enqueue(new MockResponse().setBody("three"));
+      DataSpec dataSpec =
+          new DataSpec.Builder().setUri(mockWebServer.url("/original").toString()).build();
+
+      dataSource.open(dataSpec);
+      @Nullable Uri firstResolvedUri = dataSource.getUri();
+      dataSource.close();
+      dataSource.open(dataSpec);
+      @Nullable Uri secondResolvedUri = dataSource.getUri();
+      dataSource.close();
+      dataSource.open(dataSpec);
+      @Nullable Uri thirdResolvedUri = dataSource.getUri();
+      dataSource.close();
+
+      assertThat(firstResolvedUri).isEqualTo(Uri.parse(temp1Url));
+      assertThat(secondResolvedUri).isEqualTo(Uri.parse(temp2Url));
+      assertThat(thirdResolvedUri).isEqualTo(Uri.parse(temp3Url));
+      assertThat(takeAllRequestPaths(mockWebServer))
+          .containsExactly(
+              "/original", "/permanent", "/temp1", "/permanent", "/temp2", "/permanent", "/temp3")
+          .inOrder();
+    });
+  }
+
+  @Test
+  public void open_permanentRedirectNoStore_doesNotReuseUri() throws Exception {
+    forAllHttpDataSources((mockWebServer, dataSource) ->
+        assertRedirectNotReused(
+            mockWebServer, dataSource, /* statusCode= */ 301, /* cacheControl= */ "no-store"));
+  }
+
+  @Test
+  public void open_reusedPermanentRedirectFails_clearsCacheAndThrows() throws Exception {
+    forAllHttpDataSources((mockWebServer, dataSource) -> {
+      String staleUrl = mockWebServer.url("/stale").toString();
+      String freshUrl = mockWebServer.url("/fresh").toString();
+      mockWebServer.enqueue(redirectResponse(/* responseCode= */ 301, staleUrl));
+      mockWebServer.enqueue(new MockResponse().setBody("initial"));
+      mockWebServer.enqueue(new MockResponse().setResponseCode(404));
+      mockWebServer.enqueue(redirectResponse(/* responseCode= */ 301, freshUrl));
+      mockWebServer.enqueue(new MockResponse().setBody("fresh"));
+      mockWebServer.enqueue(new MockResponse().setBody("cached"));
+      DataSpec dataSpec =
+          new DataSpec.Builder().setUri(mockWebServer.url("/original").toString()).build();
+
+      dataSource.open(dataSpec);
+      dataSource.close();
+      InvalidResponseCodeException exception =
+          assertThrows(InvalidResponseCodeException.class, () -> dataSource.open(dataSpec));
+      dataSource.close();
+      dataSource.open(dataSpec);
+      @Nullable Uri recoveredUri = dataSource.getUri();
+      byte[] recoveredBytes = DataSourceUtil.readToEnd(dataSource);
+      dataSource.close();
+      dataSource.open(dataSpec);
+      byte[] reusedBytes = DataSourceUtil.readToEnd(dataSource);
+      dataSource.close();
+
+      assertThat(exception.responseCode).isEqualTo(404);
+      assertThat(exception.dataSpec).isEqualTo(dataSpec);
+      assertThat(recoveredUri).isEqualTo(Uri.parse(freshUrl));
+      assertThat(recoveredBytes).isEqualTo(Util.getUtf8Bytes("fresh"));
+      assertThat(reusedBytes).isEqualTo(Util.getUtf8Bytes("cached"));
+      assertThat(takeAllRequestPaths(mockWebServer))
+          .containsExactly("/original", "/stale", "/stale", "/original", "/fresh", "/fresh")
+          .inOrder();
+    });
+  }
+
+  @Test
+  public void open_crossOriginPermanentRedirectWithSensitiveHeader_doesNotReuse() throws Exception {
+    forAllHttpDataSources((mockWebServer, dataSource) -> {
+      try (MockWebServer targetServer = new MockWebServer()) {
+        if (mockWebServer.url("/").isHttps()) {
+          targetServer.useHttps(
+              HttpDataSourceTestEnv.getLocalhostSslSocketFactory(), /* tunnelProxy= */ false);
+        }
+        targetServer.start();
+        String targetUrl = targetServer.url("/redirected").toString();
+        mockWebServer.enqueue(redirectResponse(/* responseCode= */ 301, targetUrl));
+        targetServer.enqueue(new MockResponse().setBody("first"));
+        mockWebServer.enqueue(redirectResponse(/* responseCode= */ 301, targetUrl));
+        targetServer.enqueue(new MockResponse().setBody("second"));
+        DataSpec dataSpec =
+            new DataSpec.Builder()
+                .setUri(mockWebServer.url("/original").toString())
+                .setHttpRequestHeaders(ImmutableMap.of(HttpHeaders.AUTHORIZATION, "Bearer secret"))
+                .build();
+
+        dataSource.open(dataSpec);
+        @Nullable Uri firstUri = dataSource.getUri();
+        dataSource.close();
+        dataSource.open(dataSpec);
+        @Nullable Uri secondUri = dataSource.getUri();
+        dataSource.close();
+
+        assertThat(firstUri).isEqualTo(Uri.parse(targetUrl));
+        assertThat(secondUri).isEqualTo(Uri.parse(targetUrl));
+        assertThat(takeAllRequestPaths(mockWebServer))
+            .containsExactly("/original", "/original")
+            .inOrder();
+        assertThat(takeAllRequestPaths(targetServer))
+            .containsExactly("/redirected", "/redirected")
+            .inOrder();
+      }
+    });
+  }
+
   private List<HttpDataSource.Factory> createHttpDataSourceFactoriesInternal() throws Exception {
     try {
       List<HttpDataSource.Factory> factories = createHttpDataSourceFactories();
@@ -744,10 +1015,26 @@ public abstract class HttpDataSourceContractTest extends DataSourceContractTest 
 
   private void forAllHttpDataSourceFactories(
       @Nullable String extraFailureInfo, HttpDataSourceFactoryTest test) throws Exception {
+    forAllHttpDataSourceFactories(/* useHttps= */ false, extraFailureInfo, test);
+    if (httpsDataSourceTestEnv != null) {
+      forAllHttpDataSourceFactories(/* useHttps= */ true, extraFailureInfo, test);
+    }
+  }
+
+  private void forAllHttpDataSourceFactories(
+      boolean useHttps, @Nullable String extraFailureInfo, HttpDataSourceFactoryTest test)
+      throws Exception {
     List<HttpDataSource.Factory> factories = createHttpDataSourceFactoriesInternal();
+    String schemeLabel = useHttps ? "https" : "http";
+    String failureInfo =
+        isNullOrEmpty(extraFailureInfo) ? schemeLabel : schemeLabel + ", " + extraFailureInfo;
     for (int i = 0; i < factories.size(); i++) {
-      additionalFailureInfo.setInfo(getFailureLabel(factories, i, extraFailureInfo));
+      additionalFailureInfo.setInfo(getFailureLabel(factories, i, failureInfo));
       try (MockWebServer mockWebServer = new MockWebServer()) {
+        if (useHttps) {
+          mockWebServer.useHttps(
+              HttpDataSourceTestEnv.getLocalhostSslSocketFactory(), /* tunnelProxy= */ false);
+        }
         mockWebServer.start();
         test.run(mockWebServer, factories.get(i));
       }
@@ -790,6 +1077,34 @@ public abstract class HttpDataSourceContractTest extends DataSourceContractTest 
       return "";
     }
     return String.format("httpDataSourceFactory[%s]", factoryIndex);
+  }
+
+  private static void assertRedirectNotReused(
+      MockWebServer mockWebServer,
+      HttpDataSource dataSource,
+      int statusCode,
+      @Nullable String cacheControl)
+      throws Exception {
+    String redirectedUrl = mockWebServer.url("/redirected").toString();
+    for (String body : new String[] {"first", "second"}) {
+      MockResponse redirect = redirectResponse(statusCode, redirectedUrl);
+      if (cacheControl != null) {
+        redirect.addHeader(HttpHeaders.CACHE_CONTROL, cacheControl);
+      }
+      mockWebServer.enqueue(redirect);
+      mockWebServer.enqueue(new MockResponse().setBody(body));
+    }
+    DataSpec dataSpec =
+        new DataSpec.Builder().setUri(mockWebServer.url("/original").toString()).build();
+
+    dataSource.open(dataSpec);
+    dataSource.close();
+    dataSource.open(dataSpec);
+    dataSource.close();
+
+    assertThat(takeAllRequestPaths(mockWebServer))
+        .containsExactly("/original", "/redirected", "/original", "/redirected")
+        .inOrder();
   }
 
   private static MockResponse redirectResponse(int responseCode, String location) {

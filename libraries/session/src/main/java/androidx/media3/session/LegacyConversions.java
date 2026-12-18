@@ -1404,20 +1404,28 @@ import org.jspecify.annotations.Nullable;
     }
     try {
       legacyBundle.setClassLoader(context.getClassLoader());
+      Bundle extras = new Bundle(legacyBundle);
       int supportedChildrenFlags =
-          legacyBundle.getInt(
+          extras.getInt(
               BROWSER_ROOT_HINTS_KEY_ROOT_CHILDREN_SUPPORTED_FLAGS, /* defaultValue= */ -1);
       if (supportedChildrenFlags >= 0) {
-        legacyBundle.remove(BROWSER_ROOT_HINTS_KEY_ROOT_CHILDREN_SUPPORTED_FLAGS);
-        legacyBundle.putBoolean(
+        extras.remove(BROWSER_ROOT_HINTS_KEY_ROOT_CHILDREN_SUPPORTED_FLAGS);
+        extras.putBoolean(
             EXTRA_KEY_ROOT_CHILDREN_BROWSABLE_ONLY,
             supportedChildrenFlags == MediaBrowserCompat.MediaItem.FLAG_BROWSABLE);
       }
+      boolean isRecent = extras.getBoolean(BrowserRoot.EXTRA_RECENT);
+      boolean isOffline = extras.getBoolean(BrowserRoot.EXTRA_OFFLINE);
+      boolean isSuggested = extras.getBoolean(BrowserRoot.EXTRA_SUGGESTED);
+      // Strip false values, as some services only check for the presence of the key.
+      setOrRemoveRootHint(extras, BrowserRoot.EXTRA_RECENT, isRecent);
+      setOrRemoveRootHint(extras, BrowserRoot.EXTRA_OFFLINE, isOffline);
+      setOrRemoveRootHint(extras, BrowserRoot.EXTRA_SUGGESTED, isSuggested);
       return new LibraryParams.Builder()
-          .setExtras(legacyBundle)
-          .setRecent(legacyBundle.getBoolean(BrowserRoot.EXTRA_RECENT))
-          .setOffline(legacyBundle.getBoolean(BrowserRoot.EXTRA_OFFLINE))
-          .setSuggested(legacyBundle.getBoolean(BrowserRoot.EXTRA_SUGGESTED))
+          .setExtras(extras)
+          .setRecent(isRecent)
+          .setOffline(isOffline)
+          .setSuggested(isSuggested)
           .build();
     } catch (Exception e) {
       // Failure when unpacking the legacy bundle.
@@ -1443,10 +1451,19 @@ import org.jspecify.annotations.Nullable;
               : MediaBrowserCompat.MediaItem.FLAG_BROWSABLE
                   | MediaBrowserCompat.MediaItem.FLAG_PLAYABLE);
     }
-    rootHints.putBoolean(BrowserRoot.EXTRA_RECENT, params.isRecent);
-    rootHints.putBoolean(BrowserRoot.EXTRA_OFFLINE, params.isOffline);
-    rootHints.putBoolean(BrowserRoot.EXTRA_SUGGESTED, params.isSuggested);
+    // Only add these keys if true, as some legacy services only check for the presence of the key.
+    setOrRemoveRootHint(rootHints, BrowserRoot.EXTRA_RECENT, params.isRecent);
+    setOrRemoveRootHint(rootHints, BrowserRoot.EXTRA_OFFLINE, params.isOffline);
+    setOrRemoveRootHint(rootHints, BrowserRoot.EXTRA_SUGGESTED, params.isSuggested);
     return rootHints;
+  }
+
+  private static void setOrRemoveRootHint(Bundle rootHints, String key, boolean value) {
+    if (value) {
+      rootHints.putBoolean(key, true);
+    } else {
+      rootHints.remove(key);
+    }
   }
 
   /**

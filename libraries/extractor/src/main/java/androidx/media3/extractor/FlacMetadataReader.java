@@ -15,6 +15,9 @@
  */
 package androidx.media3.extractor;
 
+import static java.nio.charset.StandardCharsets.US_ASCII;
+import static java.nio.charset.StandardCharsets.UTF_8;
+
 import androidx.media3.common.Metadata;
 import androidx.media3.common.ParserException;
 import androidx.media3.common.util.ParsableBitArray;
@@ -27,6 +30,7 @@ import androidx.media3.extractor.metadata.flac.PictureFrame;
 import androidx.media3.extractor.metadata.id3.Id3Decoder;
 import com.google.common.collect.ImmutableList;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import org.jspecify.annotations.Nullable;
@@ -48,6 +52,8 @@ public final class FlacMetadataReader {
   private static final int STREAM_MARKER = 0x664C6143; // ASCII for "fLaC"
   private static final int SYNC_CODE = 0x3FFE;
   private static final int SEEK_POINT_SIZE = 18;
+  private static final byte[] metadataBlockPicturePrefix =
+      "METADATA_BLOCK_PICTURE=".getBytes(US_ASCII);
 
   /**
    * Peeks ID3 Data.
@@ -139,7 +145,7 @@ public final class FlacMetadataReader {
    *     stream info data. If the block read is a Vorbis comment block or a picture block, the
    *     holder contains a copy of the existing stream metadata with the corresponding metadata
    *     added. Otherwise, the metadata in the holder is unchanged.
-   * @param ignoreArtwork Whether to ignore artwork metadata blocks.
+   * @param ignoreArtwork Whether to ignore artwork metadata.
    * @return Whether the block read is the last metadata block.
    * @throws IllegalArgumentException If the block read is not a stream info block and the metadata
    *     in {@code metadataHolder} is {@code null}. In this case, the read position will be at the
@@ -168,7 +174,7 @@ public final class FlacMetadataReader {
         FlacStreamMetadata.SeekTable seekTable = readSeekTableMetadataBlock(input, length);
         metadataHolder.flacStreamMetadata = flacStreamMetadata.copyWithSeekTable(seekTable);
       } else if (type == FlacConstants.METADATA_TYPE_VORBIS_COMMENT) {
-        List<String> vorbisComments = readVorbisCommentMetadataBlock(input, length);
+        List<String> vorbisComments = readVorbisCommentMetadataBlock(input, length, ignoreArtwork);
         metadataHolder.flacStreamMetadata =
             flacStreamMetadata.copyWithVorbisComments(vorbisComments);
       } else if (type == FlacConstants.METADATA_TYPE_PICTURE) {
@@ -268,15 +274,93 @@ public final class FlacMetadataReader {
     return readSeekTableMetadataBlock(scratch);
   }
 
-  private static List<String> readVorbisCommentMetadataBlock(ExtractorInput input, int length)
+  private static List<String> readVorbisCommentMetadataBlock(
+      ExtractorInput input, int length, boolean ignoreArtwork) throws IOException {
+    if (!ignoreArtwork) {
+      ParsableByteArray scratch = new ParsableByteArray(length);
+      input.readFully(scratch.getData(), 0, length);
+      scratch.skipBytes(FlacConstants.METADATA_BLOCK_HEADER_SIZE);
+      CommentHeader commentHeader =
+          VorbisUtil.readVorbisCommentHeader(
+              scratch, /* hasMetadataHeader= */ false, /* hasFramingBit= */ false);
+      return Arrays.asList(commentHeader.comments);
+    }
+
+    long blockStartPosition = input.getPosition();
+    try {
+      input.skipFully(FlacConstants.METADATA_BLOCK_HEADER_SIZE);
+      int remaining = length - FlacConstants.METADATA_BLOCK_HEADER_SIZE;
+      int prefixLength = metadataBlockPicturePrefix.length;
+      ParsableByteArray scratch = new ParsableByteArray(prefixLength);
+
+      if (remaining < 4) {
+        throw ParserException.createForMalformedContainer(
+            "Vorbis comment block too short for vendor length", /* cause= */ null);
+      }
+      long vendorLength = readLittleEndianUnsignedInt(input, scratch);
+      remaining -= 4;
+      if (vendorLength > remaining) {
+        throw ParserException.createForMalformedContainer(
+            "Vorbis comment vendor length exceeds block size: " + vendorLength, /* cause= */ null);
+      }
+      input.skipFully((int) vendorLength);
+      remaining -= (int) vendorLength;
+
+      if (remaining < 4) {
+        throw ParserException.createForMalformedContainer(
+            "Vorbis comment block too short for comment count", /* cause= */ null);
+      }
+      long commentListLength = readLittleEndianUnsignedInt(input, scratch);
+      remaining -= 4;
+      if (commentListLength > remaining / 4) {
+        throw ParserException.createForMalformedContainer(
+            "Vorbis comment count exceeds block size: " + commentListLength, /* cause= */ null);
+      }
+
+      List<String> comments = new ArrayList<>();
+      for (int i = 0; i < commentListLength; i++) {
+        if (remaining < 4) {
+          throw ParserException.createForMalformedContainer(
+              "Vorbis comment block too short for comment length", /* cause= */ null);
+        }
+        long commentLength = readLittleEndianUnsignedInt(input, scratch);
+        remaining -= 4;
+        if (commentLength > remaining) {
+          throw ParserException.createForMalformedContainer(
+              "Vorbis comment length exceeds block size: " + commentLength, /* cause= */ null);
+        }
+        int commentLengthInt = (int) commentLength;
+        remaining -= commentLengthInt;
+        if (commentLengthInt >= prefixLength) {
+          input.readFully(scratch.getData(), 0, prefixLength);
+          if (Arrays.equals(scratch.getData(), metadataBlockPicturePrefix)) {
+            input.skipFully(commentLengthInt - prefixLength);
+          } else {
+            byte[] commentBytes = new byte[commentLengthInt];
+            System.arraycopy(scratch.getData(), 0, commentBytes, 0, prefixLength);
+            input.readFully(commentBytes, prefixLength, commentLengthInt - prefixLength);
+            comments.add(new String(commentBytes, UTF_8));
+          }
+        } else {
+          input.readFully(scratch.getData(), 0, commentLengthInt);
+          comments.add(new String(scratch.getData(), 0, commentLengthInt, UTF_8));
+        }
+      }
+      if (remaining > 0) {
+        input.skipFully(remaining);
+      }
+      return comments;
+    } catch (IOException e) {
+      input.setRetryPosition(blockStartPosition, e);
+      throw e;
+    }
+  }
+
+  private static long readLittleEndianUnsignedInt(ExtractorInput input, ParsableByteArray scratch)
       throws IOException {
-    ParsableByteArray scratch = new ParsableByteArray(length);
-    input.readFully(scratch.getData(), 0, length);
-    scratch.skipBytes(FlacConstants.METADATA_BLOCK_HEADER_SIZE);
-    CommentHeader commentHeader =
-        VorbisUtil.readVorbisCommentHeader(
-            scratch, /* hasMetadataHeader= */ false, /* hasFramingBit= */ false);
-    return Arrays.asList(commentHeader.comments);
+    scratch.reset(/* limit= */ 4);
+    input.readFully(scratch.getData(), 0, 4);
+    return scratch.readLittleEndianUnsignedInt();
   }
 
   private FlacMetadataReader() {}

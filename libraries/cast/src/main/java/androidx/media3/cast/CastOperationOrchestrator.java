@@ -23,10 +23,12 @@ import androidx.media3.common.PlayerTransferState;
 import androidx.media3.common.util.Log;
 import com.google.android.gms.cast.CastStatusCodes;
 import com.google.android.gms.cast.MediaQueueItem;
+import com.google.android.gms.cast.MediaStatus;
 import com.google.android.gms.cast.framework.media.RemoteMediaClient;
 import com.google.android.gms.cast.framework.media.RemoteMediaClient.MediaChannelResult;
 import com.google.android.gms.common.api.Status;
 import java.util.ArrayDeque;
+import java.util.Objects;
 import java.util.function.Supplier;
 import org.jspecify.annotations.Nullable;
 
@@ -186,17 +188,37 @@ import org.jspecify.annotations.Nullable;
               ? fetchReceiverWindowIndex(remoteMediaClient, timelineTracker, receiverTimeline)
               : 0;
       boolean isReceiverTimelineComplete = !timelineTracker.hasPendingQueueFetches();
-      if (isReceiverTimelineComplete
-          || (queuedOperations.isEmpty() && maskedSnapshot.timeline.isEmpty())) {
-        baseSnapshot =
-            baseSnapshot
-                .buildUpon()
-                .setTimeline(receiverTimeline)
-                .setCurrentWindowIndex(receiverWindowIndex)
-                .setMaskedPositionMs(C.TIME_UNSET)
-                .build();
-        recomputeMaskedSnapshot();
+      boolean isLoading =
+          remoteMediaClient != null
+              && remoteMediaClient.getPlayerState() == MediaStatus.PLAYER_STATE_LOADING;
+      // Avoid overwriting a populated timeline with incomplete MediaQueue fetches (which contain
+      // empty/placeholder items), except to bootstrap an initially empty timeline on session join.
+      boolean updateBaseTimeline =
+          isReceiverTimelineComplete
+              || (queuedOperations.isEmpty() && maskedSnapshot.timeline.isEmpty());
+      // Hold maskedPositionMs through PLAYER_STATE_LOADING because getApproximateStreamPosition()
+      // still reports the previous item's position until loading ends (or another item takes over).
+      // Custom MediaItemConverters that leave MediaInfo.customData null do not receive a synthetic
+      // UID, so receiverTimeline assigns a fresh ItemUid and unmasks on the first complete update.
+      boolean playingItemChanged =
+          updateBaseTimeline
+              && (receiverTimeline.isEmpty()
+                  || !Objects.equals(
+                      getCurrentPeriodUid(baseSnapshot.timeline, baseSnapshot.currentWindowIndex),
+                      getCurrentPeriodUid(receiverTimeline, receiverWindowIndex)));
+      boolean clearMaskedPosition =
+          baseSnapshot.maskedPositionMs != C.TIME_UNSET && (!isLoading || playingItemChanged);
+      if (updateBaseTimeline || clearMaskedPosition) {
+        CastPlayerStateSnapshot.Builder baseBuilder = baseSnapshot.buildUpon();
+        if (updateBaseTimeline) {
+          baseBuilder.setTimeline(receiverTimeline).setCurrentWindowIndex(receiverWindowIndex);
+        }
+        if (clearMaskedPosition) {
+          baseBuilder.setMaskedPositionMs(C.TIME_UNSET);
+        }
+        baseSnapshot = baseBuilder.build();
       }
+      recomputeMaskedSnapshot();
     }
     if (remoteMediaClient != null) {
       dispatchNextOperationIfPossible(remoteMediaClient);
@@ -211,21 +233,21 @@ import org.jspecify.annotations.Nullable;
     if (activeOperation != null || queuedOperations.isEmpty()) {
       return;
     }
-    // Wait for pending MediaQueue item fetches to complete before dispatching incremental
-    // operations, so timelineTracker has mapped all synthetic UIDs from the preceding operation
-    // to their receiver item IDs. Operations that replace the entire queue (such as
-    // SetMediaItemsOperation) do not depend on prior receiver item IDs and can execute
-    // immediately.
-    if (!queuedOperations.peekFirst().replacesPreviousOperations()
-        && timelineTracker.hasPendingQueueFetches()) {
-      return;
-    }
-    if (CastUtils.hasQueueEnded(remoteMediaClient)) {
-      if (isReloadingFromQueueEnd) {
-        return;
+    boolean modifiedBaseOrQueue = false;
+    @Nullable QueuedOperation opToDispatch = null;
+    @Nullable CastPlayerStateSnapshot reloadTargetSnapshot = null;
+    while (!queuedOperations.isEmpty()) {
+      QueuedOperation head = queuedOperations.peekFirst();
+      // Wait for pending MediaQueue item fetches to complete before dispatching operations that
+      // depend on receiver item IDs, so timelineTracker has mapped all synthetic UIDs from the
+      // preceding operation to their receiver item IDs.
+      if (head.requiresCompleteTimeline() && timelineTracker.hasPendingQueueFetches()) {
+        break;
       }
-      while (!queuedOperations.isEmpty()) {
-        QueuedOperation head = queuedOperations.peekFirst();
+      if (CastUtils.hasQueueEnded(remoteMediaClient)) {
+        if (isReloadingFromQueueEnd) {
+          break;
+        }
         CastPlayerStateSnapshot targetSnapshot =
             head.createMaskedSnapshot(baseSnapshot, timelineTracker);
         // If the operation clears the retained timeline or only mutates an already-ended playlist
@@ -234,51 +256,55 @@ import org.jspecify.annotations.Nullable;
         if (targetSnapshot.timeline.isEmpty() || !head.shouldReloadOnQueueEnd(baseSnapshot)) {
           queuedOperations.removeFirst();
           baseSnapshot = targetSnapshot.buildUpon().setMaskedPositionMs(C.TIME_UNSET).build();
-          recomputeMaskedSnapshot();
+          modifiedBaseOrQueue = true;
           continue;
         }
         // Otherwise, reload the target timeline onto the receiver to start or resume playback.
-        activeOperation = head;
-        isReloadingFromQueueEnd = true;
-        MediaQueueItem[] itemsToLoad = timelineTracker.toMediaQueueItems(targetSnapshot.timeline);
-        QueuedOperation.executeLoad(
-                remoteMediaClient,
-                itemsToLoad,
-                playerTransferStateSupplier.get(),
-                targetSnapshot.currentWindowIndex,
-                head.getReloadStartPositionMs())
-            .setResultCallback(mediaChannelResult ->
-                onOperationResult(head, mediaChannelResult, remoteMediaClient));
-        return;
+        opToDispatch = head;
+        reloadTargetSnapshot = targetSnapshot;
+        break;
       }
-      return;
+      // When no local operation is in flight and the receiver timeline is ready for this operation,
+      // if it still cannot execute (for example, because another sender removed its target item or
+      // MediaStatus is unavailable), drop it to avoid permanently blocking subsequent operations.
+      if (!head.canExecute(timelineTracker, remoteMediaClient)) {
+        queuedOperations.removeFirst();
+        modifiedBaseOrQueue = true;
+        Log.w(
+            TAG,
+            "Dropping queued operation because it cannot execute on the receiver: "
+                + head.getName());
+        continue;
+      }
+      opToDispatch = head;
+      break;
     }
-    // When the receiver timeline is fully fetched and no local operation is in flight, any
-    // target item UID from a previously completed operation has already been mapped to a
-    // receiver item ID. If the next queued operation still cannot execute, its target item no
-    // longer exists on the receiver (for example, because another sender removed it), so drop
-    // it to avoid permanently blocking subsequent operations.
-    boolean droppedOperation = false;
-    while (!queuedOperations.isEmpty()
-        && !queuedOperations.peekFirst().canExecute(timelineTracker, remoteMediaClient)) {
-      QueuedOperation dropped = queuedOperations.removeFirst();
-      droppedOperation = true;
-      Log.w(
-          TAG,
-          "Dropping queued operation because its target item is not present on the receiver: "
-              + dropped.getName());
-    }
-    if (droppedOperation) {
+    if (modifiedBaseOrQueue) {
       recomputeMaskedSnapshot();
     }
-    if (queuedOperations.isEmpty()) {
+    if (opToDispatch == null) {
       return;
     }
-    QueuedOperation head = queuedOperations.peekFirst();
-    activeOperation = head;
-    head.execute(remoteMediaClient, timelineTracker, playerTransferStateSupplier.get())
-        .setResultCallback(
-            mediaChannelResult -> onOperationResult(head, mediaChannelResult, remoteMediaClient));
+    QueuedOperation operation = opToDispatch;
+    activeOperation = operation;
+    if (reloadTargetSnapshot != null) {
+      isReloadingFromQueueEnd = true;
+      MediaQueueItem[] itemsToLoad =
+          timelineTracker.toMediaQueueItems(reloadTargetSnapshot.timeline);
+      QueuedOperation.executeLoad(
+              remoteMediaClient,
+              itemsToLoad,
+              playerTransferStateSupplier.get(),
+              reloadTargetSnapshot.currentWindowIndex,
+              operation.getReloadStartPositionMs())
+          .setResultCallback(mediaChannelResult ->
+              onOperationResult(operation, mediaChannelResult, remoteMediaClient));
+      return;
+    }
+    operation
+        .execute(remoteMediaClient, timelineTracker, playerTransferStateSupplier.get())
+        .setResultCallback(mediaChannelResult ->
+            onOperationResult(operation, mediaChannelResult, remoteMediaClient));
   }
 
   private void onOperationResult(
@@ -293,16 +319,34 @@ import org.jspecify.annotations.Nullable;
     }
     activeOperation = null;
     @Nullable Status status = mediaChannelResult != null ? mediaChannelResult.getStatus() : null;
-    boolean isError =
-        status != null && !status.isSuccess() && status.getStatusCode() != CastStatusCodes.REPLACED;
+    boolean isReplaced = status != null && status.getStatusCode() == CastStatusCodes.REPLACED;
+    boolean isError = status != null && !status.isSuccess() && !isReplaced;
     if (isError) {
       isReloadingFromQueueEnd = false;
       CastUtils.logOperationFailedIfStatusError(TAG, operation.getName(), mediaChannelResult);
       queuedOperations.clear();
+      if (baseSnapshot.maskedPositionMs != C.TIME_UNSET
+          && remoteMediaClient.getPlayerState() != MediaStatus.PLAYER_STATE_LOADING) {
+        baseSnapshot = baseSnapshot.buildUpon().setMaskedPositionMs(C.TIME_UNSET).build();
+      }
       maskedSnapshot = baseSnapshot;
       onStateChangedListener.onStateSnapshotChanged(
           maskedSnapshot, Player.TIMELINE_CHANGE_REASON_SOURCE_UPDATE);
       return;
+    }
+    if (!isReplaced) {
+      // Commit this completed operation onto baseSnapshot so that if receiver MediaQueue fetches
+      // are still pending (hasPendingQueueFetches() == true) or the receiver is still in
+      // PLAYER_STATE_LOADING, subsequent recomputations of maskedSnapshot preserve the completed
+      // operation's timeline/window until the receiver reports its final state. Unmask position
+      // immediately unless the receiver is still in PLAYER_STATE_LOADING (where
+      // getApproximateStreamPosition() has not yet caught up to the load/seek target).
+      CastPlayerStateSnapshot committed =
+          operation.createMaskedSnapshot(baseSnapshot, timelineTracker);
+      if (remoteMediaClient.getPlayerState() != MediaStatus.PLAYER_STATE_LOADING) {
+        committed = committed.buildUpon().setMaskedPositionMs(C.TIME_UNSET).build();
+      }
+      baseSnapshot = committed;
     }
     if (queuedOperations.peekFirst() == operation) {
       queuedOperations.removeFirst();
@@ -334,5 +378,11 @@ import org.jspecify.annotations.Nullable;
       windowIndex = 0;
     }
     return windowIndex;
+  }
+
+  private static @Nullable Object getCurrentPeriodUid(CastTimeline timeline, int windowIndex) {
+    return !timeline.isEmpty() && windowIndex >= 0 && windowIndex < timeline.getWindowCount()
+        ? timeline.getUidOfPeriod(windowIndex)
+        : null;
   }
 }

@@ -341,8 +341,7 @@ import org.jspecify.annotations.Nullable;
             playerWrapper.removeListener(playerListener);
           }
           if (stubsReleased.compareAndSet(false, true)) {
-            sessionLegacyStub.release();
-            sessionStub.release();
+            releaseStubs();
           }
           latch.countDown();
         });
@@ -360,12 +359,20 @@ import org.jspecify.annotations.Nullable;
           // Regular release on the looper thread timed out. We attempt to release stub resources
           // on the main thread instead as an emergency path, ignoring any wrong-thread errors that
           // might throw in unlucky scenarios.
-          sessionLegacyStub.release();
-          sessionStub.release();
+          releaseStubs();
         } catch (RuntimeException e) {
           Log.w(TAG, "Exception thrown during emergency main thread release fallback", e);
         }
       }
+    }
+  }
+
+  private void releaseStubs() {
+    sessionLegacyStub.release();
+    sessionStub.release();
+    @Nullable MediaSessionServiceLegacyStub legacyBrowserService = getLegacyBrowserService();
+    if (legacyBrowserService != null) {
+      legacyBrowserService.release();
     }
   }
 
@@ -436,7 +443,7 @@ import org.jspecify.annotations.Nullable;
   }
 
   /**
-   * Returns whether the given {@link ControllerInfo} belongs to the the System UI controller.
+   * Returns whether the given {@link ControllerInfo} belongs to the System UI controller.
    *
    * @param controllerInfo The controller info.
    * @return Whether the controller info belongs to the System UI controller.
@@ -1212,6 +1219,9 @@ import org.jspecify.annotations.Nullable;
   protected @Nullable IBinder getLegacyBrowserServiceBinder() {
     MediaSessionServiceLegacyStub legacyStub;
     synchronized (lock) {
+      if (closed) {
+        return null;
+      }
       if (browserServiceLegacyStub == null) {
         browserServiceLegacyStub =
             createLegacyBrowserService(sessionLegacyStub.getSessionCompat().getSessionToken());
@@ -1751,15 +1761,11 @@ import org.jspecify.annotations.Nullable;
         break;
       case KEYCODE_MEDIA_NEXT:
       case KEYCODE_MEDIA_SKIP_FORWARD:
-        command =
-            () -> sessionStub.seekToNextForControllerInfo(controllerInfo, UNKNOWN_SEQUENCE_NUMBER);
+        command = () -> applyNextOrPreviousMediaButtonKeyEvent(controllerInfo, /* isNext= */ true);
         break;
       case KEYCODE_MEDIA_PREVIOUS:
       case KEYCODE_MEDIA_SKIP_BACKWARD:
-        command =
-            () ->
-                sessionStub.seekToPreviousForControllerInfo(
-                    controllerInfo, UNKNOWN_SEQUENCE_NUMBER);
+        command = () -> applyNextOrPreviousMediaButtonKeyEvent(controllerInfo, /* isNext= */ false);
         break;
       case KEYCODE_MEDIA_FAST_FORWARD:
         command =
@@ -1786,6 +1792,31 @@ import org.jspecify.annotations.Nullable;
     command.run();
     sessionStub.getConnectedControllersManager().flushCommandQueue(controllerInfo);
     return true;
+  }
+
+  private void applyNextOrPreviousMediaButtonKeyEvent(
+      ControllerInfo controllerInfo, boolean isNext) {
+    ConnectedControllersManager<IBinder> controllersManager =
+        sessionStub.getConnectedControllersManager();
+    if (isNext) {
+      if (!controllersManager.isPlayerCommandAvailable(controllerInfo, Player.COMMAND_SEEK_TO_NEXT)
+          && controllersManager.isPlayerCommandAvailable(
+              controllerInfo, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)) {
+        sessionStub.seekToNextMediaItemForControllerInfo(controllerInfo, UNKNOWN_SEQUENCE_NUMBER);
+      } else {
+        sessionStub.seekToNextForControllerInfo(controllerInfo, UNKNOWN_SEQUENCE_NUMBER);
+      }
+    } else {
+      if (!controllersManager.isPlayerCommandAvailable(
+              controllerInfo, Player.COMMAND_SEEK_TO_PREVIOUS)
+          && controllersManager.isPlayerCommandAvailable(
+              controllerInfo, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)) {
+        sessionStub.seekToPreviousMediaItemForControllerInfo(
+            controllerInfo, UNKNOWN_SEQUENCE_NUMBER);
+      } else {
+        sessionStub.seekToPreviousForControllerInfo(controllerInfo, UNKNOWN_SEQUENCE_NUMBER);
+      }
+    }
   }
 
   private void postOrRunOnApplicationHandler(Runnable runnable) {

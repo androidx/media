@@ -22,7 +22,6 @@ import static com.google.common.base.Preconditions.checkState;
 import static java.lang.annotation.ElementType.TYPE_USE;
 
 import android.annotation.SuppressLint;
-import android.media.ResourceBusyException;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Message;
@@ -344,6 +343,7 @@ public class DefaultDrmSessionManager implements DrmSessionManager {
   private final @C.TrackType int[] useDrmSessionsForClearContentTrackTypes;
   private final boolean playClearSamplesWithoutKeys;
   private final ProvisioningManagerImpl provisioningManagerImpl;
+  private final ResourceShortageHandlerImpl resourceShortageHandler;
   private final LoadErrorHandlingPolicy loadErrorHandlingPolicy;
   private final ReferenceCountListenerImpl referenceCountListener;
   private final long sessionKeepaliveMs;
@@ -387,6 +387,7 @@ public class DefaultDrmSessionManager implements DrmSessionManager {
     this.playClearSamplesWithoutKeys = playClearSamplesWithoutKeys;
     this.loadErrorHandlingPolicy = loadErrorHandlingPolicy;
     provisioningManagerImpl = new ProvisioningManagerImpl();
+    resourceShortageHandler = new ResourceShortageHandlerImpl();
     referenceCountListener = new ReferenceCountListenerImpl();
     mode = MODE_PLAYBACK;
     sessions = new ArrayList<>();
@@ -466,7 +467,7 @@ public class DefaultDrmSessionManager implements DrmSessionManager {
         sessions.get(i).release(/* eventDispatcher= */ null);
       }
     }
-    releaseAllPreacquiredSessions();
+    releaseAllPreacquiredSessions(/* excludedSession= */ null);
 
     maybeReleaseMediaDrm();
   }
@@ -495,11 +496,7 @@ public class DefaultDrmSessionManager implements DrmSessionManager {
     verifyPlaybackThread(/* allowBeforeSetPlayer= */ false);
     checkState(prepareCallsCount > 0);
     checkNotNull(playbackLooper);
-    return acquireSession(
-        playbackLooper,
-        eventDispatcher,
-        format,
-        /* shouldReleasePreacquiredSessionsBeforeRetrying= */ true);
+    return acquireSession(playbackLooper, eventDispatcher, format, /* isPreacquisition= */ false);
   }
 
   // Must be called on the playback thread.
@@ -507,14 +504,13 @@ public class DefaultDrmSessionManager implements DrmSessionManager {
       Looper playbackLooper,
       DrmSessionEventListener.@Nullable EventDispatcher eventDispatcher,
       Format format,
-      boolean shouldReleasePreacquiredSessionsBeforeRetrying) {
+      boolean isPreacquisition) {
     maybeCreateMediaDrmHandler(playbackLooper);
 
     if (format.drmInitData == null) {
       // Content is not encrypted.
       return maybeAcquirePlaceholderSession(
-          MimeTypes.getTrackType(format.sampleMimeType),
-          shouldReleasePreacquiredSessionsBeforeRetrying);
+          MimeTypes.getTrackType(format.sampleMimeType), isPreacquisition);
     }
 
     @Nullable List<SchemeData> schemeDatas = null;
@@ -548,16 +544,16 @@ public class DefaultDrmSessionManager implements DrmSessionManager {
     if (session == null) {
       // Create a new session.
       session =
-          createAndAcquireSessionWithRetry(
-              schemeDatas,
-              /* isPlaceholderSession= */ false,
-              eventDispatcher,
-              shouldReleasePreacquiredSessionsBeforeRetrying);
+          createAndAcquireSession(
+              schemeDatas, /* isPlaceholderSession= */ false, eventDispatcher, isPreacquisition);
       if (!multiSession) {
         noMultiSessionDrmSession = session;
       }
       sessions.add(session);
     } else {
+      if (!isPreacquisition) {
+        resourceShortageHandler.onSessionAcquired(session);
+      }
       session.acquire(eventDispatcher);
     }
 
@@ -581,7 +577,7 @@ public class DefaultDrmSessionManager implements DrmSessionManager {
   // Internal methods.
 
   private @Nullable DrmSession maybeAcquirePlaceholderSession(
-      int trackType, boolean shouldReleasePreacquiredSessionsBeforeRetrying) {
+      int trackType, boolean isPreacquisition) {
     ExoMediaDrm exoMediaDrm = checkNotNull(this.exoMediaDrm);
     boolean avoidPlaceholderDrmSessions =
         exoMediaDrm.getCryptoType() == C.CRYPTO_TYPE_FRAMEWORK
@@ -595,14 +591,17 @@ public class DefaultDrmSessionManager implements DrmSessionManager {
     }
     if (placeholderDrmSession == null) {
       DefaultDrmSession placeholderDrmSession =
-          createAndAcquireSessionWithRetry(
+          createAndAcquireSession(
               /* schemeDatas= */ ImmutableList.of(),
               /* isPlaceholderSession= */ true,
               /* eventDispatcher= */ null,
-              shouldReleasePreacquiredSessionsBeforeRetrying);
+              isPreacquisition);
       sessions.add(placeholderDrmSession);
       this.placeholderDrmSession = placeholderDrmSession;
     } else {
+      if (!isPreacquisition) {
+        resourceShortageHandler.onSessionAcquired(placeholderDrmSession);
+      }
       placeholderDrmSession.acquire(/* eventDispatcher= */ null);
     }
     return placeholderDrmSession;
@@ -660,60 +659,6 @@ public class DefaultDrmSessionManager implements DrmSessionManager {
     }
   }
 
-  private DefaultDrmSession createAndAcquireSessionWithRetry(
-      @Nullable List<SchemeData> schemeDatas,
-      boolean isPlaceholderSession,
-      DrmSessionEventListener.@Nullable EventDispatcher eventDispatcher,
-      boolean shouldReleasePreacquiredSessionsBeforeRetrying) {
-    DefaultDrmSession session =
-        createAndAcquireSession(schemeDatas, isPlaceholderSession, eventDispatcher);
-    // If we're short on DRM session resources, first try eagerly releasing all our keepalive
-    // sessions and then retry the acquisition.
-    if (acquisitionFailedIndicatingResourceShortage(session) && !keepaliveSessions.isEmpty()) {
-      releaseAllKeepaliveSessions();
-      undoAcquisition(session, eventDispatcher);
-      session = createAndAcquireSession(schemeDatas, isPlaceholderSession, eventDispatcher);
-    }
-
-    // If the acquisition failed again due to continued resource shortage, and
-    // shouldReleasePreacquiredSessionsBeforeRetrying is true, try releasing all pre-acquired
-    // sessions and then retry the acquisition.
-    if (acquisitionFailedIndicatingResourceShortage(session)
-        && shouldReleasePreacquiredSessionsBeforeRetrying
-        && !preacquiredSessionReferences.isEmpty()) {
-      releaseAllPreacquiredSessions();
-      if (!keepaliveSessions.isEmpty()) {
-        // Some preacquired sessions released above are now in their keepalive timeout phase. We
-        // release the keepalive references immediately.
-        releaseAllKeepaliveSessions();
-      }
-      undoAcquisition(session, eventDispatcher);
-      session = createAndAcquireSession(schemeDatas, isPlaceholderSession, eventDispatcher);
-    }
-    return session;
-  }
-
-  private static boolean acquisitionFailedIndicatingResourceShortage(DrmSession session) {
-    if (session.getState() != DrmSession.STATE_ERROR) {
-      return false;
-    }
-    @Nullable Throwable cause = checkNotNull(session.getError()).getCause();
-    return cause instanceof ResourceBusyException
-        || DrmUtil.isFailureToConstructResourceBusyException(cause);
-  }
-
-  /**
-   * Undoes the acquisitions from {@link #createAndAcquireSession(List, boolean,
-   * DrmSessionEventListener.EventDispatcher)}.
-   */
-  private void undoAcquisition(
-      DrmSession session, DrmSessionEventListener.@Nullable EventDispatcher eventDispatcher) {
-    session.release(eventDispatcher);
-    if (sessionKeepaliveMs != C.TIME_UNSET) {
-      session.release(/* eventDispatcher= */ null);
-    }
-  }
-
   private void releaseAllKeepaliveSessions() {
     // Make a local copy, because sessions are removed from this.keepaliveSessions during
     // release (via callback).
@@ -723,14 +668,21 @@ public class DefaultDrmSessionManager implements DrmSessionManager {
     }
   }
 
-  private void releaseAllPreacquiredSessions() {
+  @CanIgnoreReturnValue
+  @SuppressWarnings("ReferenceEquality") // Intentional check for session identity.
+  private boolean releaseAllPreacquiredSessions(@Nullable DefaultDrmSession excludedSession) {
+    boolean released = false;
     // Make a local copy, because sessions are removed from this.preacquiredSessionReferences
     // during release (via callback).
     ImmutableSet<PreacquiredSessionReference> preacquiredSessionReferences =
         ImmutableSet.copyOf(this.preacquiredSessionReferences);
     for (PreacquiredSessionReference preacquiredSessionReference : preacquiredSessionReferences) {
-      preacquiredSessionReference.release();
+      if (excludedSession == null || preacquiredSessionReference.session != excludedSession) {
+        preacquiredSessionReference.release();
+        released = true;
+      }
     }
+    return released;
   }
 
   /**
@@ -743,7 +695,8 @@ public class DefaultDrmSessionManager implements DrmSessionManager {
   private DefaultDrmSession createAndAcquireSession(
       @Nullable List<SchemeData> schemeDatas,
       boolean isPlaceholderSession,
-      DrmSessionEventListener.@Nullable EventDispatcher eventDispatcher) {
+      DrmSessionEventListener.@Nullable EventDispatcher eventDispatcher,
+      boolean isPreacquisition) {
     checkNotNull(exoMediaDrm);
     // Placeholder sessions should always play clear samples without keys.
     boolean playClearSamplesWithoutKeys = this.playClearSamplesWithoutKeys | isPlaceholderSession;
@@ -752,6 +705,7 @@ public class DefaultDrmSessionManager implements DrmSessionManager {
             uuid,
             exoMediaDrm,
             /* provisioningManager= */ provisioningManagerImpl,
+            resourceShortageHandler,
             referenceCountListener,
             schemeDatas,
             mode,
@@ -763,6 +717,11 @@ public class DefaultDrmSessionManager implements DrmSessionManager {
             checkNotNull(playbackLooper),
             loadErrorHandlingPolicy,
             checkNotNull(playerId));
+    if (!isPreacquisition) {
+      // Register before acquire() so synchronous ResourceBusyException retries can reclaim
+      // preacquired sessions.
+      resourceShortageHandler.onSessionAcquired(session);
+    }
     // Acquire the session once on behalf of the caller to DrmSessionManager - this is the
     // reference 'assigned' to the caller which they're responsible for releasing. Do this first,
     // to ensure that eventDispatcher receives all events related to the initial
@@ -885,7 +844,7 @@ public class DefaultDrmSessionManager implements DrmSessionManager {
     }
 
     @Override
-    public void onProvisionError(Exception error, boolean thrownByExoMediaDrm) {
+    public void onProvisionError(Throwable error, boolean thrownByExoMediaDrm) {
       provisioningSession = null;
       ImmutableList<DefaultDrmSession> sessionsToNotify =
           ImmutableList.copyOf(sessionsAwaitingProvisioning);
@@ -910,6 +869,39 @@ public class DefaultDrmSessionManager implements DrmSessionManager {
     }
   }
 
+  private class ResourceShortageHandlerImpl implements DefaultDrmSession.ResourceShortageHandler {
+
+    private final Set<DefaultDrmSession> activelyAcquiredSessions;
+
+    private ResourceShortageHandlerImpl() {
+      activelyAcquiredSessions = Sets.newIdentityHashSet();
+    }
+
+    @Override
+    public boolean tryReclaimResources(DefaultDrmSession session) {
+      checkState(!keepaliveSessions.contains(session));
+      if (!keepaliveSessions.isEmpty()) {
+        releaseAllKeepaliveSessions();
+        return true;
+      }
+      if (!activelyAcquiredSessions.contains(session)
+          || !releaseAllPreacquiredSessions(/* excludedSession= */ session)) {
+        return false;
+      }
+      // Some preacquired sessions released above may now be in their keepalive timeout phase.
+      releaseAllKeepaliveSessions();
+      return true;
+    }
+
+    private void onSessionAcquired(DefaultDrmSession session) {
+      activelyAcquiredSessions.add(session);
+    }
+
+    private void onSessionFullyReleased(DefaultDrmSession session) {
+      activelyAcquiredSessions.remove(session);
+    }
+  }
+
   private class ReferenceCountListenerImpl implements DefaultDrmSession.ReferenceCountListener {
 
     @Override
@@ -924,15 +916,22 @@ public class DefaultDrmSessionManager implements DrmSessionManager {
     @Override
     public void onReferenceCountDecremented(DefaultDrmSession session, int newReferenceCount) {
       if (newReferenceCount == 1 && prepareCallsCount > 0 && sessionKeepaliveMs != C.TIME_UNSET) {
-        // Only the internal keep-alive reference remains, so we can start the timeout. We only
-        // do this if the manager isn't released, because a released manager has already released
-        // all its internal session keep-alive references.
-        keepaliveSessions.add(session);
-        checkNotNull(playbackHandler)
-            .postAtTime(
-                () -> session.release(/* eventDispatcher= */ null),
-                session,
-                /* uptimeMillis= */ SystemClock.uptimeMillis() + sessionKeepaliveMs);
+        if (session.getState() == DrmSession.STATE_OPENED
+            || session.getState() == DrmSession.STATE_OPENED_WITH_KEYS) {
+          // Only the internal keep-alive reference remains, so we can start the timeout. We only
+          // do this if the manager isn't released, because a released manager has already released
+          // all its internal session keep-alive references.
+          keepaliveSessions.add(session);
+          checkNotNull(playbackHandler)
+              .postAtTime(
+                  () -> session.release(/* eventDispatcher= */ null),
+                  session,
+                  /* uptimeMillis= */ SystemClock.uptimeMillis() + sessionKeepaliveMs);
+        } else {
+          // Only keep already-opened sessions alive; release unopened or failed sessions
+          // immediately.
+          session.release(/* eventDispatcher= */ null);
+        }
       } else if (newReferenceCount == 0) {
         // This session is fully released.
         sessions.remove(session);
@@ -943,6 +942,7 @@ public class DefaultDrmSessionManager implements DrmSessionManager {
           noMultiSessionDrmSession = null;
         }
         provisioningManagerImpl.onSessionFullyReleased(session);
+        resourceShortageHandler.onSessionFullyReleased(session);
         if (sessionKeepaliveMs != C.TIME_UNSET) {
           checkNotNull(playbackHandler).removeCallbacksAndMessages(session);
           keepaliveSessions.remove(session);
@@ -1007,7 +1007,7 @@ public class DefaultDrmSessionManager implements DrmSessionManager {
                     checkNotNull(playbackLooper),
                     eventDispatcher,
                     format,
-                    /* shouldReleasePreacquiredSessionsBeforeRetrying= */ false);
+                    /* isPreacquisition= */ true);
             preacquiredSessionReferences.add(this);
           });
     }

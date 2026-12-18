@@ -34,6 +34,7 @@ dependencies {
   testImplementation(libs.mockito.core)
   testImplementation(libs.androidx.test.core)
   testImplementation(libs.androidx.test.ext.junit)
+  testImplementation(libs.kotlin.test)
   testImplementation(libs.truth)
   testImplementation(libs.okhttp.mockwebserver)
   testImplementation(libs.robolectric)

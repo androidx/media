@@ -1008,6 +1008,80 @@ public final class LegacyConversionsTest {
   }
 
   @Test
+  public void convertToRootHints_emptyExtras_omitsLegacyKeys() {
+    MediaLibraryService.LibraryParams param =
+        new MediaLibraryService.LibraryParams.Builder().build();
+
+    Bundle rootHints = LegacyConversions.convertToRootHints(param);
+
+    assertThat(rootHints.containsKey(MediaBrowserService.BrowserRoot.EXTRA_RECENT)).isFalse();
+    assertThat(rootHints.containsKey(MediaBrowserService.BrowserRoot.EXTRA_OFFLINE)).isFalse();
+    assertThat(rootHints.containsKey(MediaBrowserService.BrowserRoot.EXTRA_SUGGESTED)).isFalse();
+  }
+
+  @Test
+  public void convertToRootHints_legacyKeysInExtrasWithFalseParams_removesLegacyKeysOnly() {
+    Bundle extras = new Bundle();
+    extras.putString("key", "value");
+    extras.putBoolean(MediaBrowserService.BrowserRoot.EXTRA_RECENT, true);
+    extras.putBoolean(MediaBrowserService.BrowserRoot.EXTRA_OFFLINE, true);
+    extras.putBoolean(MediaBrowserService.BrowserRoot.EXTRA_SUGGESTED, true);
+    MediaLibraryService.LibraryParams param =
+        new MediaLibraryService.LibraryParams.Builder().setExtras(extras).build();
+
+    Bundle rootHints = LegacyConversions.convertToRootHints(param);
+
+    assertThat(rootHints.getString("key")).isEqualTo("value");
+    assertThat(rootHints.containsKey(MediaBrowserService.BrowserRoot.EXTRA_RECENT)).isFalse();
+    assertThat(rootHints.containsKey(MediaBrowserService.BrowserRoot.EXTRA_OFFLINE)).isFalse();
+    assertThat(rootHints.containsKey(MediaBrowserService.BrowserRoot.EXTRA_SUGGESTED)).isFalse();
+  }
+
+  @Test
+  public void convertToLibraryParams_falseLegacyKeys_removedFromExtrasWithoutMutatingInput() {
+    Bundle rootHints = new Bundle();
+    rootHints.putString("key", "value");
+    rootHints.putBoolean(MediaBrowserService.BrowserRoot.EXTRA_RECENT, false);
+    rootHints.putBoolean(MediaBrowserService.BrowserRoot.EXTRA_OFFLINE, false);
+    rootHints.putBoolean(MediaBrowserService.BrowserRoot.EXTRA_SUGGESTED, false);
+    rootHints.putInt(BROWSER_ROOT_HINTS_KEY_ROOT_CHILDREN_SUPPORTED_FLAGS, FLAG_BROWSABLE);
+
+    MediaLibraryService.LibraryParams params =
+        LegacyConversions.convertToLibraryParams(context, rootHints);
+
+    assertThat(params.isRecent).isFalse();
+    assertThat(params.isOffline).isFalse();
+    assertThat(params.isSuggested).isFalse();
+    assertThat(params.extras.getString("key")).isEqualTo("value");
+    assertThat(params.extras.containsKey(MediaBrowserService.BrowserRoot.EXTRA_RECENT)).isFalse();
+    assertThat(params.extras.containsKey(MediaBrowserService.BrowserRoot.EXTRA_OFFLINE)).isFalse();
+    assertThat(params.extras.containsKey(MediaBrowserService.BrowserRoot.EXTRA_SUGGESTED))
+        .isFalse();
+    assertThat(rootHints.keySet())
+        .containsExactly(
+            "key",
+            MediaBrowserService.BrowserRoot.EXTRA_RECENT,
+            MediaBrowserService.BrowserRoot.EXTRA_OFFLINE,
+            MediaBrowserService.BrowserRoot.EXTRA_SUGGESTED,
+            BROWSER_ROOT_HINTS_KEY_ROOT_CHILDREN_SUPPORTED_FLAGS);
+  }
+
+  @Test
+  public void convertToLibraryParams_trueLegacyKeys_keptInExtras() {
+    Bundle rootHints = new Bundle();
+    rootHints.putBoolean(MediaBrowserService.BrowserRoot.EXTRA_RECENT, true);
+    rootHints.putBoolean(MediaBrowserService.BrowserRoot.EXTRA_OFFLINE, true);
+    rootHints.putBoolean(MediaBrowserService.BrowserRoot.EXTRA_SUGGESTED, true);
+
+    MediaLibraryService.LibraryParams params =
+        LegacyConversions.convertToLibraryParams(context, rootHints);
+
+    assertThat(params.extras.getBoolean(MediaBrowserService.BrowserRoot.EXTRA_RECENT)).isTrue();
+    assertThat(params.extras.getBoolean(MediaBrowserService.BrowserRoot.EXTRA_OFFLINE)).isTrue();
+    assertThat(params.extras.getBoolean(MediaBrowserService.BrowserRoot.EXTRA_SUGGESTED)).isTrue();
+  }
+
+  @Test
   public void convertToSessionCommands_withCustomAction_containsCustomAction() {
     PlaybackStateCompat playbackState =
         new PlaybackStateCompat.Builder()

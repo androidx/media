@@ -24,13 +24,16 @@ import static java.lang.Math.min;
 
 import android.net.TrafficStats;
 import android.net.Uri;
+import android.text.TextUtils;
 import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.C;
+import androidx.media3.common.Flags;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.util.Log;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
 import androidx.media3.datasource.DataSpec.HttpMethod;
+import androidx.media3.datasource.RedirectedUriCache.PermanentRedirectTracker;
 import com.google.common.base.Predicate;
 import com.google.common.collect.ForwardingMap;
 import com.google.common.collect.ImmutableMap;
@@ -257,7 +260,9 @@ public class DefaultHttpDataSource extends BaseDataSource implements HttpDataSou
      *       for CDN steering or failover.
      * </ul>
      *
-     * <p>The default is {@code false}.
+     * <p>The default is {@code false}. Even when {@code false}, cacheable permanent redirects
+     * ({@code 301} and {@code 308}) are reused when {@link
+     * Flags#FLAG_REUSE_PERMANENT_REDIRECTED_URI} is enabled.
      *
      * @param reuseRedirectedUri Whether to reuse the resolved redirected {@link Uri} on consecutive
      *     {@code GET}/{@code HEAD} requests for the same {@link Uri}.
@@ -312,11 +317,13 @@ public class DefaultHttpDataSource extends BaseDataSource implements HttpDataSou
   private final @Nullable Predicate<String> contentTypePredicate;
   private final boolean keepPostFor302Redirects;
   private final RedirectedUriCache redirectedUriCache;
+  private final UnexpectedEndOfInputTracker unexpectedEndOfInputTracker;
 
   private @Nullable DataSpec dataSpec;
   private @Nullable HttpURLConnection connection;
   private @Nullable InputStream inputStream;
   private boolean transferStarted;
+
   private int responseCode;
   private long bytesToRead;
   private long bytesRead;
@@ -347,6 +354,7 @@ public class DefaultHttpDataSource extends BaseDataSource implements HttpDataSou
     this.requestProperties = new RequestProperties();
     this.keepPostFor302Redirects = keepPostFor302Redirects;
     this.redirectedUriCache = new RedirectedUriCache(reuseRedirectedUri);
+    this.unexpectedEndOfInputTracker = new UnexpectedEndOfInputTracker(TAG);
   }
 
   @UnstableApi
@@ -421,16 +429,20 @@ public class DefaultHttpDataSource extends BaseDataSource implements HttpDataSou
     this.dataSpec = dataSpec;
     bytesRead = 0;
     bytesToRead = 0;
+    unexpectedEndOfInputTracker.reset();
     transferInitializing(dataSpec);
 
     Map<String, String> requestHeaders = buildRequestHeaders(dataSpec);
     Uri requestUri = redirectedUriCache.prepareOpen(dataSpec, requestHeaders);
+    @Nullable PermanentRedirectTracker permanentRedirectTracker =
+        redirectedUriCache.createPermanentRedirectTracker(dataSpec);
 
     String responseMessage;
     HttpURLConnection connection;
     try {
       TrafficStats.setThreadStatsTag((int) getCurrentThreadId());
-      this.connection = makeConnection(dataSpec, requestUri, requestHeaders);
+      this.connection =
+          makeConnection(dataSpec, requestUri, requestHeaders, permanentRedirectTracker);
       connection = this.connection;
       responseCode = connection.getResponseCode();
       responseMessage = connection.getResponseMessage();
@@ -447,7 +459,8 @@ public class DefaultHttpDataSource extends BaseDataSource implements HttpDataSou
         long documentSize =
             HttpUtil.getDocumentSize(connection.getHeaderField(HttpHeaders.CONTENT_RANGE));
         if (dataSpec.position == documentSize) {
-          redirectedUriCache.onOpenSuccess(dataSpec, getResolvedUrl(connection));
+          redirectedUriCache.onOpenSuccess(
+              dataSpec, getResolvedUrl(connection), permanentRedirectTracker);
           transferStarted = true;
           transferStarted(dataSpec);
           return dataSpec.length != C.LENGTH_UNSET ? dataSpec.length : 0;
@@ -491,16 +504,23 @@ public class DefaultHttpDataSource extends BaseDataSource implements HttpDataSou
     // Determine the length of the data to be read, after skipping.
     boolean isCompressed = isCompressed(connection);
     if (!isCompressed) {
+      long contentLength =
+          HttpUtil.getContentLength(
+              connection.getHeaderField(HttpHeaders.CONTENT_LENGTH),
+              connection.getHeaderField(HttpHeaders.CONTENT_RANGE));
       if (dataSpec.length != C.LENGTH_UNSET) {
         bytesToRead = dataSpec.length;
       } else {
-        long contentLength =
-            HttpUtil.getContentLength(
-                connection.getHeaderField(HttpHeaders.CONTENT_LENGTH),
-                connection.getHeaderField(HttpHeaders.CONTENT_RANGE));
         bytesToRead =
             contentLength != C.LENGTH_UNSET ? (contentLength - bytesToSkip) : C.LENGTH_UNSET;
       }
+      unexpectedEndOfInputTracker.onOpen(
+          dataSpec,
+          responseCode,
+          contentLength,
+          bytesToSkip,
+          /* hasTransferEncoding= */ connection.getHeaderField(HttpHeaders.TRANSFER_ENCODING)
+              != null);
     } else {
       // Gzip is enabled. If the server opts to use gzip then the content length in the response
       // will be that of the compressed data, which isn't what we want. Always use the dataSpec
@@ -540,7 +560,8 @@ public class DefaultHttpDataSource extends BaseDataSource implements HttpDataSou
           HttpDataSourceException.TYPE_OPEN);
     }
 
-    redirectedUriCache.onOpenSuccess(dataSpec, getResolvedUrl(connection));
+    redirectedUriCache.onOpenSuccess(
+        dataSpec, getResolvedUrl(connection), permanentRedirectTracker);
 
     return bytesToRead;
   }
@@ -581,6 +602,7 @@ public class DefaultHttpDataSource extends BaseDataSource implements HttpDataSou
         transferEnded();
       }
       redirectedUriCache.onClose();
+      unexpectedEndOfInputTracker.reset();
       connection = null;
       dataSpec = null;
       TrafficStats.clearThreadStatsTag();
@@ -599,7 +621,11 @@ public class DefaultHttpDataSource extends BaseDataSource implements HttpDataSou
 
   /** Establishes a connection, following redirects to do so where permitted. */
   private HttpURLConnection makeConnection(
-      DataSpec dataSpec, Uri requestUri, Map<String, String> requestHeaders) throws IOException {
+      DataSpec dataSpec,
+      Uri requestUri,
+      Map<String, String> requestHeaders,
+      @Nullable PermanentRedirectTracker permanentRedirectTracker)
+      throws IOException {
     URL url = new URL(requestUri.toString());
     @HttpMethod int httpMethod = dataSpec.httpMethod;
     byte @Nullable [] httpBody = dataSpec.httpBody;
@@ -607,11 +633,15 @@ public class DefaultHttpDataSource extends BaseDataSource implements HttpDataSou
     long length = dataSpec.length;
     boolean allowGzip = dataSpec.isFlagSet(DataSpec.FLAG_ALLOW_GZIP);
 
-    if (!allowCrossProtocolRedirects
-        && !crossProtocolRedirectsForceOriginal
-        && !keepPostFor302Redirects) {
-      // HttpURLConnection disallows cross-protocol redirects, but otherwise performs redirection
-      // automatically. This is the behavior we want, so use it.
+    boolean useDefaultRedirectPolicy =
+        !allowCrossProtocolRedirects
+            && !crossProtocolRedirectsForceOriginal
+            && !keepPostFor302Redirects;
+    if (useDefaultRedirectPolicy
+        && (permanentRedirectTracker == null
+            || RedirectedUriCache.hasSensitiveCrossOriginHeaders(requestHeaders))) {
+      // HttpURLConnection disallows cross-protocol redirects and strips Authorization headers on
+      // cross-origin redirects, which is the behavior we want.
       return makeConnection(
           url,
           httpMethod,
@@ -623,8 +653,8 @@ public class DefaultHttpDataSource extends BaseDataSource implements HttpDataSou
           requestHeaders);
     }
 
-    // We need to handle redirects ourselves to allow cross-protocol redirects or to keep the POST
-    // request method for 302.
+    // We need to handle redirects ourselves to allow cross-protocol redirects, keep the POST
+    // request method for 302, or inspect permanent redirect headers.
     int redirectCount = 0;
     while (redirectCount++ <= MAX_REDIRECTS) {
       HttpURLConnection connection =
@@ -646,8 +676,26 @@ public class DefaultHttpDataSource extends BaseDataSource implements HttpDataSou
               || responseCode == HttpURLConnection.HTTP_SEE_OTHER
               || responseCode == HTTP_STATUS_TEMPORARY_REDIRECT
               || responseCode == HTTP_STATUS_PERMANENT_REDIRECT)) {
+        URL nextUrl;
+        try {
+          nextUrl = handleRedirect(url, location, dataSpec);
+        } catch (HttpDataSourceException e) {
+          if (useDefaultRedirectPolicy) {
+            return connection;
+          }
+          connection.disconnect();
+          throw e;
+        }
+        if (useDefaultRedirectPolicy && TextUtils.isEmpty(nextUrl.getHost())) {
+          return connection;
+        }
+        @Nullable Map<String, List<String>> responseHeaders =
+            permanentRedirectTracker != null ? connection.getHeaderFields() : null;
         connection.disconnect();
-        url = handleRedirect(url, location, dataSpec);
+        if (permanentRedirectTracker != null && responseHeaders != null) {
+          permanentRedirectTracker.onRedirect(responseCode, responseHeaders, nextUrl.toString());
+        }
+        url = nextUrl;
       } else if (httpMethod == DataSpec.HTTP_METHOD_POST
           && (responseCode == HttpURLConnection.HTTP_MULT_CHOICE
               || responseCode == HttpURLConnection.HTTP_MOVED_PERM
@@ -862,6 +910,7 @@ public class DefaultHttpDataSource extends BaseDataSource implements HttpDataSou
 
     int read = castNonNull(inputStream).read(buffer, offset, readLength);
     if (read == -1) {
+      unexpectedEndOfInputTracker.onEndOfInput(bytesRead);
       return C.RESULT_END_OF_INPUT;
     }
 

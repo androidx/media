@@ -21,6 +21,7 @@ import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
 import static java.lang.Math.abs;
 import static java.lang.Math.max;
+import static java.lang.Math.min;
 import static java.nio.ByteOrder.BIG_ENDIAN;
 import static java.nio.ByteOrder.LITTLE_ENDIAN;
 
@@ -63,6 +64,7 @@ import androidx.media3.extractor.metadata.Chapter;
 import androidx.media3.extractor.text.vobsub.VobsubParser;
 import com.google.common.base.Joiner;
 import com.google.common.collect.ImmutableList;
+import com.google.common.math.LongMath;
 import com.google.common.primitives.ImmutableLongArray;
 import com.google.common.primitives.Ints;
 import java.math.RoundingMode;
@@ -130,11 +132,11 @@ public final class BoxParser {
   private static final int MAX_GAPLESS_TRIM_SIZE_SAMPLES = 4;
 
   /**
-   * A small tolerance for comparing track durations, in timescale units. This is to account for
-   * small rounding errors that can be introduced when scaling edit list durations from the movie
-   * timescale to the track timescale.
+   * The minimum tolerance for comparing track durations, in track timescale units, to account for
+   * small rounding errors when scaling edit list durations from the movie timescale to the track
+   * timescale.
    */
-  private static final int EDIT_LIST_DURATION_TOLERANCE_TIMESCALE_UNITS = 2;
+  private static final int MIN_EDIT_LIST_DURATION_TOLERANCE_TIMESCALE_UNITS = 2;
 
   /** The magic signature for an Opus Identification header, as defined in RFC-7845. */
   private static final byte[] opusMagic = Util.getUtf8Bytes("OpusHead");
@@ -215,12 +217,18 @@ public final class BoxParser {
    */
   public static Metadata parseUdta(LeafBox udtaBox, boolean ignoreArtwork) {
     ParsableByteArray udtaData = udtaBox.data;
+    if (udtaData.limit() < Mp4Box.HEADER_SIZE) {
+      return new Metadata();
+    }
     udtaData.setPosition(Mp4Box.HEADER_SIZE);
     Metadata metadata = new Metadata();
     while (udtaData.bytesLeft() >= Mp4Box.HEADER_SIZE) {
       int atomPosition = udtaData.getPosition();
       int atomSize = udtaData.readInt();
       int atomType = udtaData.readInt();
+      if (atomSize < Mp4Box.HEADER_SIZE || atomSize - Mp4Box.HEADER_SIZE > udtaData.bytesLeft()) {
+        break;
+      }
       if (atomType == Mp4Box.TYPE_meta) {
         udtaData.setPosition(atomPosition);
         metadata =
@@ -232,9 +240,11 @@ public final class BoxParser {
             metadata.copyWithAppendedEntriesFrom(
                 SmtaAtomUtil.parseSmta(udtaData, atomPosition + atomSize));
       } else if (atomType == Mp4Box.TYPE_xyz) {
-        metadata = metadata.copyWithAppendedEntriesFrom(parseXyz(udtaData));
+        metadata =
+            metadata.copyWithAppendedEntriesFrom(parseXyz(udtaData, atomPosition + atomSize));
       } else if (atomType == Mp4Box.TYPE_chpl) {
-        metadata = metadata.copyWithAppendedEntriesFrom(parseChpl(udtaData));
+        metadata =
+            metadata.copyWithAppendedEntriesFrom(parseChpl(udtaData, atomPosition + atomSize));
       }
       udtaData.setPosition(atomPosition + atomSize);
     }
@@ -511,17 +521,7 @@ public final class BoxParser {
 
     int sampleCount = sampleSizeBox.getSampleCount();
     if (sampleCount == 0) {
-      return new TrackSampleTable(
-          track,
-          /* offsets= */ new long[0],
-          /* sizes= */ new int[0],
-          /* maximumSize= */ 0,
-          /* timestampsUs= */ new long[0],
-          /* flags= */ new int[0],
-          /* syncSampleIndices= */ new int[0],
-          /* hasOnlySyncSamples= */ false,
-          /* durationUs= */ 0,
-          /* sampleCount= */ 0);
+      return createEmptyTrackSampleTable(track);
     }
 
     if (track.type == C.TRACK_TYPE_VIDEO && track.mediaDurationUs > 0) {
@@ -621,7 +621,18 @@ public final class BoxParser {
       duration = rechunkedResults.duration;
       totalSize = rechunkedResults.totalSize;
       sampleCount = rechunkedResults.offsets.length;
+      if (sampleCount == 0) {
+        return createEmptyTrackSampleTable(track);
+      }
     } else {
+      long chunkTableSampleCount = chunkIterator.getSampleCount();
+      if (chunkTableSampleCount < sampleCount) {
+        Log.w(TAG, "Unexpected end of chunk data");
+        sampleCount = (int) chunkTableSampleCount;
+      }
+      if (sampleCount == 0) {
+        return createEmptyTrackSampleTable(track);
+      }
       offsets = omitTrackSampleTable ? new long[0] : new long[sampleCount];
       sizes = omitTrackSampleTable ? new int[0] : new int[sampleCount];
       timestamps = omitTrackSampleTable ? new long[0] : new long[sampleCount];
@@ -631,21 +642,10 @@ public final class BoxParser {
 
       for (int i = 0; i < sampleCount; i++) {
         // Advance to the next chunk if necessary.
-        boolean chunkDataComplete = true;
-        while (remainingSamplesInChunk == 0 && (chunkDataComplete = chunkIterator.moveNext())) {
+        while (remainingSamplesInChunk == 0) {
+          checkState(chunkIterator.moveNext());
           offset = chunkIterator.offset;
           remainingSamplesInChunk = chunkIterator.numSamples;
-        }
-        if (!chunkDataComplete) {
-          Log.w(TAG, "Unexpected end of chunk data");
-          sampleCount = i;
-          if (!omitTrackSampleTable) {
-            offsets = Arrays.copyOf(offsets, sampleCount);
-            sizes = Arrays.copyOf(sizes, sampleCount);
-            timestamps = Arrays.copyOf(timestamps, sampleCount);
-            flags = Arrays.copyOf(flags, sampleCount);
-          }
-          break;
         }
 
         // Add on the timestamp offset if ctts is present.
@@ -814,6 +814,8 @@ public final class BoxParser {
 
     if (track.editListDurations.length() == 1
         && track.type == C.TRACK_TYPE_AUDIO
+        && track.format.sampleRate > 0
+        && track.movieTimescale > 0
         && timestamps.length >= 2) {
       long editStartTime = checkNotNull(track.editListMediaTimes).get(0);
       long editEndTime =
@@ -838,10 +840,12 @@ public final class BoxParser {
           isLastAacSampleShortened
               ? timestamps[timestamps.length - 1] + previousSampleDuration
               : duration;
-      if (canApplyEditWithGaplessInfo(timestamps, decodedDuration, editStartTime, editEndTime)) {
+      long movieTimescaleUnit = Util.scaleLargeTimestamp(1, track.timescale, track.movieTimescale);
+      long editEndTolerance =
+          max(MIN_EDIT_LIST_DURATION_TOLERANCE_TIMESCALE_UNITS, movieTimescaleUnit);
+      if (canApplyEditWithGaplessInfo(
+          timestamps, decodedDuration, editStartTime, editEndTime, editEndTolerance)) {
         long paddingTimeUnits;
-        long movieTimescaleUnit =
-            Util.scaleLargeTimestamp(1, track.timescale, track.movieTimescale);
         if (isLastAacSampleShortened && abs(editEndTime - duration) <= max(1, movieTimescaleUnit)) {
           // The edit ends at the shortened stts duration to within the precision of the movie
           // timescale, so the shortened stts entry gives the padding exactly.
@@ -1042,14 +1046,37 @@ public final class BoxParser {
         editedOffsets.length);
   }
 
+  private static TrackSampleTable createEmptyTrackSampleTable(Track track) {
+    return new TrackSampleTable(
+        track,
+        /* offsets= */ new long[0],
+        /* sizes= */ new int[0],
+        /* maximumSize= */ 0,
+        /* timestampsUs= */ new long[0],
+        /* flags= */ new int[0],
+        /* syncSampleIndices= */ new int[0],
+        /* hasOnlySyncSamples= */ false,
+        /* durationUs= */ 0,
+        /* sampleCount= */ 0);
+  }
+
   private static @Nullable Metadata parseUdtaMeta(
       ParsableByteArray meta, int limit, boolean ignoreArtwork) {
+    // Minimum valid meta box: 8-byte box header + 8 bytes inspected by
+    // maybeSkipRemainingMetaBoxHeaderBytes.
+    if (limit - meta.getPosition() < Mp4Box.HEADER_SIZE + 8) {
+      return null;
+    }
     meta.skipBytes(Mp4Box.HEADER_SIZE);
     maybeSkipRemainingMetaBoxHeaderBytes(meta);
-    while (meta.getPosition() < limit) {
+    while (limit - meta.getPosition() >= Mp4Box.HEADER_SIZE) {
       int atomPosition = meta.getPosition();
       int atomSize = meta.readInt();
       int atomType = meta.readInt();
+      if (atomSize < Mp4Box.HEADER_SIZE
+          || atomSize - Mp4Box.HEADER_SIZE > limit - meta.getPosition()) {
+        break;
+      }
       if (atomType == Mp4Box.TYPE_ilst) {
         meta.setPosition(atomPosition);
         return parseIlst(meta, atomPosition + atomSize, ignoreArtwork);
@@ -1063,8 +1090,8 @@ public final class BoxParser {
       ParsableByteArray ilst, int limit, boolean ignoreArtwork) {
     ilst.skipBytes(Mp4Box.HEADER_SIZE);
     ArrayList<Metadata.Entry> entries = new ArrayList<>();
-    while (ilst.getPosition() < limit) {
-      Metadata.@Nullable Entry entry = MetadataUtil.parseIlstElement(ilst, ignoreArtwork);
+    while (limit - ilst.getPosition() >= 4) {
+      Metadata.@Nullable Entry entry = MetadataUtil.parseIlstElement(ilst, limit, ignoreArtwork);
       if (entry != null) {
         entries.add(entry);
       }
@@ -1075,11 +1102,25 @@ public final class BoxParser {
   private static final Pattern XYZ_PATTERN =
       Pattern.compile("([+-][0-9.]+)([+-][0-9.]+)(?:([+-][0-9.]+))?(?:CRS[^/]*)?/.*");
 
-  /** Parses the location metadata from the xyz atom. */
+  /**
+   * Parses the location metadata from the xyz atom.
+   *
+   * @param xyzBox The {@link ParsableByteArray} positioned at the start of the xyz payload.
+   * @param limit The exclusive end position of the xyz atom within {@code xyzBox}.
+   * @return The parsed {@link Metadata}, or {@code null} if the atom is truncated or invalid.
+   */
   @VisibleForTesting
-  /* package */ static @Nullable Metadata parseXyz(ParsableByteArray xyzBox) {
-    int length = xyzBox.readShort();
+  /* package */ static @Nullable Metadata parseXyz(ParsableByteArray xyzBox, int limit) {
+    int endPosition = min(limit, xyzBox.limit());
+    if (endPosition < xyzBox.getPosition() || endPosition - xyzBox.getPosition() < 4) {
+      // Fewer bytes than 2 bytes length + 2 bytes language code.
+      return null;
+    }
+    int length = xyzBox.readUnsignedShort();
     xyzBox.skipBytes(2); // language code.
+    if (endPosition - xyzBox.getPosition() < length) {
+      return null;
+    }
     String location = xyzBox.readString(length);
     // The location string looks like "+35.1345-15.1020/" or "+37.7749-122.4194+15.0000/".
     Matcher matcher = XYZ_PATTERN.matcher(location);
@@ -1103,30 +1144,48 @@ public final class BoxParser {
     }
   }
 
-  /** Parses the Nero chapters from the chpl atom. */
-  /* package */ static @Nullable Metadata parseChpl(ParsableByteArray chplData) {
-    try {
-      chplData.skipBytes(5); // 1 byte version + 3 bytes flags + 1 byte reserved.
-      int chapterCount = chplData.readInt();
-      List<Metadata.Entry> chapters = new ArrayList<>();
-      for (int i = 0; i < chapterCount; i++) {
-        long startTimeMs = chplData.readLong() / 10000; // Start time in 100-nanoseconds resolution
-        if (startTimeMs < 0) {
-          startTimeMs = C.TIME_UNSET;
-        }
-        int titleLength = chplData.readUnsignedByte();
-        String title = chplData.readString(titleLength);
-        chapters.add(
-            new Chapter.Builder()
-                .setStartTimeMs(startTimeMs)
-                .setTitle(new Label(null, title))
-                .build());
-      }
-      return chapters.isEmpty() ? null : new Metadata(chapters);
-    } catch (IndexOutOfBoundsException e) {
-      // Invalid input.
+  /**
+   * Parses the Nero chapters from the chpl atom.
+   *
+   * @param chplData The {@link ParsableByteArray} positioned at the start of the chpl payload.
+   * @param limit The exclusive end position of the chpl atom within {@code chplData}.
+   * @return The parsed {@link Metadata}, or {@code null} if the atom is truncated or contains no
+   *     chapters.
+   */
+  @VisibleForTesting
+  /* package */ static @Nullable Metadata parseChpl(ParsableByteArray chplData, int limit) {
+    int endPosition = min(limit, chplData.limit());
+    if (endPosition < chplData.getPosition() || endPosition - chplData.getPosition() < 9) {
+      // Fewer bytes than 1 byte version + 3 bytes flags + 1 byte reserved + 4 bytes chapter count.
       return null;
     }
+    chplData.skipBytes(5); // 1 byte version + 3 bytes flags + 1 byte reserved.
+    int chapterCount = chplData.readInt();
+    if (chapterCount <= 0 || chapterCount > (endPosition - chplData.getPosition()) / 9) {
+      return null;
+    }
+    List<Metadata.Entry> chapters = new ArrayList<>();
+    for (int i = 0; i < chapterCount; i++) {
+      if (endPosition - chplData.getPosition() < 9) {
+        // Fewer bytes than 8 bytes start time + 1 byte title length.
+        return null;
+      }
+      long startTimeMs = chplData.readLong() / 10000; // Start time in 100-nanoseconds resolution
+      if (startTimeMs < 0) {
+        startTimeMs = C.TIME_UNSET;
+      }
+      int titleLength = chplData.readUnsignedByte();
+      if (endPosition - chplData.getPosition() < titleLength) {
+        return null;
+      }
+      String title = chplData.readString(titleLength);
+      chapters.add(
+          new Chapter.Builder()
+              .setStartTimeMs(startTimeMs)
+              .setTitle(new Label(null, title))
+              .build());
+    }
+    return new Metadata(chapters);
   }
 
   /**
@@ -2388,15 +2447,23 @@ public final class BoxParser {
     }
 
     @Nullable List<byte[]> initializationData = null;
+    byte @Nullable [] mpeghConfig = null;
+    byte @Nullable [] mpeghCompatibleProfileLevelSet = null;
     while (childPosition - position < size) {
       parent.setPosition(childPosition);
       int childAtomSize = parent.readInt();
       ExtractorUtil.checkContainerInput(childAtomSize > 0, "childAtomSize must be positive");
       int childAtomType = parent.readInt();
-      if (childAtomType == Mp4Box.TYPE_mhaC) {
+      if (childAtomType == Mp4Box.TYPE_mhaC && isMpeghMimeType(mimeType)) {
         // See ISO_IEC_23008-3;2022 MHADecoderConfigurationRecord
         // The header consists of: size (4), boxtype 'mhaC' (4), configurationVersion (1),
         // mpegh3daProfileLevelIndication (1), referenceChannelLayout (1), mpegh3daConfigLength (2).
+        int maxChildAtomSize =
+            min(size - (childPosition - position), parent.limit() - childPosition);
+        int childAtomBodySize = childAtomSize - Mp4Box.HEADER_SIZE;
+        ExtractorUtil.checkContainerInput(
+            childAtomSize <= maxChildAtomSize && childAtomBodySize >= 5,
+            "mhaC box is truncated: " + childAtomSize);
         parent.setPosition(childPosition + Mp4Box.HEADER_SIZE);
         parent.skipBytes(1); // configurationVersion
         int mpeghProfileLevelIndication = parent.readUnsignedByte();
@@ -2406,32 +2473,28 @@ public final class BoxParser {
                 ? String.format("mhm1.%02X", mpeghProfileLevelIndication)
                 : String.format("mha1.%02X", mpeghProfileLevelIndication);
         int mpegh3daConfigLength = parent.readUnsignedShort();
-        byte[] initializationDataBytes = new byte[mpegh3daConfigLength];
-        parent.readBytes(initializationDataBytes, 0, mpegh3daConfigLength);
-        // The mpegh3daConfig should always be the first entry in initializationData.
-        if (initializationData == null) {
-          initializationData = ImmutableList.of(initializationDataBytes);
-        } else {
-          // We assume that the mhaP box has been parsed before and so add the compatible profile
-          // level sets as the second entry.
-          initializationData = ImmutableList.of(initializationDataBytes, initializationData.get(0));
-        }
-      } else if (childAtomType == Mp4Box.TYPE_mhaP) {
+        ExtractorUtil.checkContainerInput(
+            mpegh3daConfigLength <= childAtomBodySize - 5,
+            "mhaC config length exceeds box size: " + mpegh3daConfigLength);
+        mpeghConfig = new byte[mpegh3daConfigLength];
+        parent.readBytes(mpeghConfig, 0, mpegh3daConfigLength);
+      } else if (childAtomType == Mp4Box.TYPE_mhaP && isMpeghMimeType(mimeType)) {
         // See ISO_IEC_23008-3;2022 MHAProfileAndLevelCompatibilitySetBox
         // The header consists of: size (4), boxtype 'mhaP' (4), numCompatibleSets (1).
+        int maxChildAtomSize =
+            min(size - (childPosition - position), parent.limit() - childPosition);
+        int childAtomBodySize = childAtomSize - Mp4Box.HEADER_SIZE;
+        ExtractorUtil.checkContainerInput(
+            childAtomSize <= maxChildAtomSize && childAtomBodySize >= 1,
+            "mhaP box is truncated: " + childAtomSize);
         parent.setPosition(childPosition + Mp4Box.HEADER_SIZE);
         int numCompatibleSets = parent.readUnsignedByte();
+        ExtractorUtil.checkContainerInput(
+            numCompatibleSets <= childAtomBodySize - 1,
+            "mhaP compatible sets count exceeds box size: " + numCompatibleSets);
         if (numCompatibleSets > 0) {
-          byte[] mpeghCompatibleProfileLevelSet = new byte[numCompatibleSets];
+          mpeghCompatibleProfileLevelSet = new byte[numCompatibleSets];
           parent.readBytes(mpeghCompatibleProfileLevelSet, 0, numCompatibleSets);
-          if (initializationData == null) {
-            initializationData = ImmutableList.of(mpeghCompatibleProfileLevelSet);
-          } else {
-            // We assume that the mhaC box has been parsed before and so add the compatible profile
-            // level sets as the second entry.
-            initializationData =
-                ImmutableList.of(initializationData.get(0), mpeghCompatibleProfileLevelSet);
-          }
         }
       } else if (childAtomType == Mp4Box.TYPE_esds
           || (isQuickTime && childAtomType == Mp4Box.TYPE_wave)) {
@@ -2580,6 +2643,19 @@ public final class BoxParser {
       childPosition += childAtomSize;
     }
 
+    if (isMpeghMimeType(mimeType)) {
+      if (mpeghCompatibleProfileLevelSet != null) {
+        // The mpegh3daConfig is always at index 0 (empty if absent) and compatible profile-level
+        // sets at index 1, matching MpeghReader.
+        initializationData =
+            ImmutableList.of(
+                mpeghConfig != null ? mpeghConfig : Util.EMPTY_BYTE_ARRAY,
+                mpeghCompatibleProfileLevelSet);
+      } else if (mpeghConfig != null) {
+        initializationData = ImmutableList.of(mpeghConfig);
+      }
+    }
+
     if (out.format == null && mimeType != null) {
       Format.Builder formatBuilder =
           new Format.Builder()
@@ -2606,6 +2682,11 @@ public final class BoxParser {
 
       out.format = formatBuilder.build();
     }
+  }
+
+  private static boolean isMpeghMimeType(@Nullable String mimeType) {
+    return Objects.equals(mimeType, MimeTypes.AUDIO_MPEGH_MHA1)
+        || Objects.equals(mimeType, MimeTypes.AUDIO_MPEGH_MHM1);
   }
 
   /**
@@ -2891,7 +2972,11 @@ public final class BoxParser {
 
   /** Returns whether it's possible to apply the specified edit using gapless playback info. */
   private static boolean canApplyEditWithGaplessInfo(
-      long[] timestamps, long duration, long editStartTime, long editEndTime) {
+      long[] timestamps,
+      long duration,
+      long editStartTime,
+      long editEndTime,
+      long durationTolerance) {
     int lastIndex = timestamps.length - 1;
     int latestDelayIndex = Util.constrainValue(MAX_GAPLESS_TRIM_SIZE_SAMPLES, 0, lastIndex);
     int earliestPaddingIndex =
@@ -2899,7 +2984,7 @@ public final class BoxParser {
     return timestamps[0] <= editStartTime
         && editStartTime < timestamps[latestDelayIndex]
         && timestamps[earliestPaddingIndex] < editEndTime
-        && editEndTime <= duration + EDIT_LIST_DURATION_TOLERANCE_TIMESCALE_UNITS;
+        && editEndTime <= LongMath.saturatedAdd(duration, durationTolerance);
   }
 
   private BoxParser() {
@@ -2929,10 +3014,64 @@ public final class BoxParser {
       this.chunkOffsetsAreLongs = chunkOffsetsAreLongs;
       chunkOffsets.setPosition(Mp4Box.FULL_HEADER_SIZE);
       length = chunkOffsets.readUnsignedIntToInt();
+      int chunkOffsetEntrySize = chunkOffsetsAreLongs ? Long.BYTES : Integer.BYTES;
+      if (length > chunkOffsets.bytesLeft() / chunkOffsetEntrySize) {
+        throw ParserException.createForMalformedContainer(
+            "Chunk offset entry_count ("
+                + length
+                + ") exceeds remaining box size ("
+                + chunkOffsets.bytesLeft()
+                + " bytes)",
+            /* cause= */ null);
+      }
       stsc.setPosition(Mp4Box.FULL_HEADER_SIZE);
       remainingSamplesPerChunkChanges = stsc.readUnsignedIntToInt();
-      ExtractorUtil.checkContainerInput(stsc.readInt() == 1, "first_chunk must be 1");
+      if (remainingSamplesPerChunkChanges > stsc.bytesLeft() / 12) {
+        throw ParserException.createForMalformedContainer(
+            "stsc entry_count ("
+                + remainingSamplesPerChunkChanges
+                + ") exceeds remaining box size ("
+                + stsc.bytesLeft()
+                + " bytes)",
+            /* cause= */ null);
+      }
+      if (length > 0) {
+        ExtractorUtil.checkContainerInput(
+            remainingSamplesPerChunkChanges > 0, "stsc box has no entries");
+        ExtractorUtil.checkContainerInput(stsc.readInt() == 1, "first_chunk must be 1");
+      }
       index = -1;
+    }
+
+    /** Returns the total number of samples described by the chunk table. */
+    private long getSampleCount() {
+      if (length == 0) {
+        return 0;
+      }
+      int savedPosition = stsc.getPosition();
+      try {
+        long totalSamples = 0;
+        int chunkIndex = 0;
+        int remainingChanges = remainingSamplesPerChunkChanges;
+        while (chunkIndex < length) {
+          int samplesPerChunk = stsc.readUnsignedIntToInt();
+          stsc.skipBytes(4); // Skip sample_description_index
+          remainingChanges--;
+          int nextChangeChunkIndex = length;
+          if (remainingChanges > 0) {
+            int nextIndex = stsc.readUnsignedIntToInt() - 1;
+            if (nextIndex > chunkIndex && nextIndex < length) {
+              nextChangeChunkIndex = nextIndex;
+            }
+          }
+          long runSamples = (long) (nextChangeChunkIndex - chunkIndex) * samplesPerChunk;
+          totalSamples = LongMath.saturatedAdd(totalSamples, runSamples);
+          chunkIndex = nextChangeChunkIndex;
+        }
+        return totalSamples;
+      } finally {
+        stsc.setPosition(savedPosition);
+      }
     }
 
     public boolean moveNext() {
@@ -3101,7 +3240,7 @@ public final class BoxParser {
     private final int sampleCount;
     private final ParsableByteArray data;
 
-    public StszSampleSizeBox(LeafBox stszAtom, Format trackFormat) {
+    public StszSampleSizeBox(LeafBox stszAtom, Format trackFormat) throws ParserException {
       data = stszAtom.data;
       data.setPosition(Mp4Box.FULL_HEADER_SIZE);
       int fixedSampleSize = data.readUnsignedIntToInt();
@@ -3122,6 +3261,16 @@ public final class BoxParser {
       }
       this.fixedSampleSize = fixedSampleSize == 0 ? C.LENGTH_UNSET : fixedSampleSize;
       sampleCount = data.readUnsignedIntToInt();
+      if (this.fixedSampleSize == C.LENGTH_UNSET
+          && sampleCount > data.bytesLeft() / Integer.BYTES) {
+        throw ParserException.createForMalformedContainer(
+            "stsz sample_count ("
+                + sampleCount
+                + ") exceeds remaining box size ("
+                + data.bytesLeft()
+                + " bytes)",
+            /* cause= */ null);
+      }
     }
 
     @Override
@@ -3151,11 +3300,28 @@ public final class BoxParser {
     private int sampleIndex;
     private int currentByte;
 
-    public Stz2SampleSizeBox(LeafBox stz2Atom) {
+    public Stz2SampleSizeBox(LeafBox stz2Atom) throws ParserException {
       data = stz2Atom.data;
       data.setPosition(Mp4Box.FULL_HEADER_SIZE);
       fieldSize = data.readUnsignedIntToInt() & 0x000000FF;
+      if (fieldSize != 4 && fieldSize != 8 && fieldSize != 16) {
+        throw ParserException.createForMalformedContainer(
+            "Invalid stz2 field_size: " + fieldSize, /* cause= */ null);
+      }
       sampleCount = data.readUnsignedIntToInt();
+      long maxSampleCount =
+          Util.scaleLargeValue(data.bytesLeft(), C.BITS_PER_BYTE, fieldSize, RoundingMode.FLOOR);
+      if (sampleCount > maxSampleCount) {
+        throw ParserException.createForMalformedContainer(
+            "stz2 sample_count ("
+                + sampleCount
+                + ") with field_size "
+                + fieldSize
+                + " exceeds remaining box size ("
+                + data.bytesLeft()
+                + " bytes)",
+            /* cause= */ null);
+      }
     }
 
     @Override

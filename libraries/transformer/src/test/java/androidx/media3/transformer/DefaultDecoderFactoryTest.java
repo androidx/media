@@ -27,6 +27,7 @@ import static android.media.MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10;
 import static androidx.media3.exoplayer.mediacodec.MediaCodecUtil.createCodecProfileLevel;
 import static androidx.media3.test.utils.robolectric.ShadowMediaCodecConfig.CODEC_INFO_AVC;
 import static androidx.media3.test.utils.robolectric.ShadowMediaCodecConfig.CODEC_INFO_HEVC;
+import static androidx.media3.transformer.DefaultDecoderFactory.KEY_EXYNOS_COMPRESSED_COLOR_FORMAT;
 import static androidx.media3.transformer.ExportException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED;
 import static androidx.test.core.app.ApplicationProvider.getApplicationContext;
 import static com.google.common.truth.Truth.assertThat;
@@ -64,6 +65,7 @@ import org.robolectric.RobolectricTestParameterInjector;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.MediaCodecInfoBuilder;
 import org.robolectric.shadows.ShadowMediaCodec;
+import org.robolectric.shadows.ShadowSystemProperties;
 
 /** Unit tests for {@link DefaultDecoderFactory}. */
 @RunWith(RobolectricTestParameterInjector.class)
@@ -93,6 +95,13 @@ public final class DefaultDecoderFactoryTest {
           MimeTypes.VIDEO_H264,
           ImmutableList.of(createCodecProfileLevel(AVCProfileHigh, AVCLevel51)),
           ImmutableList.of(CodecCapabilities.COLOR_FormatYUV420Flexible));
+
+  private static final CodecInfo CODEC_INFO_EXYNOS_AVC =
+      new CodecInfo(
+          /* codecName= */ "c2.exynos.h264.decoder",
+          CODEC_INFO_AVC.mimeType,
+          CODEC_INFO_AVC.profileLevels,
+          CODEC_INFO_AVC.colorFormats);
 
   private static final Format DOLBY_VISION_PROFILE_8_FORMAT =
       new Format.Builder()
@@ -151,6 +160,7 @@ public final class DefaultDecoderFactoryTest {
     }
     surface.release();
     surfaceTexture.release();
+    ShadowSystemProperties.reset();
   }
 
   @Test
@@ -487,6 +497,138 @@ public final class DefaultDecoderFactoryTest {
 
     assertThat(codec.getConfigurationMediaFormat().containsKey(MediaFormat.KEY_COLOR_FORMAT))
         .isFalse();
+  }
+
+  @Test
+  public void createForVideoDecoding_unsupportedPixelFormat_throwsIllegalArgumentException() {
+    Format format =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.VIDEO_H264)
+            .setWidth(1_920)
+            .setHeight(1_080)
+            .setPixelFormat(ImageFormat.YV12)
+            .build();
+    DefaultDecoderFactory decoderFactory = new DefaultDecoderFactory.Builder(context).build();
+
+    assertThrows(
+        IllegalArgumentException.class,
+        /* runnable= */ () ->
+            decoderFactory.createForVideoDecoding(
+                format, surface, /* requestSdrToneMapping= */ false, /* logSessionId= */ null));
+  }
+
+  @Test
+  @Config(sdk = 36)
+  public void createForVideoDecoding_exynosPrivatePreApi36Vendor_disablesSbwc(
+      @TestParameter({"1080", "2160"}) int height,
+      @TestParameter({"34", "202404"}) String vendorApiLevel)
+      throws Exception {
+    ShadowSystemProperties.override("ro.vendor.api_level", vendorApiLevel);
+
+    MediaFormat mediaFormat = decodeWithCodec(CODEC_INFO_EXYNOS_AVC, height, ImageFormat.PRIVATE);
+
+    assertThat(mediaFormat.getInteger(KEY_EXYNOS_COMPRESSED_COLOR_FORMAT)).isEqualTo(0);
+  }
+
+  @Test
+  @Config(sdk = 36)
+  public void createForVideoDecoding_exynosPrivateApi36Vendor_keepsSbwc(
+      @TestParameter({"202504", "0"}) String vendorApiLevel) throws Exception {
+    ShadowSystemProperties.override("ro.vendor.api_level", vendorApiLevel);
+
+    MediaFormat mediaFormat =
+        decodeWithCodec(CODEC_INFO_EXYNOS_AVC, /* height= */ 1_080, ImageFormat.PRIVATE);
+
+    assertThat(mediaFormat.containsKey(KEY_EXYNOS_COMPRESSED_COLOR_FORMAT)).isFalse();
+  }
+
+  @Test
+  @Config(sdk = 35)
+  public void createForVideoDecoding_exynosPrivateUnsetVendorApiLevel_usesSdkInt()
+      throws Exception {
+    MediaFormat mediaFormat =
+        decodeWithCodec(CODEC_INFO_EXYNOS_AVC, /* height= */ 1_080, ImageFormat.PRIVATE);
+
+    assertThat(mediaFormat.getInteger(KEY_EXYNOS_COMPRESSED_COLOR_FORMAT)).isEqualTo(0);
+  }
+
+  @Test
+  public void createForVideoDecoding_exynosNoPixelFormat_keepsSbwc() throws Exception {
+    MediaFormat mediaFormat =
+        decodeWithCodec(CODEC_INFO_EXYNOS_AVC, /* height= */ 1_080, Format.NO_VALUE);
+
+    assertThat(mediaFormat.containsKey(KEY_EXYNOS_COMPRESSED_COLOR_FORMAT)).isFalse();
+  }
+
+  @Test
+  public void createForVideoDecoding_nonExynosPrivate_keepsSbwc() throws Exception {
+    MediaFormat mediaFormat =
+        decodeWithCodec(CODEC_INFO_AVC, /* height= */ 1_080, ImageFormat.PRIVATE);
+
+    assertThat(mediaFormat.containsKey(KEY_EXYNOS_COMPRESSED_COLOR_FORMAT)).isFalse();
+  }
+
+  @Test
+  @Config(sdk = 36)
+  public void createForVideoDecoding_exynosFallbackToNonExynos_clearsSbwcKey() throws Exception {
+    ShadowSystemProperties.override("ro.vendor.api_level", "34");
+    shadowMediaCodecConfig.addCodec(
+        CODEC_INFO_EXYNOS_AVC,
+        /* isEncoder= */ false,
+        new ShadowMediaCodec.CodecConfig(
+            /* inputBufferSize= */ 0,
+            /* outputBufferSize= */ 0,
+            new ShadowMediaCodec.CodecConfig.Codec() {
+              @Override
+              public void process(ByteBuffer in, ByteBuffer out) {}
+
+              @Override
+              public void onConfigured(
+                  MediaFormat format, Surface surface, MediaCrypto crypto, int flags) {
+                throw new IllegalArgumentException();
+              }
+            }));
+    DefaultDecoderFactory decoderFactory =
+        createDecoderFactoryWithDecoders(
+            /* enableDecoderFallback= */ true,
+            /* listener= */ (codecName, exceptions) -> {},
+            createHardwareVideoDecoderInfo(
+                CODEC_INFO_EXYNOS_AVC, /* maxWidth= */ 1_920, /* maxHeight= */ 1_080),
+            createHardwareVideoDecoderInfo(
+                CODEC_INFO_AVC, /* maxWidth= */ 1_920, /* maxHeight= */ 1_080));
+    Format format =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.VIDEO_H264)
+            .setWidth(1_920)
+            .setHeight(1_080)
+            .setPixelFormat(ImageFormat.PRIVATE)
+            .build();
+
+    MediaFormat mediaFormat =
+        decodeAndGetConfigurationMediaFormat(
+            decoderFactory, format, /* requestSdrToneMapping= */ false);
+
+    assertThat(mediaFormat.containsKey(KEY_EXYNOS_COMPRESSED_COLOR_FORMAT)).isFalse();
+  }
+
+  private MediaFormat decodeWithCodec(CodecInfo codecInfo, int height, int pixelFormat)
+      throws ExportException {
+    if (codecInfo != CODEC_INFO_AVC) {
+      shadowMediaCodecConfig.addDecoders(codecInfo);
+    }
+    DefaultDecoderFactory decoderFactory =
+        createDecoderFactoryWithDecoders(
+            createHardwareVideoDecoderInfo(
+                codecInfo, /* maxWidth= */ 3_840, /* maxHeight= */ 2_160));
+    Format format =
+        new Format.Builder()
+            .setSampleMimeType(codecInfo.mimeType)
+            .setWidth(height * 16 / 9)
+            .setHeight(height)
+            .setPixelFormat(pixelFormat)
+            .build();
+    return decodeAndGetConfigurationMediaFormat(
+        decoderFactory, format, /* requestSdrToneMapping= */ false);
   }
 
   private MediaFormat decodeAndGetConfigurationMediaFormat(

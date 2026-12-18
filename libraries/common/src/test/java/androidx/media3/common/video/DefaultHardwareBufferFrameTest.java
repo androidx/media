@@ -20,7 +20,6 @@ import static com.google.common.truth.Truth.assertWithMessage;
 import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static org.junit.Assert.assertThrows;
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
@@ -50,7 +49,7 @@ public final class DefaultHardwareBufferFrameTest {
 
   @Test
   public void release_onDirectExecutor_immediatelyExecutesCallback() {
-    ReleaseCallback mockCallback = mock(ReleaseCallback.class);
+    Runnable mockCallback = mock(Runnable.class);
     try (HardwareBuffer hardwareBuffer = createHardwareBuffer()) {
       DefaultHardwareBufferFrame frame =
           new DefaultHardwareBufferFrame.Builder(hardwareBuffer, directExecutor(), mockCallback)
@@ -59,20 +58,20 @@ public final class DefaultHardwareBufferFrameTest {
 
       frame.release(/* releaseFence= */ null);
 
-      verify(mockCallback).release(null);
+      verify(mockCallback).run();
     }
   }
 
   @Test
   public void release_withReleaseFence_awaitsAndClosesReleaseFence() throws Exception {
     CountDownLatch callbackLatch = new CountDownLatch(1);
-    ReleaseCallback mockCallback = mock(ReleaseCallback.class);
+    Runnable mockCallback = mock(Runnable.class);
     doAnswer(invocation -> {
           callbackLatch.countDown();
           return null;
         })
         .when(mockCallback)
-        .release(any());
+        .run();
     SyncFenceWrapper mockReleaseFence = mock(SyncFenceWrapper.class);
     when(mockReleaseFence.awaitMs(anyLong())).thenReturn(true);
     try (HardwareBuffer hardwareBuffer = createHardwareBuffer()) {
@@ -88,7 +87,7 @@ public final class DefaultHardwareBufferFrameTest {
           .isTrue();
       verify(mockReleaseFence).awaitMs(2000);
       verify(mockReleaseFence).close();
-      verify(mockCallback).release(null);
+      verify(mockCallback).run();
     }
   }
 
@@ -97,7 +96,8 @@ public final class DefaultHardwareBufferFrameTest {
     SyncFenceWrapper mockReleaseFence = mock(SyncFenceWrapper.class);
     try (HardwareBuffer hardwareBuffer = createHardwareBuffer()) {
       DefaultHardwareBufferFrame frame =
-          new DefaultHardwareBufferFrame.Builder(hardwareBuffer, directExecutor(), fence -> {})
+          new DefaultHardwareBufferFrame.Builder(
+                  hardwareBuffer, directExecutor(), /* releaseCallback= */ () -> {})
               .setContentTimeUs(1_000_000L)
               .build();
       frame.release(/* releaseFence= */ null);
@@ -113,7 +113,7 @@ public final class DefaultHardwareBufferFrameTest {
     try (HardwareBuffer hardwareBuffer = createHardwareBuffer()) {
       DefaultHardwareBufferFrame frame1 =
           new DefaultHardwareBufferFrame.Builder(
-                  hardwareBuffer, directExecutor(), (SyncFenceWrapper fence) -> {})
+                  hardwareBuffer, directExecutor(), /* releaseCallback= */ () -> {})
               .setContentTimeUs(1_000_000L)
               .build();
 
@@ -130,7 +130,7 @@ public final class DefaultHardwareBufferFrameTest {
     try (HardwareBuffer hardwareBuffer = createHardwareBuffer()) {
       DefaultHardwareBufferFrame frame1 =
           new DefaultHardwareBufferFrame.Builder(
-                  hardwareBuffer, directExecutor(), (SyncFenceWrapper fence) -> {})
+                  hardwareBuffer, directExecutor(), /* releaseCallback= */ () -> {})
               .setContentTimeUs(1_000_000L)
               .build();
 
@@ -144,7 +144,7 @@ public final class DefaultHardwareBufferFrameTest {
 
   @Test
   public void buildUpon_incrementReferenceCountAndReleaseFirstHandle_doesNotReleaseCallback() {
-    ReleaseCallback mockCallback = mock(ReleaseCallback.class);
+    Runnable mockCallback = mock(Runnable.class);
     try (HardwareBuffer hardwareBuffer = createHardwareBuffer()) {
       DefaultHardwareBufferFrame frame1 =
           new DefaultHardwareBufferFrame.Builder(hardwareBuffer, directExecutor(), mockCallback)
@@ -155,13 +155,13 @@ public final class DefaultHardwareBufferFrameTest {
 
       frame1.release(/* releaseFence= */ null);
 
-      verify(mockCallback, never()).release(any());
+      verify(mockCallback, never()).run();
     }
   }
 
   @Test
   public void buildUpon_incrementReferenceCountAndReleaseAllHandles_releasesCallback() {
-    ReleaseCallback mockCallback = mock(ReleaseCallback.class);
+    Runnable mockCallback = mock(Runnable.class);
     try (HardwareBuffer hardwareBuffer = createHardwareBuffer()) {
       DefaultHardwareBufferFrame frame1 =
           new DefaultHardwareBufferFrame.Builder(hardwareBuffer, directExecutor(), mockCallback)
@@ -173,20 +173,20 @@ public final class DefaultHardwareBufferFrameTest {
 
       frame2.release(/* releaseFence= */ null);
 
-      verify(mockCallback).release(null);
+      verify(mockCallback).run();
     }
   }
 
   @Test
   public void buildUpon_andReleaseMultipleReferences_awaitsAndClosesAllFences() throws Exception {
     CountDownLatch callbackLatch = new CountDownLatch(1);
-    ReleaseCallback mockCallback = mock(ReleaseCallback.class);
+    Runnable mockCallback = mock(Runnable.class);
     doAnswer(invocation -> {
           callbackLatch.countDown();
           return null;
         })
         .when(mockCallback)
-        .release(any());
+        .run();
     SyncFenceWrapper mockReleaseFence1 = mock(SyncFenceWrapper.class);
     SyncFenceWrapper mockReleaseFence2 = mock(SyncFenceWrapper.class);
     when(mockReleaseFence1.awaitMs(anyLong())).thenReturn(true);
@@ -200,7 +200,7 @@ public final class DefaultHardwareBufferFrameTest {
           frame1.buildUpon().shouldIncrementReferenceCount().build();
 
       frame1.release(mockReleaseFence1);
-      verify(mockCallback, never()).release(any());
+      verify(mockCallback, never()).run();
       verify(mockReleaseFence1, never()).close();
 
       frame2.release(mockReleaseFence2);
@@ -211,13 +211,13 @@ public final class DefaultHardwareBufferFrameTest {
       verify(mockReleaseFence1).close();
       verify(mockReleaseFence2).awaitMs(2000);
       verify(mockReleaseFence2).close();
-      verify(mockCallback).release(null);
+      verify(mockCallback).run();
     }
   }
 
   @Test
   public void buildUpon_withoutIncrementReferenceCount_doesNotIncrementRefCount() {
-    ReleaseCallback mockCallback = mock(ReleaseCallback.class);
+    Runnable mockCallback = mock(Runnable.class);
     try (HardwareBuffer hardwareBuffer = createHardwareBuffer()) {
       DefaultHardwareBufferFrame frame1 =
           new DefaultHardwareBufferFrame.Builder(hardwareBuffer, directExecutor(), mockCallback)
@@ -228,7 +228,7 @@ public final class DefaultHardwareBufferFrameTest {
 
       frame1.release(/* releaseFence= */ null);
 
-      verify(mockCallback).release(null);
+      verify(mockCallback).run();
     }
   }
 
@@ -236,13 +236,13 @@ public final class DefaultHardwareBufferFrameTest {
   public void buildUpon_withoutIncrementReferenceCount_awaitsAndClosesFenceOnFirstRelease()
       throws Exception {
     CountDownLatch callbackLatch = new CountDownLatch(1);
-    ReleaseCallback mockCallback = mock(ReleaseCallback.class);
+    Runnable mockCallback = mock(Runnable.class);
     doAnswer(invocation -> {
           callbackLatch.countDown();
           return null;
         })
         .when(mockCallback)
-        .release(any());
+        .run();
     SyncFenceWrapper mockReleaseFence = mock(SyncFenceWrapper.class);
     when(mockReleaseFence.awaitMs(anyLong())).thenReturn(true);
     try (HardwareBuffer hardwareBuffer = createHardwareBuffer()) {
@@ -260,7 +260,7 @@ public final class DefaultHardwareBufferFrameTest {
           .isTrue();
       verify(mockReleaseFence).awaitMs(2000);
       verify(mockReleaseFence).close();
-      verify(mockCallback).release(null);
+      verify(mockCallback).run();
     }
   }
 
@@ -268,7 +268,8 @@ public final class DefaultHardwareBufferFrameTest {
   public void buildUpon_afterRelease_throwsIllegalStateException() {
     try (HardwareBuffer hardwareBuffer = createHardwareBuffer()) {
       DefaultHardwareBufferFrame frame =
-          new DefaultHardwareBufferFrame.Builder(hardwareBuffer, directExecutor(), fence -> {})
+          new DefaultHardwareBufferFrame.Builder(
+                  hardwareBuffer, directExecutor(), /* releaseCallback= */ () -> {})
               .setContentTimeUs(1_000_000L)
               .build();
       frame.release(/* releaseFence= */ null);
@@ -301,7 +302,7 @@ public final class DefaultHardwareBufferFrameTest {
 
   @Test
   public void release_multipleTimes_secondReleaseNoOp() {
-    ReleaseCallback mockCallback = mock(ReleaseCallback.class);
+    Runnable mockCallback = mock(Runnable.class);
     try (HardwareBuffer hardwareBuffer = createHardwareBuffer()) {
       DefaultHardwareBufferFrame frame =
           new DefaultHardwareBufferFrame.Builder(hardwareBuffer, directExecutor(), mockCallback)
@@ -311,7 +312,7 @@ public final class DefaultHardwareBufferFrameTest {
 
       frame.release(/* releaseFence= */ null);
 
-      verify(mockCallback).release(null);
+      verify(mockCallback).run();
     }
   }
 
@@ -327,7 +328,7 @@ public final class DefaultHardwareBufferFrameTest {
           new DefaultHardwareBufferFrame.Builder(
                   hardwareBuffer,
                   executor,
-                  releaseFence -> {
+                  /* releaseCallback= */ () -> {
                     callbackThread.set(Thread.currentThread());
                     callbackLatch.countDown();
                   })
@@ -350,7 +351,7 @@ public final class DefaultHardwareBufferFrameTest {
         r -> {
           throw new RejectedExecutionException("Executor shutdown");
         };
-    ReleaseCallback mockCallback = mock(ReleaseCallback.class);
+    Runnable mockCallback = mock(Runnable.class);
     try (HardwareBuffer hardwareBuffer = createHardwareBuffer()) {
       DefaultHardwareBufferFrame frame =
           new DefaultHardwareBufferFrame.Builder(hardwareBuffer, failingExecutor, mockCallback)
@@ -360,7 +361,7 @@ public final class DefaultHardwareBufferFrameTest {
       assertThrows(
           RejectedExecutionException.class,
           () -> frame.release(/* releaseFence= */ (SyncFenceWrapper) null));
-      verify(mockCallback, never()).release(any());
+      verify(mockCallback, never()).run();
     }
   }
 

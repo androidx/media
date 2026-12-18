@@ -26,7 +26,6 @@ dependencies {
   api(project(":lib-common"))
   api(project(":lib-effect"))
   api(libs.lottie)
-  compileOnly(libs.errorprone.annotations)
   androidTestImplementation(libs.junit)
   androidTestImplementation(libs.androidx.test.runner)
   androidTestImplementation(libs.truth)
