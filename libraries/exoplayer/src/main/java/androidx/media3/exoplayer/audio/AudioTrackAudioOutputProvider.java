@@ -349,7 +349,6 @@ public final class AudioTrackAudioOutputProvider implements AudioOutputProvider 
         .build();
   }
 
-  @SuppressWarnings("CatchingUnchecked") // Catching generic Exception from AudioTrack.release
   @Override
   public AudioTrackAudioOutput getAudioOutput(OutputConfig config) throws InitializationException {
     AudioTrack audioTrack;
