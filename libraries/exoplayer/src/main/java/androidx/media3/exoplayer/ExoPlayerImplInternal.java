@@ -193,6 +193,7 @@ import org.jspecify.annotations.Nullable;
   private static final int MSG_SET_SCRUBBING_MODE_PARAMETERS = 38;
   private static final int MSG_SET_IMAGE_METADATA_LISTENER = 39;
   private static final int MSG_SET_AUDIO_SESSION_ID = 40;
+  private static final int MSG_SET_ENFORCE_AD_PLAYBACK_ON_SEEK = 41;
 
   private static final long BUFFERING_MAXIMUM_INTERVAL_MS =
       Util.usToMs(Renderer.DEFAULT_DURATION_TO_PROGRESS_US);
@@ -254,6 +255,7 @@ import org.jspecify.annotations.Nullable;
   private final boolean hasSecondaryRenderers;
   private final AudioFocusManager audioFocusManager;
   private boolean enforceAdPlaybackOnTimelineRefresh;
+  private boolean enforceAdPlaybackOnSeek;
   private SeekParameters seekParameters;
   private ScrubbingModeParameters scrubbingModeParameters;
   private @Nullable SeekParameters scrubbingModeSeekParameters;
@@ -276,6 +278,7 @@ import org.jspecify.annotations.Nullable;
   private boolean offloadSchedulingEnabled;
   private int enabledRendererCount;
   private @Nullable SeekPosition pendingInitialSeekPosition;
+  private boolean hasPendingExplicitSeek;
   private long rendererPositionUs;
   private long rendererPositionElapsedRealtimeUs;
   private int nextPendingMessageIndexHint;
@@ -311,7 +314,8 @@ import org.jspecify.annotations.Nullable;
       @Nullable PlaybackLooperProvider playbackLooperProvider,
       PreloadConfiguration preloadConfiguration,
       VideoFrameMetadataListener videoFrameMetadataListener,
-      boolean enforceAdPlaybackOnTimelineRefresh) {
+      boolean enforceAdPlaybackOnTimelineRefresh,
+      boolean enforceAdPlaybackOnSeek) {
     this.playbackInfoUpdateListener = playbackInfoUpdateListener;
     this.trackSelector = trackSelector;
     this.scrubbingTrackSelector =
@@ -337,6 +341,7 @@ import org.jspecify.annotations.Nullable;
     this.volume = 1f;
     this.scrubbingModeParameters = ScrubbingModeParameters.DEFAULT;
     this.enforceAdPlaybackOnTimelineRefresh = enforceAdPlaybackOnTimelineRefresh;
+    this.enforceAdPlaybackOnSeek = enforceAdPlaybackOnSeek;
 
     playbackMaybeBecameStuckAtMs = C.TIME_UNSET;
     lastRebufferRealtimeMs = C.TIME_UNSET;
@@ -460,6 +465,13 @@ import org.jspecify.annotations.Nullable;
             MSG_SET_ENFORCE_AD_PLAYBACK_ON_TIMELINE_REFRESH,
             enforceAdPlaybackOnTimelineRefresh ? 1 : 0,
             /* ignored */ 0)
+        .sendToTarget();
+  }
+
+  public void setEnforceAdPlaybackOnSeek(boolean enforceAdPlaybackOnSeek) {
+    handler
+        .obtainMessage(
+            MSG_SET_ENFORCE_AD_PLAYBACK_ON_SEEK, enforceAdPlaybackOnSeek ? 1 : 0, /* ignored */ 0)
         .sendToTarget();
   }
 
@@ -855,6 +867,9 @@ import org.jspecify.annotations.Nullable;
         case MSG_SET_ENFORCE_AD_PLAYBACK_ON_TIMELINE_REFRESH:
           setEnforceAdPlaybackOnTimelineRefreshInternal(msg.arg1 != 0);
           break;
+        case MSG_SET_ENFORCE_AD_PLAYBACK_ON_SEEK:
+          enforceAdPlaybackOnSeek = msg.arg1 != 0;
+          break;
         case MSG_ATTEMPT_RENDERER_ERROR_RECOVERY:
           attemptRendererErrorRecovery();
           break;
@@ -1118,6 +1133,7 @@ import org.jspecify.annotations.Nullable;
       throws ExoPlaybackException {
     playbackInfoUpdate.incrementPendingOperationAcks(/* operationAcks= */ 1);
     if (mediaSourceListUpdateMessage.windowIndex != C.INDEX_UNSET) {
+      hasPendingExplicitSeek = false;
       pendingInitialSeekPosition =
           new SeekPosition(
               new PlaylistTimeline(
@@ -1788,7 +1804,7 @@ import org.jspecify.annotations.Nullable;
               playbackInfo.timeline,
               periodUid,
               resolvedContentPositionUs,
-              /* enforceAdPlayback= */ true,
+              enforceAdPlaybackOnSeek,
               /* transitionsFromPlaceholderPeriod= */ false);
       if (periodId.isAd()) {
         playbackInfo.timeline.getPeriodByUid(periodId.periodUid, period);
@@ -1865,6 +1881,10 @@ import org.jspecify.annotations.Nullable;
               /* discontinuityStartPositionUs= */ periodPositionUs,
               /* reportDiscontinuity= */ seekPositionAdjusted,
               Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT);
+      if (playbackInfo.timeline.isEmpty() || resolvedSeekPosition != null) {
+        // Retain the seek policy until the target source replaces its placeholder timeline.
+        hasPendingExplicitSeek = isUsingPlaceholderPeriod(playbackInfo, period);
+      }
     }
   }
 
@@ -2217,6 +2237,7 @@ import org.jspecify.annotations.Nullable;
     boolean resetTrackInfo = false;
     if (resetPosition) {
       pendingInitialSeekPosition = null;
+      hasPendingExplicitSeek = false;
       Pair<MediaPeriodId, Long> firstPeriodAndPositionUs =
           getPlaceholderFirstMediaPeriodPositionUs(playbackInfo.timeline);
       mediaPeriodId = firstPeriodAndPositionUs.first;
@@ -2786,7 +2807,8 @@ import org.jspecify.annotations.Nullable;
             isSourceRefresh,
             window,
             period,
-            enforceAdPlaybackOnTimelineRefresh);
+            hasPendingExplicitSeek ? enforceAdPlaybackOnSeek : enforceAdPlaybackOnTimelineRefresh,
+            /* isExplicitSeek= */ hasPendingExplicitSeek);
     MediaPeriodId newPeriodId = positionUpdate.periodId;
     long newPositionUs = positionUpdate.periodPositionUs;
     try {
@@ -2868,6 +2890,9 @@ import org.jspecify.annotations.Nullable;
       resolvePendingMessagePositions(
           /* newTimeline= */ timeline, /* previousTimeline= */ playbackInfo.timeline);
       playbackInfo = playbackInfo.copyWithTimeline(timeline);
+      if (!isUsingPlaceholderPeriod(playbackInfo, period)) {
+        hasPendingExplicitSeek = false;
+      }
       if (!timeline.isEmpty()) {
         // Retain pending seek position only while the timeline is still empty.
         pendingInitialSeekPosition = null;
@@ -4307,7 +4332,8 @@ import org.jspecify.annotations.Nullable;
       boolean isSourceRefresh,
       Timeline.Window window,
       Timeline.Period period,
-      boolean enforceAdPlaybackOnTimelineRefresh) {
+      boolean enforceAdPlayback,
+      boolean isExplicitSeek) {
     if (timeline.isEmpty()) {
       MediaPeriodId newPeriodId = PlaybackInfo.getDummyPeriodForEmptyTimeline();
       boolean periodPositionChanged =
@@ -4445,8 +4471,8 @@ import org.jspecify.annotations.Nullable;
             timeline,
             newPeriodUid,
             contentPositionForAdResolutionUs,
-            enforceAdPlaybackOnTimelineRefresh,
-            /* transitionsFromPlaceholderPeriod= */ isUsingPlaceholderPeriod);
+            enforceAdPlayback,
+            /* transitionsFromPlaceholderPeriod= */ isUsingPlaceholderPeriod && !isExplicitSeek);
     boolean earliestAdGroupIsUnchangedOrLater =
         periodIdWithAds.nextAdGroupIndex == C.INDEX_UNSET
             || (oldPeriodId.nextAdGroupIndex != C.INDEX_UNSET
