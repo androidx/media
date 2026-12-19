@@ -598,6 +598,18 @@
         instead.
     *   Remove `FakeExoMediaDrm()`. Use `FakeExoMediaDrm.Builder` instead.
     *   Remove `FakeExoMediaDrm(int)`. Use `FakeExoMediaDrm.Builder` instead.
+    *   Remove `HttpDataSource.HttpDataSourceException(DataSpec, int)`. Use
+        `HttpDataSource.HttpDataSourceException(DataSpec, int, int)` instead.
+    *   Remove
+        `HttpDataSource.HttpDataSourceException(IOException, DataSpec, int)`.
+        Use `HttpDataSource.HttpDataSourceException(IOException, DataSpec, int,
+        int)` instead.
+    *   Remove `HttpDataSource.HttpDataSourceException(String, DataSpec, int)`.
+        Use `HttpDataSource.HttpDataSourceException(String, DataSpec, int, int)`
+        instead.
+    *   Remove `HttpDataSource.HttpDataSourceException(String, IOException,
+        DataSpec, int)`. Use `HttpDataSource.HttpDataSourceException(String,
+        IOException, DataSpec, int, int)` instead.
     *   Remove `HttpDataSourceTestEnv.getNonexistentUrl()`. Use
         `HttpDataSourceTestEnv.getNotFoundResources()` instead.
     *   Remove `LoadControl.getBackBufferDurationUs()`. Use
