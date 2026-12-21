@@ -271,10 +271,6 @@
         cause audible fluttering when time-stretching or pitch-shifting loud
         16-bit PCM audio
         ([#3565](https://github.com/androidx/media/issues/3565)).
-    *   Fix an issue during consecutive offloaded audio playback where
-        `AudioTrack` timestamps could continue polling at 10-second intervals
-        across a track transition, losing up to 10 seconds from the reported
-        playback position.
     *   Move initial PCM volume ramp-up from `DefaultAudioSink` to
         `AudioTrackAudioOutput` so custom `AudioOutput` implementations receive
         unmodified PCM samples after startup and flushes
@@ -410,10 +406,6 @@
     *   Fix an `IllegalArgumentException` in `SizeLimitedBitmapLoader` and
         `BitmapProcessor` when downscaling bitmaps with extreme aspect ratios
         whose shorter dimension would round down to 0 pixels.
-    *   Add a Gradle dependency constraint requiring
-        `androidx.mediarouter:mediarouter` `1.9.1` or later when also used by
-        the app, avoiding `BadParcelableException` and `ClassCastException`
-        crashes when unparceling route descriptor bundles on API 30+.
     *   Fall back to `Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM` and
         `Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM` on next/previous media button
         key events and controller-restricted legacy skip actions when
@@ -543,11 +535,6 @@
         `onSessionResumeFailed()` was called for an active session, preventing
         `CastPlayer` from transferring playback back to the local player
         ([#3580](https://github.com/androidx/media/issues/3580)).
-    *   Update `androidx.mediarouter:mediarouter` dependency to `1.9.1`, fixing
-        a race condition when selecting a newly visible route via the system
-        output switcher, crashes when unparceling route descriptor bundles with
-        unknown `Parcelable` classes or unexpected types, and accessibility
-        click activation in `MediaRouteChooserDialog`.
     *   Fix an issue where calling `play()` or `pause()` immediately after
         `setMediaItems()` could target the previous media session on the
         receiver instead of the newly loaded item
@@ -717,7 +704,7 @@
 
 ## 1.12
 
-### 1.12.0 (2026-12-09)
+### 1.12.0 (2027-01-06)
 
 This release includes the following changes since the
 [1.11.1 release](#1111-2026-09-10):
@@ -1036,6 +1023,10 @@ This release includes the following changes since the
         audio is at least as large as the initial buffer size, which made DTS-HD
         passthrough fail on devices with limited audio memory
         ([#3487](https://github.com/androidx/media/issues/3487)).
+    *   Fix an issue during consecutive offloaded audio playback where
+        `AudioTrack` timestamps could continue polling at 10-second intervals
+        across a track transition, losing up to 10 seconds from the reported
+        playback position.
 *   Video:
     *   Fix reporting of late video frames with identical release timestamps so
         that they are reported as dropped instead of skipped.
@@ -1175,6 +1166,10 @@ This release includes the following changes since the
         controllers on API 33+, and for all controllers on API 30+ when the
         listener service is exported)
         ([#3507](https://github.com/androidx/media/issues/3507)).
+    *   Add a Gradle dependency constraint requiring
+        `androidx.mediarouter:mediarouter` `1.9.1` or later when also used by
+        the app, avoiding `BadParcelableException` and `ClassCastException`
+        crashes when unparceling route descriptor bundles on API 30+.
 *   UI:
     *   Fix RTL subtitle punctuation positioning and span range preservation
         when bidirectional text wrapping is enabled
@@ -1411,6 +1406,11 @@ This release includes the following changes since the
         transferring playback state back to the local player in `CastPlayer`
         when the receiver app stopped externally
         ([#2182](https://github.com/androidx/media/issues/2182)).
+    *   Update `androidx.mediarouter:mediarouter` dependency to `1.9.1`, fixing
+        a race condition when selecting a newly visible route via the system
+        output switcher, crashes when unparceling route descriptor bundles with
+        unknown `Parcelable` classes or unexpected types, and accessibility
+        click activation in `MediaRouteChooserDialog`.
 *   Demo app:
     *   Add support for DRM-protected media items and an additional HLS sample
         stream to the session demo app catalog.
@@ -1454,21 +1454,25 @@ This release includes the following changes since the
 *   Build:
     *   Increase Gradle `minSdk` to 24.
 
+### 1.12.0-rc02 (2026-12-21)
+
+Use the 1.12.0 [stable version](#1120-2027-01-06).
+
 ### 1.12.0-rc01 (2026-11-25)
 
-Use the 1.12.0 [stable version](#1120-2026-12-09).
+Use the 1.12.0 [stable version](#1120-2027-01-06).
 
 ### 1.12.0-beta01 (2026-11-11)
 
-Use the 1.12.0 [stable version](#1120-2026-12-09).
+Use the 1.12.0 [stable version](#1120-2027-01-06).
 
 ### 1.12.0-alpha02 (2026-10-26)
 
-Use the 1.12.0 [stable version](#1120-2026-12-09).
+Use the 1.12.0 [stable version](#1120-2027-01-06).
 
 ### 1.12.0-alpha01 (2026-10-21)
 
-Use the 1.12.0 [stable version](#1120-2026-12-09).
+Use the 1.12.0 [stable version](#1120-2027-01-06).
 
 ## 1.11
 
