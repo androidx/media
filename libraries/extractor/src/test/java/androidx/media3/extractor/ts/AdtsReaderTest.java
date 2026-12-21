@@ -190,6 +190,22 @@ public class AdtsReaderTest {
     adtsOutput.assertSample(0, ADTS_CONTENT, 0, C.BUFFER_FLAG_KEY_FRAME, null);
   }
 
+  @Test
+  public void consume_splitUndersizedLeadingHeader_emitsNextFrame() throws ParserException {
+    // Split malformed MPEG-2 48 kHz header (frameLength=0) across two consume() calls.
+    byte[] firstChunk = TestUtil.createByteArray(0xFF, 0xF9, 0x4C);
+    byte[] secondChunk =
+        Bytes.concat(TestUtil.createByteArray(0x80, 0x00, 0x1F, 0xFC), ADTS_HEADER, ADTS_CONTENT);
+
+    data = new ParsableByteArray(firstChunk);
+    feed();
+    data = new ParsableByteArray(secondChunk);
+    feed();
+
+    assertSampleCounts(0, 1);
+    adtsOutput.assertSample(0, ADTS_CONTENT, 0, C.BUFFER_FLAG_KEY_FRAME, null);
+  }
+
   private void feedLimited(int limit) throws ParserException {
     maybeStartPacket();
     data.setLimit(limit);

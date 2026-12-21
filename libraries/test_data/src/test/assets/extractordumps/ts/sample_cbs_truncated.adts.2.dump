@@ -1,10 +1,10 @@
 seekMap:
   isSeekable = true
-  duration = 3337669
+  duration = 3322546
   getPosition(0) = [[timeUs=0, position=0]]
-  getPosition(1) = [[timeUs=0, position=0], [timeUs=23219, position=220]]
-  getPosition(1668834) = [[timeUs=1648570, position=15620], [timeUs=1671789, position=15840]]
-  getPosition(3337669) = [[timeUs=3314450, position=31404]]
+  getPosition(1) = [[timeUs=0, position=0], [timeUs=23219, position=221]]
+  getPosition(1661273) = [[timeUs=1648560, position=15691], [timeUs=1671779, position=15912]]
+  getPosition(3322546) = [[timeUs=3299327, position=31403]]
 numberOfTracks = 2
 track 0:
   total output bytes = 10379
@@ -19,199 +19,199 @@ track 0:
     initializationData:
       data = length 2, hash 5F7
   sample 0:
-    time = 2225112
+    time = 2215030
     flags = 1
     data = length 228, hash 1922B852
   sample 1:
-    time = 2248331
+    time = 2238249
     flags = 1
     data = length 224, hash 953502D8
   sample 2:
-    time = 2271550
+    time = 2261468
     flags = 1
     data = length 214, hash 92B87FE7
   sample 3:
-    time = 2294769
+    time = 2284687
     flags = 1
     data = length 213, hash BB0C8D86
   sample 4:
-    time = 2317988
+    time = 2307906
     flags = 1
     data = length 206, hash 9AD21017
   sample 5:
-    time = 2341207
+    time = 2331125
     flags = 1
     data = length 209, hash C479FE94
   sample 6:
-    time = 2364426
+    time = 2354344
     flags = 1
     data = length 220, hash 3033DCE1
   sample 7:
-    time = 2387645
+    time = 2377563
     flags = 1
     data = length 217, hash 7D589C94
   sample 8:
-    time = 2410864
+    time = 2400782
     flags = 1
     data = length 216, hash AAF6C183
   sample 9:
-    time = 2434083
+    time = 2424001
     flags = 1
     data = length 206, hash 1EE1207F
   sample 10:
-    time = 2457302
+    time = 2447220
     flags = 1
     data = length 204, hash 4BEB1210
   sample 11:
-    time = 2480521
+    time = 2470439
     flags = 1
     data = length 213, hash 21A841C9
   sample 12:
-    time = 2503740
+    time = 2493658
     flags = 1
     data = length 207, hash B80B0424
   sample 13:
-    time = 2526959
+    time = 2516877
     flags = 1
     data = length 212, hash 4785A1C3
   sample 14:
-    time = 2550178
+    time = 2540096
     flags = 1
     data = length 205, hash 59BF7229
   sample 15:
-    time = 2573397
+    time = 2563315
     flags = 1
     data = length 208, hash FA313DDE
   sample 16:
-    time = 2596616
+    time = 2586534
     flags = 1
     data = length 211, hash 190D85FD
   sample 17:
-    time = 2619835
+    time = 2609753
     flags = 1
     data = length 211, hash BA050052
   sample 18:
-    time = 2643054
+    time = 2632972
     flags = 1
     data = length 211, hash F3080F10
   sample 19:
-    time = 2666273
+    time = 2656191
     flags = 1
     data = length 210, hash F41B7BE7
   sample 20:
-    time = 2689492
+    time = 2679410
     flags = 1
     data = length 207, hash 2176C97E
   sample 21:
-    time = 2712711
+    time = 2702629
     flags = 1
     data = length 220, hash 32087455
   sample 22:
-    time = 2735930
+    time = 2725848
     flags = 1
     data = length 213, hash 4E5649A8
   sample 23:
-    time = 2759149
+    time = 2749067
     flags = 1
     data = length 213, hash 5F12FDCF
   sample 24:
-    time = 2782368
+    time = 2772286
     flags = 1
     data = length 204, hash 1E895C2A
   sample 25:
-    time = 2805587
+    time = 2795505
     flags = 1
     data = length 219, hash 45382270
   sample 26:
-    time = 2828806
+    time = 2818724
     flags = 1
     data = length 205, hash D66C6A1D
   sample 27:
-    time = 2852025
+    time = 2841943
     flags = 1
     data = length 204, hash 467AD01F
   sample 28:
-    time = 2875244
+    time = 2865162
     flags = 1
     data = length 211, hash F0435574
   sample 29:
-    time = 2898463
+    time = 2888381
     flags = 1
     data = length 206, hash 8C96B75F
   sample 30:
-    time = 2921682
+    time = 2911600
     flags = 1
     data = length 200, hash 82553248
   sample 31:
-    time = 2944901
+    time = 2934819
     flags = 1
     data = length 180, hash 1E51E6CE
   sample 32:
-    time = 2968120
+    time = 2958038
     flags = 1
     data = length 196, hash 33151DC4
   sample 33:
-    time = 2991339
+    time = 2981257
     flags = 1
     data = length 197, hash 1E62A7D6
   sample 34:
-    time = 3014558
+    time = 3004476
     flags = 1
     data = length 206, hash 6A6C4CC9
   sample 35:
-    time = 3037777
+    time = 3027695
     flags = 1
     data = length 209, hash A72FABAA
   sample 36:
-    time = 3060996
+    time = 3050914
     flags = 1
     data = length 217, hash BA33B985
   sample 37:
-    time = 3084215
+    time = 3074133
     flags = 1
     data = length 235, hash 9919CFD9
   sample 38:
-    time = 3107434
+    time = 3097352
     flags = 1
     data = length 236, hash A22C7267
   sample 39:
-    time = 3130653
+    time = 3120571
     flags = 1
     data = length 213, hash 3D57C901
   sample 40:
-    time = 3153872
+    time = 3143790
     flags = 1
     data = length 205, hash 47F68FDE
   sample 41:
-    time = 3177091
+    time = 3167009
     flags = 1
     data = length 210, hash 9A756E9C
   sample 42:
-    time = 3200310
+    time = 3190228
     flags = 1
     data = length 210, hash BD45C31F
   sample 43:
-    time = 3223529
+    time = 3213447
     flags = 1
     data = length 207, hash 8774FF7B
   sample 44:
-    time = 3246748
+    time = 3236666
     flags = 1
     data = length 149, hash 4678C0E5
   sample 45:
-    time = 3269967
+    time = 3259885
     flags = 1
     data = length 161, hash E991035D
   sample 46:
-    time = 3293186
+    time = 3283104
     flags = 1
     data = length 197, hash C3013689
   sample 47:
-    time = 3316405
+    time = 3306323
     flags = 1
     data = length 208, hash E6C0237
   sample 48:
-    time = 3339624
+    time = 3329542
     flags = 1
     data = length 232, hash A330F188
 track 1:

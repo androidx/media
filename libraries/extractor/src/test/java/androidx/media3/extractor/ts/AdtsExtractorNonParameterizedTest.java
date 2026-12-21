@@ -18,11 +18,10 @@ package androidx.media3.extractor.ts;
 import static androidx.media3.test.utils.TestUtil.getByteArray;
 import static com.google.common.truth.Truth.assertThat;
 
-import androidx.media3.common.C;
-import androidx.media3.common.DataReader;
 import androidx.media3.common.Format;
-import androidx.media3.extractor.DefaultExtractorInput;
 import androidx.media3.extractor.Extractor;
+import androidx.media3.extractor.ExtractorInput;
+import androidx.media3.extractor.ForwardingExtractorInput;
 import androidx.media3.extractor.PositionHolder;
 import androidx.media3.extractor.SeekMap;
 import androidx.media3.extractor.SeekPoint;
@@ -128,28 +127,25 @@ public final class AdtsExtractorNonParameterizedTest {
 
   // https://github.com/androidx/media/issues/3571
   @Test
-  public void read_withCbrSeekingAndTrailingMetadata_updatesSeekMapDurationAtEndOfInput()
-      throws Exception {
+  public void read_cbrTrailingMetadata_updatesSeekMapAtEof() throws Exception {
     byte[] cleanData = getByteArray(ApplicationProvider.getApplicationContext(), SAMPLE_FILE);
     byte[] taggedData = Bytes.concat(cleanData, createApeV2Trailer(/* totalSize= */ 105_020));
-
     FakeExtractorOutput cleanOutput =
         TestUtil.extractAllSamplesFromByteArray(
             new AdtsExtractor(AdtsExtractor.FLAG_ENABLE_CONSTANT_BITRATE_SEEKING), cleanData);
-
     AdtsExtractor extractor = new AdtsExtractor(AdtsExtractor.FLAG_ENABLE_CONSTANT_BITRATE_SEEKING);
     FakeExtractorOutput taggedOutput = new FakeExtractorOutput();
     extractor.init(taggedOutput);
     FakeExtractorInput input = new FakeExtractorInput.Builder().setData(taggedData).build();
     PositionHolder positionHolder = new PositionHolder();
-    while (taggedOutput.seekMap == null) {
-      int unused = extractor.read(input, positionHolder);
-    }
-    long initialEstimatedDurationUs = taggedOutput.seekMap.getDurationUs();
-    assertThat(initialEstimatedDurationUs).isGreaterThan(cleanOutput.seekMap.getDurationUs());
 
+    readUntilSeekMap(extractor, input, taggedOutput);
+    SeekMap initialSeekMap = taggedOutput.seekMap;
     while (extractor.read(input, positionHolder) != Extractor.RESULT_END_OF_INPUT) {}
 
+    assertThat(initialSeekMap.isEstimated()).isTrue();
+    assertThat(initialSeekMap.getDurationUs()).isGreaterThan(cleanOutput.seekMap.getDurationUs());
+    assertThat(taggedOutput.seekMap.isEstimated()).isFalse();
     assertThat(taggedOutput.seekMap.getDurationUs()).isEqualTo(cleanOutput.seekMap.getDurationUs());
     assertThat(taggedOutput.seekMap.getSeekPoints(taggedOutput.seekMap.getDurationUs()))
         .isEqualTo(cleanOutput.seekMap.getSeekPoints(cleanOutput.seekMap.getDurationUs()));
@@ -157,38 +153,31 @@ public final class AdtsExtractorNonParameterizedTest {
         .isEqualTo(cleanOutput.trackOutputs.get(0).getSampleCount());
   }
 
-  // https://github.com/androidx/media/issues/3571
   @Test
-  public void read_withCbrSeekingAndTrailingMetadata_afterMidStreamSeek_updatesSeekMapAtEndOfInput()
-      throws Exception {
+  public void read_cbrTrailingMetadataAfterSeek_updatesSeekMapAtEof() throws Exception {
     byte[] cleanData = getByteArray(ApplicationProvider.getApplicationContext(), SAMPLE_FILE);
     byte[] taggedData = Bytes.concat(cleanData, createApeV2Trailer(/* totalSize= */ 105_020));
-
     FakeExtractorOutput cleanOutput =
         TestUtil.extractAllSamplesFromByteArray(
             new AdtsExtractor(AdtsExtractor.FLAG_ENABLE_CONSTANT_BITRATE_SEEKING), cleanData);
-
     AdtsExtractor extractor = new AdtsExtractor(AdtsExtractor.FLAG_ENABLE_CONSTANT_BITRATE_SEEKING);
     FakeExtractorOutput taggedOutput = new FakeExtractorOutput();
     extractor.init(taggedOutput);
     FakeExtractorInput input = new FakeExtractorInput.Builder().setData(taggedData).build();
     PositionHolder positionHolder = new PositionHolder();
-    while (taggedOutput.seekMap == null) {
-      int unused = extractor.read(input, positionHolder);
-    }
 
+    readUntilSeekMap(extractor, input, taggedOutput);
     SeekPoint midPoint = taggedOutput.seekMap.getSeekPoints(/* timeUs= */ 1_500_000).first;
     extractor.seek(midPoint.position, midPoint.timeUs);
     input.setPosition((int) midPoint.position);
     while (extractor.read(input, positionHolder) != Extractor.RESULT_END_OF_INPUT) {}
 
+    assertThat(taggedOutput.seekMap.isEstimated()).isFalse();
     assertThat(taggedOutput.seekMap.getDurationUs()).isEqualTo(cleanOutput.seekMap.getDurationUs());
   }
 
-  // https://github.com/androidx/media/issues/3571
   @Test
-  public void read_withCbrSeekingAndTrailingMetadata_longStream_updatesSeekMapDurationAtEndOfInput()
-      throws Exception {
+  public void read_cbrLongStreamTrailingMetadata_updatesSeekMapAtEof() throws Exception {
     byte[] sampleData = getByteArray(ApplicationProvider.getApplicationContext(), SAMPLE_FILE);
     // Repeat sample.adts 8 times (1,152 frames > NUM_FRAMES_FOR_AVERAGE_FRAME_SIZE = 1,000) so
     // calculateAverageFrameSize() finishes before reaching the trailing metadata.
@@ -203,24 +192,22 @@ public final class AdtsExtractorNonParameterizedTest {
             sampleData,
             sampleData);
     byte[] taggedData = Bytes.concat(cleanData, createApeV2Trailer(/* totalSize= */ 105_020));
-
     FakeExtractorOutput cleanOutput =
         TestUtil.extractAllSamplesFromByteArray(
             new AdtsExtractor(AdtsExtractor.FLAG_ENABLE_CONSTANT_BITRATE_SEEKING), cleanData);
-
     AdtsExtractor extractor = new AdtsExtractor(AdtsExtractor.FLAG_ENABLE_CONSTANT_BITRATE_SEEKING);
     FakeExtractorOutput taggedOutput = new FakeExtractorOutput();
     extractor.init(taggedOutput);
     FakeExtractorInput input = new FakeExtractorInput.Builder().setData(taggedData).build();
     PositionHolder positionHolder = new PositionHolder();
-    while (taggedOutput.seekMap == null) {
-      int unused = extractor.read(input, positionHolder);
-    }
-    assertThat(taggedOutput.seekMap.getDurationUs())
-        .isGreaterThan(cleanOutput.seekMap.getDurationUs());
 
+    readUntilSeekMap(extractor, input, taggedOutput);
+    SeekMap initialSeekMap = taggedOutput.seekMap;
     while (extractor.read(input, positionHolder) != Extractor.RESULT_END_OF_INPUT) {}
 
+    assertThat(initialSeekMap.isEstimated()).isTrue();
+    assertThat(initialSeekMap.getDurationUs()).isGreaterThan(cleanOutput.seekMap.getDurationUs());
+    assertThat(taggedOutput.seekMap.isEstimated()).isFalse();
     assertThat(taggedOutput.seekMap.getDurationUs()).isEqualTo(cleanOutput.seekMap.getDurationUs());
     assertThat(taggedOutput.seekMap.getSeekPoints(taggedOutput.seekMap.getDurationUs()))
         .isEqualTo(cleanOutput.seekMap.getSeekPoints(cleanOutput.seekMap.getDurationUs()));
@@ -229,17 +216,127 @@ public final class AdtsExtractorNonParameterizedTest {
   }
 
   @Test
-  public void read_withCbrSeeking_seekToEndAfterPartialRead_doesNotShortenDuration()
-      throws Exception {
+  public void read_cbrSmallStreamTrailingMetadata_outputsExactSeekMap() throws Exception {
+    byte[] cleanData = createAdtsFrames(/* frameCount= */ 10);
+    byte[] taggedData = Bytes.concat(cleanData, createApeV2Trailer(/* totalSize= */ 128));
+    FakeExtractorOutput cleanOutput =
+        TestUtil.extractAllSamplesFromByteArray(
+            new AdtsExtractor(AdtsExtractor.FLAG_ENABLE_CONSTANT_BITRATE_SEEKING), cleanData);
+
+    FakeExtractorOutput taggedOutput =
+        TestUtil.extractAllSamplesFromByteArray(
+            new AdtsExtractor(AdtsExtractor.FLAG_ENABLE_CONSTANT_BITRATE_SEEKING), taggedData);
+
+    assertThat(taggedOutput.seekMap.isEstimated()).isFalse();
+    assertThat(taggedOutput.seekMap.getDurationUs()).isEqualTo(cleanOutput.seekMap.getDurationUs());
+    assertThat(taggedOutput.seekMap.getSeekPoints(taggedOutput.seekMap.getDurationUs()))
+        .isEqualTo(cleanOutput.seekMap.getSeekPoints(cleanOutput.seekMap.getDurationUs()));
+  }
+
+  @Test
+  public void read_cbrTrailingId3Metadata_updatesSeekMapAtEof() throws Exception {
+    byte[] cleanData = getByteArray(ApplicationProvider.getApplicationContext(), SAMPLE_FILE);
+    byte[] trailingId3 =
+        Id3TestUtil.buildTag(/* majorVersion= */ 4, /* flags= */ 0, new byte[10_000]);
+    byte[] taggedData = Bytes.concat(cleanData, trailingId3);
+    FakeExtractorOutput cleanOutput =
+        TestUtil.extractAllSamplesFromByteArray(
+            new AdtsExtractor(AdtsExtractor.FLAG_ENABLE_CONSTANT_BITRATE_SEEKING), cleanData);
+
+    FakeExtractorOutput taggedOutput =
+        TestUtil.extractAllSamplesFromByteArray(
+            new AdtsExtractor(AdtsExtractor.FLAG_ENABLE_CONSTANT_BITRATE_SEEKING), taggedData);
+
+    assertThat(taggedOutput.trackOutputs.get(1).getSampleCount()).isEqualTo(1);
+    assertThat(taggedOutput.trackOutputs.get(0).getSampleCount())
+        .isEqualTo(cleanOutput.trackOutputs.get(0).getSampleCount());
+    assertThat(taggedOutput.seekMap.isEstimated()).isFalse();
+    assertThat(taggedOutput.seekMap.getDurationUs()).isEqualTo(cleanOutput.seekMap.getDurationUs());
+  }
+
+  @Test
+  public void read_cbrLeadingId3AndTrailingMetadata_updatesSeekMapAtEof() throws Exception {
+    byte[] sampleData = getByteArray(ApplicationProvider.getApplicationContext(), SAMPLE_FILE);
+    byte[] leadingId3 =
+        Id3TestUtil.buildTag(/* majorVersion= */ 4, /* flags= */ 0, new byte[1_024]);
+    byte[] cleanData = Bytes.concat(leadingId3, sampleData);
+    byte[] taggedData = Bytes.concat(cleanData, createApeV2Trailer(/* totalSize= */ 105_020));
+    FakeExtractorOutput cleanOutput =
+        TestUtil.extractAllSamplesFromByteArray(
+            new AdtsExtractor(AdtsExtractor.FLAG_ENABLE_CONSTANT_BITRATE_SEEKING), cleanData);
+
+    FakeExtractorOutput taggedOutput =
+        TestUtil.extractAllSamplesFromByteArray(
+            new AdtsExtractor(AdtsExtractor.FLAG_ENABLE_CONSTANT_BITRATE_SEEKING), taggedData);
+
+    assertThat(taggedOutput.seekMap.isEstimated()).isFalse();
+    assertThat(taggedOutput.seekMap.getDurationUs()).isEqualTo(cleanOutput.seekMap.getDurationUs());
+    assertThat(taggedOutput.seekMap.getSeekPoints(taggedOutput.seekMap.getDurationUs()))
+        .isEqualTo(cleanOutput.seekMap.getSeekPoints(cleanOutput.seekMap.getDurationUs()));
+    assertThat(taggedOutput.trackOutputs.get(0).getSampleCount())
+        .isEqualTo(cleanOutput.trackOutputs.get(0).getSampleCount());
+    assertThat(taggedOutput.trackOutputs.get(1).getSampleCount()).isEqualTo(1);
+  }
+
+  @Test
+  public void read_cbrShortStreamZeroFrameSizeTrailer_updatesSeekMap() throws Exception {
+    byte[] cleanData = createAdtsFrames(/* frameCount= */ 10);
+    byte[] trailer =
+        Bytes.concat(
+            createAdtsHeader(
+                /* sampleRateIndex= */ 4, /* channelConfig= */ 2, /* frameLength= */ 0),
+            new byte[10]);
+    byte[] taggedData = Bytes.concat(cleanData, trailer);
+    FakeExtractorOutput cleanOutput =
+        TestUtil.extractAllSamplesFromByteArray(
+            new AdtsExtractor(AdtsExtractor.FLAG_ENABLE_CONSTANT_BITRATE_SEEKING), cleanData);
+
+    FakeExtractorOutput taggedOutput =
+        TestUtil.extractAllSamplesFromByteArray(
+            new AdtsExtractor(AdtsExtractor.FLAG_ENABLE_CONSTANT_BITRATE_SEEKING), taggedData);
+
+    assertThat(taggedOutput.seekMap.isEstimated()).isFalse();
+    assertThat(taggedOutput.seekMap.getDurationUs()).isEqualTo(cleanOutput.seekMap.getDurationUs());
+    assertThat(taggedOutput.trackOutputs.get(0).getSampleCount())
+        .isEqualTo(cleanOutput.trackOutputs.get(0).getSampleCount());
+  }
+
+  @Test
+  public void read_cbrShortStreamUndersizedCrcTrailer_updatesSeekMap() throws Exception {
+    byte[] cleanData = createAdtsFrames(/* frameCount= */ 10);
+    byte[] trailer =
+        Bytes.concat(
+            createAdtsHeader(
+                /* sampleRateIndex= */ 4,
+                /* channelConfig= */ 2,
+                /* frameLength= */ 8,
+                /* hasCrc= */ true),
+            new byte[10]);
+    byte[] taggedData = Bytes.concat(cleanData, trailer);
+    FakeExtractorOutput cleanOutput =
+        TestUtil.extractAllSamplesFromByteArray(
+            new AdtsExtractor(AdtsExtractor.FLAG_ENABLE_CONSTANT_BITRATE_SEEKING), cleanData);
+
+    FakeExtractorOutput taggedOutput =
+        TestUtil.extractAllSamplesFromByteArray(
+            new AdtsExtractor(AdtsExtractor.FLAG_ENABLE_CONSTANT_BITRATE_SEEKING), taggedData);
+
+    assertThat(taggedOutput.seekMap.isEstimated()).isFalse();
+    assertThat(taggedOutput.seekMap.getDurationUs()).isEqualTo(cleanOutput.seekMap.getDurationUs());
+    assertThat(taggedOutput.trackOutputs.get(0).getSampleCount())
+        .isEqualTo(cleanOutput.trackOutputs.get(0).getSampleCount());
+  }
+
+  @Test
+  public void read_cbrSeekToEndAfterPartialRead_doesNotShortenDuration() throws Exception {
     byte[] cleanData = getByteArray(ApplicationProvider.getApplicationContext(), SAMPLE_FILE);
     AdtsExtractor extractor = new AdtsExtractor(AdtsExtractor.FLAG_ENABLE_CONSTANT_BITRATE_SEEKING);
     FakeExtractorOutput output = new FakeExtractorOutput();
     extractor.init(output);
     FakeExtractorInput input = new FakeExtractorInput.Builder().setData(cleanData).build();
     PositionHolder positionHolder = new PositionHolder();
-    while (output.seekMap == null) {
-      int unused = extractor.read(input, positionHolder);
-    }
+
+    readUntilSeekMap(extractor, input, output);
     long durationBeforeSeekUs = output.seekMap.getDurationUs();
     // Seek past the last complete frame so no new complete sample is emitted before EOF.
     int nearEndPosition = cleanData.length - 5;
@@ -251,43 +348,100 @@ public final class AdtsExtractorNonParameterizedTest {
   }
 
   @Test
-  public void read_withCbrSeeking_prematureEofBeforeDeclaredLength_retainsInitialSeekMap()
-      throws Exception {
+  public void read_cbrPrematureEof_retainsInitialSeekMap() throws Exception {
     byte[] cleanData = getByteArray(ApplicationProvider.getApplicationContext(), SAMPLE_FILE);
     long declaredLength = cleanData.length + 4_096L;
-    DataReader prematureEofReader =
-        new DataReader() {
-          private int offset;
-
+    ExtractorInput input =
+        new ForwardingExtractorInput(new FakeExtractorInput.Builder().setData(cleanData).build()) {
           @Override
-          public int read(byte[] buffer, int destOffset, int length) {
-            if (offset >= cleanData.length) {
-              return C.RESULT_END_OF_INPUT;
-            }
-            int bytesToRead = Math.min(length, cleanData.length - offset);
-            System.arraycopy(cleanData, offset, buffer, destOffset, bytesToRead);
-            offset += bytesToRead;
-            return bytesToRead;
+          public long getLength() {
+            return declaredLength;
           }
         };
-    DefaultExtractorInput input =
-        new DefaultExtractorInput(prematureEofReader, /* position= */ 0, declaredLength);
-
     AdtsExtractor extractor = new AdtsExtractor(AdtsExtractor.FLAG_ENABLE_CONSTANT_BITRATE_SEEKING);
     FakeExtractorOutput output = new FakeExtractorOutput();
     extractor.init(output);
     PositionHolder positionHolder = new PositionHolder();
-    while (output.seekMap == null) {
-      int unused = extractor.read(input, positionHolder);
-    }
+
+    readUntilSeekMap(extractor, input, output);
     SeekMap initialSeekMap = output.seekMap;
     long initialDurationUs = initialSeekMap.getDurationUs();
-
     while (extractor.read(input, positionHolder) != Extractor.RESULT_END_OF_INPUT) {}
 
     assertThat(input.getPosition()).isLessThan(declaredLength);
     assertThat(output.seekMap).isSameInstanceAs(initialSeekMap);
     assertThat(output.seekMap.getDurationUs()).isEqualTo(initialDurationUs);
+  }
+
+  @Test
+  public void read_cbrSeekToFinalFrameWithTrailingMetadata_emitsFinalSample() throws Exception {
+    byte[] cleanData = createAdtsFrames(/* frameCount= */ 12);
+    byte[] taggedData = Bytes.concat(cleanData, createApeV2Trailer(/* totalSize= */ 128));
+    AdtsExtractor extractor = new AdtsExtractor(AdtsExtractor.FLAG_ENABLE_CONSTANT_BITRATE_SEEKING);
+    FakeExtractorOutput output = new FakeExtractorOutput();
+    extractor.init(output);
+    FakeExtractorInput input = new FakeExtractorInput.Builder().setData(taggedData).build();
+    PositionHolder positionHolder = new PositionHolder();
+    while (extractor.read(input, positionHolder) != Extractor.RESULT_END_OF_INPUT) {}
+    int sampleCountBeforeSeek = output.trackOutputs.get(0).getSampleCount();
+    SeekPoint lastFramePoint =
+        output.seekMap.getSeekPoints(output.seekMap.getDurationUs() - 1).first;
+
+    extractor.seek(lastFramePoint.position, lastFramePoint.timeUs);
+    input.setPosition((int) lastFramePoint.position);
+    while (extractor.read(input, positionHolder) != Extractor.RESULT_END_OF_INPUT) {}
+
+    assertThat(sampleCountBeforeSeek).isEqualTo(12);
+    assertThat(lastFramePoint.position).isEqualTo(220);
+    assertThat(output.trackOutputs.get(0).getSampleCount()).isEqualTo(sampleCountBeforeSeek + 1);
+  }
+
+  @Test
+  public void read_cbrInterleavedId3Metadata_outputsUnseekableSeekMap() throws Exception {
+    byte[] sampleData = getByteArray(ApplicationProvider.getApplicationContext(), SAMPLE_FILE);
+    byte[] interleavedId3 =
+        Id3TestUtil.buildTag(/* majorVersion= */ 4, /* flags= */ 0, new byte[10_000]);
+    byte[] data = Bytes.concat(sampleData, interleavedId3, sampleData);
+
+    FakeExtractorOutput output =
+        TestUtil.extractAllSamplesFromByteArray(
+            new AdtsExtractor(AdtsExtractor.FLAG_ENABLE_CONSTANT_BITRATE_SEEKING), data);
+
+    assertThat(output.seekMap.isSeekable()).isFalse();
+    assertThat(output.trackOutputs.get(0).getSampleCount()).isEqualTo(288);
+    assertThat(output.trackOutputs.get(1).getSampleCount()).isEqualTo(1);
+  }
+
+  @Test
+  public void read_cbrTruncatedTrailingFrame_excludesPartialFrameFromBitrate() throws Exception {
+    byte[] cleanData = createAdtsFrames(/* frameCount= */ 10, /* frameLength= */ 100);
+    byte[] partialFrame =
+        Bytes.concat(
+            createAdtsHeader(
+                /* sampleRateIndex= */ 4, /* channelConfig= */ 2, /* frameLength= */ 500),
+            new byte[353]);
+    byte[] truncatedData = Bytes.concat(cleanData, partialFrame);
+    FakeExtractorOutput cleanOutput =
+        TestUtil.extractAllSamplesFromByteArray(
+            new AdtsExtractor(AdtsExtractor.FLAG_ENABLE_CONSTANT_BITRATE_SEEKING), cleanData);
+
+    FakeExtractorOutput truncatedOutput =
+        TestUtil.extractAllSamplesFromByteArray(
+            new AdtsExtractor(AdtsExtractor.FLAG_ENABLE_CONSTANT_BITRATE_SEEKING), truncatedData);
+
+    assertThat(truncatedOutput.seekMap.isEstimated()).isFalse();
+    assertThat(truncatedOutput.seekMap.getDurationUs())
+        .isEqualTo(cleanOutput.seekMap.getDurationUs());
+    assertThat(truncatedOutput.seekMap.getSeekPoints(truncatedOutput.seekMap.getDurationUs()))
+        .isEqualTo(cleanOutput.seekMap.getSeekPoints(cleanOutput.seekMap.getDurationUs()));
+  }
+
+  private static void readUntilSeekMap(
+      Extractor extractor, ExtractorInput input, FakeExtractorOutput output) throws IOException {
+    PositionHolder positionHolder = new PositionHolder();
+    while (output.seekMap == null) {
+      assertThat(extractor.read(input, positionHolder)).isNotEqualTo(Extractor.RESULT_END_OF_INPUT);
+    }
   }
 
   private static byte[] createApeV2Trailer(int totalSize) {
@@ -328,6 +482,19 @@ public final class AdtsExtractorNonParameterizedTest {
     }
   }
 
+  private static byte[] createAdtsFrames(int frameCount) {
+    return createAdtsFrames(frameCount, /* frameLength= */ 20);
+  }
+
+  private static byte[] createAdtsFrames(int frameCount, int frameLength) {
+    byte[] data = new byte[frameCount * frameLength];
+    byte[] header = createAdtsHeader(/* sampleRateIndex= */ 4, /* channelConfig= */ 2, frameLength);
+    for (int i = 0; i < frameCount; i++) {
+      System.arraycopy(header, 0, data, i * frameLength, header.length);
+    }
+    return data;
+  }
+
   /**
    * Creates an ADTS stream of 20-byte AAC-LC stereo frames whose headers cycle through the given
    * sample rate indices. The stream is longer than the number of bytes that {@link
@@ -348,9 +515,14 @@ public final class AdtsExtractorNonParameterizedTest {
 
   /** Creates the 7-byte header of an MPEG-4 AAC-LC ADTS frame without a CRC. */
   private static byte[] createAdtsHeader(int sampleRateIndex, int channelConfig, int frameLength) {
+    return createAdtsHeader(sampleRateIndex, channelConfig, frameLength, /* hasCrc= */ false);
+  }
+
+  private static byte[] createAdtsHeader(
+      int sampleRateIndex, int channelConfig, int frameLength, boolean hasCrc) {
     return TestUtil.createByteArray(
         0xFF,
-        0xF1, // syncword, ID=0 (MPEG-4), layer=0, protection_absent=1.
+        hasCrc ? 0xF0 : 0xF1, // syncword, ID=0 (MPEG-4), layer=0, protection_absent.
         (1 << 6) | (sampleRateIndex << 2) | (channelConfig >> 2), // profile=1 (AAC-LC).
         ((channelConfig & 0x3) << 6) | (frameLength >> 11),
         (frameLength >> 3) & 0xFF,
