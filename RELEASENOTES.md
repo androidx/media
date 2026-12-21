@@ -292,6 +292,15 @@
         that the failure occurred in offload playback. Custom `AudioSink`
         implementations that support offload need to switch to the new
         constructors with `isOffload` set to `true` to keep these error codes.
+    *   Add PCM audio offload playback, which is active when enabled using
+        `Flags.enableFlag(Flags.FLAG_ENABLE_PCM_AUDIO_OFFLOAD)`. Enable offload
+        and configure the preference between encoded and PCM audio offload paths
+        for track selection using
+        `AudioOffloadPreferences.Builder.setAudioOffloadMode()` and
+        `setOffloadPathPreference()`. When track selection prefers the PCM
+        offload path and the device supports PCM offload for the format, PCM
+        audio from `MediaCodecAudioRenderer` (decoded audio or raw PCM input) is
+        played through an offload `AudioTrack`.
 *   Video:
     *   Consider HEVC profile compatibility flags when determining codec profile
         support from HEVC codec strings (for example `hvc1.0.4.H150.90`),

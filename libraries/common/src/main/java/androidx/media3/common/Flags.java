@@ -425,7 +425,9 @@ public final class Flags {
    * Flag to enable PCM audio offload in ExoPlayer.
    *
    * <p>When enabled, ExoPlayer detects and advertises PCM audio offload support via {@code
-   * RendererCapabilities.AUDIO_OFFLOAD_PCM_SUPPORTED}.
+   * RendererCapabilities.AUDIO_OFFLOAD_PCM_SUPPORTED} and plays supported PCM audio through an
+   * offloaded {@link android.media.AudioTrack} when track selection prefers PCM offload via {@link
+   * TrackSelectionParameters.AudioOffloadPreferences}.
    *
    * <p>This flag is not yet covered by canary mode and defaults to {@code false}.
    */
