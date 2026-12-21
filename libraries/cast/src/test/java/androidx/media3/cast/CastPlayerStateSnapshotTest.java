@@ -41,6 +41,7 @@ public final class CastPlayerStateSnapshotTest {
     assertThat(defaultSnapshot.timeline).isEqualTo(CastTimeline.EMPTY_CAST_TIMELINE);
     assertThat(defaultSnapshot.currentWindowIndex).isEqualTo(0);
     assertThat(defaultSnapshot.maskedPositionMs).isEqualTo(C.TIME_UNSET);
+    assertThat(defaultSnapshot.playWhenReady).isFalse();
   }
 
   @Test
@@ -51,6 +52,7 @@ public final class CastPlayerStateSnapshotTest {
             .setTimeline(timeline)
             .setCurrentWindowIndex(1)
             .setMaskedPositionMs(5_000L)
+            .setPlayWhenReady(true)
             .build();
 
     CastPlayerStateSnapshot updated = original.buildUpon().setMaskedPositionMs(10_000L).build();
@@ -58,6 +60,7 @@ public final class CastPlayerStateSnapshotTest {
     assertThat(updated.timeline).isEqualTo(timeline);
     assertThat(updated.currentWindowIndex).isEqualTo(1);
     assertThat(updated.maskedPositionMs).isEqualTo(10_000L);
+    assertThat(updated.playWhenReady).isTrue();
     assertThat(original.maskedPositionMs).isEqualTo(5_000L);
   }
 
@@ -98,18 +101,22 @@ public final class CastPlayerStateSnapshotTest {
             .setTimeline(timeline1)
             .setCurrentWindowIndex(1)
             .setMaskedPositionMs(5_000L)
+            .setPlayWhenReady(true)
             .build();
     CastPlayerStateSnapshot copy = base.buildUpon().build();
     CastPlayerStateSnapshot differentTimeline = base.buildUpon().setTimeline(timeline2).build();
     CastPlayerStateSnapshot differentWindow = base.buildUpon().setCurrentWindowIndex(0).build();
     CastPlayerStateSnapshot differentPosition =
         base.buildUpon().setMaskedPositionMs(9_000L).build();
+    CastPlayerStateSnapshot differentPlayWhenReady =
+        base.buildUpon().setPlayWhenReady(false).build();
 
     assertThat(base).isEqualTo(copy);
     assertThat(base.hashCode()).isEqualTo(copy.hashCode());
     assertThat(base).isNotEqualTo(differentTimeline);
     assertThat(base).isNotEqualTo(differentWindow);
     assertThat(base).isNotEqualTo(differentPosition);
+    assertThat(base).isNotEqualTo(differentPlayWhenReady);
   }
 
   private static CastTimeline createTimeline(String... mediaIds) {

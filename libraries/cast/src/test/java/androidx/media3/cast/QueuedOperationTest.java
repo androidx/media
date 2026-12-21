@@ -27,6 +27,7 @@ import androidx.media3.cast.QueuedOperation.MoveMediaItemsOperation;
 import androidx.media3.cast.QueuedOperation.RemoveMediaItemsOperation;
 import androidx.media3.cast.QueuedOperation.SeekOperation;
 import androidx.media3.cast.QueuedOperation.SetMediaItemsOperation;
+import androidx.media3.cast.QueuedOperation.SetPlayWhenReadyOperation;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MediaMetadata;
@@ -890,6 +891,118 @@ public final class QueuedOperationTest {
   }
 
   @Test
+  public void executesLoad_nonAddOperations_returnsExpectedDefaults() {
+    RemoteMediaClient mockRemoteMediaClient = createMockRemoteMediaClient(/* itemIds...= */ 10, 20);
+    SetMediaItemsOperation setOp =
+        new SetMediaItemsOperation(
+            ImmutableList.of(createMediaItem("B")), /* startIndex= */ 0, /* startPositionMs= */ 0L);
+    MoveMediaItemsOperation moveOp =
+        new MoveMediaItemsOperation(
+            ImmutableList.of(ItemUid.of("uid-0")), /* insertBeforePeriodUid= */ null);
+    RemoveMediaItemsOperation removeOp =
+        new RemoveMediaItemsOperation(ImmutableList.of(ItemUid.of("uid-0")));
+    SeekOperation seekOp =
+        new SeekOperation(
+            /* positionMs= */ 5_000L,
+            /* targetPeriodUid= */ ItemUid.of("uid-1"),
+            /* isWindowChange= */ true);
+    SetPlayWhenReadyOperation playOp = new SetPlayWhenReadyOperation(/* playWhenReady= */ true);
+
+    assertThat(setOp.executesLoad(mockRemoteMediaClient)).isTrue();
+    assertThat(moveOp.executesLoad(mockRemoteMediaClient)).isFalse();
+    assertThat(removeOp.executesLoad(mockRemoteMediaClient)).isFalse();
+    assertThat(seekOp.executesLoad(mockRemoteMediaClient)).isFalse();
+    assertThat(playOp.executesLoad(mockRemoteMediaClient)).isFalse();
+  }
+
+  @Test
+  public void addMediaItems_emptyReceiverQueueOrNullStatus_executesLoadReturnsTrue() {
+    RemoteMediaClient emptyQueueClient = createMockRemoteMediaClient();
+    RemoteMediaClient nullStatusClient = mock(RemoteMediaClient.class);
+    AddMediaItemsOperation operation =
+        new AddMediaItemsOperation(
+            /* insertBeforePeriodUid= */ null, ImmutableList.of(createMediaItem("B")));
+
+    assertThat(operation.executesLoad(emptyQueueClient)).isTrue();
+    assertThat(operation.executesLoad(nullStatusClient)).isTrue();
+  }
+
+  @Test
+  public void addMediaItems_nonEmptyReceiverQueue_executesLoadReturnsFalse() {
+    RemoteMediaClient populatedQueueClient = createMockRemoteMediaClient(/* itemIds...= */ 10);
+    AddMediaItemsOperation operation =
+        new AddMediaItemsOperation(
+            /* insertBeforePeriodUid= */ null, ImmutableList.of(createMediaItem("B")));
+
+    assertThat(operation.executesLoad(populatedQueueClient)).isFalse();
+  }
+
+  @Test
+  public void setPlayWhenReady_metadataAndMasking_updatesPlayWhenReady() {
+    CastPlayerStateSnapshot initialSnapshot =
+        createSampleSnapshot(/* currentWindowIndex= */ 0, "A");
+    SetPlayWhenReadyOperation playOp = new SetPlayWhenReadyOperation(/* playWhenReady= */ true);
+    SetPlayWhenReadyOperation pauseOp = new SetPlayWhenReadyOperation(/* playWhenReady= */ false);
+
+    CastPlayerStateSnapshot playingSnapshot =
+        playOp.createMaskedSnapshot(initialSnapshot, timelineTracker);
+    CastPlayerStateSnapshot pausedSnapshot =
+        pauseOp.createMaskedSnapshot(playingSnapshot, timelineTracker);
+
+    assertThat(playOp.isPlaybackStateOperation()).isTrue();
+    assertThat(playOp.requiresCompleteTimeline()).isFalse();
+    assertThat(playingSnapshot.playWhenReady).isTrue();
+    assertThat(playingSnapshot.timeline).isSameInstanceAs(initialSnapshot.timeline);
+    assertThat(pausedSnapshot.playWhenReady).isFalse();
+  }
+
+  @Test
+  public void setPlayWhenReady_canExecute_nullMediaStatus_returnsFalse() {
+    RemoteMediaClient mockRemoteMediaClient = mock(RemoteMediaClient.class);
+    when(mockRemoteMediaClient.getMediaStatus()).thenReturn(null);
+    SetPlayWhenReadyOperation playOp = new SetPlayWhenReadyOperation(/* playWhenReady= */ true);
+
+    assertThat(playOp.canExecute(timelineTracker, mockRemoteMediaClient)).isFalse();
+  }
+
+  @Test
+  public void setPlayWhenReady_canExecute_activeMedia_returnsTrue() {
+    RemoteMediaClient mockRemoteMediaClient = mock(RemoteMediaClient.class);
+    when(mockRemoteMediaClient.getMediaStatus()).thenReturn(mock(MediaStatus.class));
+    when(mockRemoteMediaClient.getPlayerState()).thenReturn(MediaStatus.PLAYER_STATE_PAUSED);
+    SetPlayWhenReadyOperation playOp = new SetPlayWhenReadyOperation(/* playWhenReady= */ true);
+
+    assertThat(playOp.canExecute(timelineTracker, mockRemoteMediaClient)).isTrue();
+  }
+
+  @Test
+  public void setPlayWhenReady_canExecute_queueEnded_returnsFalse() {
+    RemoteMediaClient mockRemoteMediaClient = mock(RemoteMediaClient.class);
+    when(mockRemoteMediaClient.getMediaStatus()).thenReturn(mock(MediaStatus.class));
+    when(mockRemoteMediaClient.getPlayerState()).thenReturn(MediaStatus.PLAYER_STATE_IDLE);
+    when(mockRemoteMediaClient.getIdleReason()).thenReturn(MediaStatus.IDLE_REASON_FINISHED);
+    SetPlayWhenReadyOperation playOp = new SetPlayWhenReadyOperation(/* playWhenReady= */ true);
+
+    assertThat(playOp.canExecute(timelineTracker, mockRemoteMediaClient)).isFalse();
+  }
+
+  @Test
+  public void setPlayWhenReady_execute_callsPlayOrPauseOnRemoteMediaClient() {
+    RemoteMediaClient mockRemoteMediaClient = mock(RemoteMediaClient.class);
+    PlayerTransferState transferState = new PlayerTransferState.Builder().build();
+    SetPlayWhenReadyOperation playOp = new SetPlayWhenReadyOperation(/* playWhenReady= */ true);
+    SetPlayWhenReadyOperation pauseOp = new SetPlayWhenReadyOperation(/* playWhenReady= */ false);
+
+    PendingResult<MediaChannelResult> unusedPlay =
+        playOp.execute(mockRemoteMediaClient, timelineTracker, transferState);
+    PendingResult<MediaChannelResult> unusedPause =
+        pauseOp.execute(mockRemoteMediaClient, timelineTracker, transferState);
+
+    verify(mockRemoteMediaClient).play();
+    verify(mockRemoteMediaClient).pause();
+  }
+
+  @Test
   public void setMediaItems_getReloadStartPositionMs_returnsStartPosition() {
     SetMediaItemsOperation unsetOperation =
         new SetMediaItemsOperation(
@@ -1339,6 +1452,16 @@ public final class QueuedOperationTest {
     verify(mockRemoteMediaClient)
         .seek(
             new MediaSeekOptions.Builder().setPosition(15_000L).setIsSeekToInfinite(false).build());
+  }
+
+  private static RemoteMediaClient createMockRemoteMediaClient(int... itemIds) {
+    RemoteMediaClient mockRemoteMediaClient = mock(RemoteMediaClient.class);
+    MediaStatus mockMediaStatus = mock(MediaStatus.class);
+    MediaQueue mockMediaQueue = mock(MediaQueue.class);
+    when(mockRemoteMediaClient.getMediaStatus()).thenReturn(mockMediaStatus);
+    when(mockRemoteMediaClient.getMediaQueue()).thenReturn(mockMediaQueue);
+    when(mockMediaQueue.getItemIds()).thenReturn(itemIds);
+    return mockRemoteMediaClient;
   }
 
   private CastPlayerStateSnapshot createSampleSnapshot(int currentWindowIndex, String... mediaIds) {

@@ -548,6 +548,10 @@
         output switcher, crashes when unparceling route descriptor bundles with
         unknown `Parcelable` classes or unexpected types, and accessibility
         click activation in `MediaRouteChooserDialog`.
+    *   Fix an issue where calling `play()` or `pause()` immediately after
+        `setMediaItems()` could target the previous media session on the
+        receiver instead of the newly loaded item
+        ([#3557](https://github.com/androidx/media/issues/3557)).
 *   Test Utilities:
     *   Add `HttpDataSourceContractTest` extending `DataSourceContractTest` with
         HTTP-specific contract tests for `HttpDataSource` implementations.

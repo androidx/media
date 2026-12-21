@@ -222,7 +222,7 @@ public class RemoteCastPlayerTest {
   @Before
   public void setUp() {
     defaultPendingResult = new RecordingPendingResult();
-    defaultSuccessResult = new SuccessMediaChannelResult();
+    defaultSuccessResult = new FakeMediaChannelResult(CastStatusCodes.SUCCESS);
     when(mockCastContext.getSessionManager()).thenReturn(mockSessionManager);
     lenient()
         .when(mockSessionManager.getCurrentCastSession())
@@ -385,8 +385,6 @@ public class RemoteCastPlayerTest {
         /* mediaQueueItemIds= */ new int[] {1},
         /* currentItemId= */ 1);
     reset(mockListener);
-    when(mockRemoteMediaClient.play()).thenReturn(mockPendingResult);
-    when(mockRemoteMediaClient.pause()).thenReturn(mockPendingResult);
 
     remoteCastPlayer.play();
     assertThat(remoteCastPlayer.getPlayWhenReady()).isTrue();
@@ -4520,7 +4518,6 @@ public class RemoteCastPlayerTest {
   @Test
   public void addMediaItems_whenReceiverClearedWhileQueued_callsLoadWithCurrentPlayerState() {
     startCastSession();
-    when(mockRemoteMediaClient.pause()).thenReturn(mockPendingResult);
     when(mockRemoteMediaClient.queueSetRepeatMode(anyInt(), eq(null)))
         .thenReturn(mockPendingResult);
     MediaItem item1 = createMediaItem(/* mediaQueueItemId= */ 1);
@@ -6437,6 +6434,701 @@ public class RemoteCastPlayerTest {
     assertThat(remoteCastPlayer.getCurrentPosition()).isEqualTo(2_000L);
   }
 
+  // Verifies androidx/media#3557: play() right after setMediaItems() on an active paused receiver
+  // waits for load() to complete instead of targeting the previous media session.
+  @Test
+  public void setMediaItems_followedByPlay_dispatchesPlayAfterLoadCompletes() {
+    MediaItem oldItem = createMediaItem(/* mediaQueueItemId= */ 1);
+    MediaItem newItem = createMediaItem(/* mediaQueueItemId= */ 2);
+    startSessionWithQueue(
+        /* playing= */ false,
+        ImmutableList.of(oldItem),
+        /* itemIds= */ new int[] {10},
+        /* currentItemId= */ 10);
+
+    remoteCastPlayer.setMediaItems(ImmutableList.of(newItem));
+    remoteCastPlayer.play();
+
+    assertThat(remoteCastPlayer.getPlayWhenReady()).isTrue();
+    verify(mockRemoteMediaClient).load(loadArgumentCaptor.capture());
+    assertThat(loadArgumentCaptor.getValue().getAutoplay()).isFalse();
+    verify(mockRemoteMediaClient, never()).play();
+
+    // Receiver finishes load() in PAUSED state; queued play() must now dispatch to the new session.
+    updateTimeLine(
+        ImmutableList.of(newItem),
+        /* mediaQueueItemIds= */ new int[] {20},
+        /* currentItemId= */ 20);
+
+    verify(mockRemoteMediaClient).play();
+    assertThat(remoteCastPlayer.getPlayWhenReady()).isTrue();
+  }
+
+  @Test
+  public void setMediaItems_playWhenLoadCompletesInLoadingState_dispatchesPlay() {
+    startCastSession();
+    MediaItem newItem = createMediaItem(/* mediaQueueItemId= */ 1);
+
+    remoteCastPlayer.setMediaItems(ImmutableList.of(newItem));
+    remoteCastPlayer.play();
+    ResultCallback<? super MediaChannelResult> loadCallback = popLastPendingCallback();
+    // In PLAYER_STATE_LOADING, receiver playWhenReady is ignored even if load completed.
+    currentMediaStatus = mockMediaStatus;
+    when(mockRemoteMediaClient.getPlayerState()).thenReturn(MediaStatus.PLAYER_STATE_LOADING);
+    loadCallback.onResult(defaultSuccessResult);
+
+    verify(mockRemoteMediaClient).play();
+    assertThat(remoteCastPlayer.getPlayWhenReady()).isTrue();
+  }
+
+  @Test
+  public void addMediaItems_emptyQueueFollowedByPlay_dispatchesPlayAfterLoadCompletes() {
+    startCastSession();
+    MediaItem item = createMediaItem(/* mediaQueueItemId= */ 1);
+
+    remoteCastPlayer.addMediaItems(ImmutableList.of(item));
+    remoteCastPlayer.play();
+
+    assertThat(remoteCastPlayer.getPlayWhenReady()).isTrue();
+    verify(mockRemoteMediaClient).load(any(MediaLoadRequestData.class));
+    verify(mockRemoteMediaClient, never()).play();
+
+    when(mockRemoteMediaClient.getPlayerState()).thenReturn(MediaStatus.PLAYER_STATE_PAUSED);
+    when(mockRemoteMediaClient.isPaused()).thenReturn(true);
+    updateTimeLine(
+        ImmutableList.of(item), /* mediaQueueItemIds= */ new int[] {10}, /* currentItemId= */ 10);
+
+    verify(mockRemoteMediaClient).play();
+  }
+
+  @Test
+  public void seekTo_endedQueueReloadStatusUpdateBeforeCallback_dispatchesPlayAfterCallback() {
+    MediaItem item1 = createMediaItem(/* mediaQueueItemId= */ 1);
+    MediaItem item2 = createMediaItem(/* mediaQueueItemId= */ 2);
+    startSessionWithQueue(
+        /* playing= */ false,
+        ImmutableList.of(item1, item2),
+        /* itemIds= */ new int[] {10, 20},
+        /* currentItemId= */ 20);
+    simulateNaturalQueueEnd();
+    remoteCastPlayer.setPlayWhenReady(false);
+    clearInvocations(mockRemoteMediaClient);
+
+    remoteCastPlayer.seekTo(/* mediaItemIndex= */ 0, /* positionMs= */ 0L);
+    ResultCallback<? super MediaChannelResult> loadCallback = popLastPendingCallback();
+    remoteCastPlayer.play();
+
+    verify(mockRemoteMediaClient).load(loadArgumentCaptor.capture());
+    assertThat(loadArgumentCaptor.getValue().getAutoplay()).isFalse();
+    verify(mockRemoteMediaClient, never()).play();
+
+    // Matches GMS MediaControlChannel ordering: MediaStatus updates and onStatusUpdated() fires
+    // before load()'s ResultCallback runs.
+    when(mockRemoteMediaClient.getPlayerState()).thenReturn(MediaStatus.PLAYER_STATE_PAUSED);
+    when(mockRemoteMediaClient.isPaused()).thenReturn(true);
+    updateTimeLine(
+        ImmutableList.of(item1, item2),
+        /* mediaQueueItemIds= */ new int[] {100, 200},
+        /* currentItemId= */ 100,
+        new int[] {MediaInfo.STREAM_TYPE_BUFFERED, MediaInfo.STREAM_TYPE_BUFFERED},
+        new long[] {0L, 0L},
+        /* positionMs= */ C.TIME_UNSET,
+        /* notifyStatusUpdate= */ false);
+    remoteMediaClientCallback.onStatusUpdated();
+
+    verify(mockRemoteMediaClient, never()).play();
+    assertThat(remoteCastPlayer.getPlayWhenReady()).isTrue();
+
+    loadCallback.onResult(defaultSuccessResult);
+
+    verify(mockRemoteMediaClient).play();
+    assertThat(remoteCastPlayer.getPlayWhenReady()).isTrue();
+  }
+
+  @Test
+  public void setMediaItems_pendingQueueFetchesFollowedByPlay_dispatchesPlayImmediately() {
+    startCastSession();
+    MediaItem item0 = createMediaItem(/* mediaQueueItemId= */ 1);
+    MediaItem item1 = createMediaItem(/* mediaQueueItemId= */ 2);
+
+    remoteCastPlayer.setMediaItems(ImmutableList.of(item0, item1));
+    remoteCastPlayer.play();
+    verify(mockRemoteMediaClient).load(loadArgumentCaptor.capture());
+    ResultCallback<? super MediaChannelResult> loadCallback = popLastPendingCallback();
+    stubPendingQueueFetchAfterLoad(
+        loadArgumentCaptor.getValue(), /* confirmedItemId= */ 100, /* pendingItemId= */ 101);
+    when(mockRemoteMediaClient.getPlayerState()).thenReturn(MediaStatus.PLAYER_STATE_PAUSED);
+    when(mockRemoteMediaClient.isPaused()).thenReturn(true);
+    loadCallback.onResult(defaultSuccessResult);
+
+    // Even while item 101 is still pending in MediaQueue, play() dispatches immediately and the
+    // masked 2-item timeline is preserved.
+    verify(mockRemoteMediaClient).play();
+    assertThat(remoteCastPlayer.getCurrentTimeline().getWindowCount()).isEqualTo(2);
+    assertThat(remoteCastPlayer.getPlayWhenReady()).isTrue();
+  }
+
+  @Test
+  public void addMediaItems_followedByMoveAndPause_masksImmediatelyAndDispatchesInOrder() {
+    MediaItem item1 = createMediaItem(/* mediaQueueItemId= */ 1);
+    MediaItem item2 = createMediaItem(/* mediaQueueItemId= */ 2);
+    MediaItem item3 = createMediaItem(/* mediaQueueItemId= */ 3);
+    startSessionWithQueue(
+        /* playing= */ true,
+        ImmutableList.of(item1, item2),
+        /* itemIds= */ new int[] {10, 20},
+        /* currentItemId= */ 10);
+
+    remoteCastPlayer.addMediaItems(ImmutableList.of(item3));
+    remoteCastPlayer.moveMediaItem(/* currentIndex= */ 2, /* newIndex= */ 1);
+    remoteCastPlayer.pause();
+
+    // Pause masks playWhenReady immediately while waiting in FIFO order behind add and move.
+    assertThat(remoteCastPlayer.getPlayWhenReady()).isFalse();
+    verify(mockRemoteMediaClient).queueInsertItems(any(MediaQueueItem[].class), anyInt(), any());
+    verify(mockRemoteMediaClient, never()).queueReorderItems(any(int[].class), anyInt(), any());
+    verify(mockRemoteMediaClient, never()).pause();
+
+    updateTimeLine(
+        ImmutableList.of(item1, item2, item3),
+        /* mediaQueueItemIds= */ new int[] {10, 20, 30},
+        /* currentItemId= */ 10);
+
+    verify(mockRemoteMediaClient).queueReorderItems(eq(new int[] {30}), eq(20), eq(null));
+    verify(mockRemoteMediaClient, never()).pause();
+
+    updateTimeLine(
+        ImmutableList.of(item1, item3, item2),
+        /* mediaQueueItemIds= */ new int[] {10, 30, 20},
+        /* currentItemId= */ 10);
+
+    verify(mockRemoteMediaClient).pause();
+    assertThat(remoteCastPlayer.getPlayWhenReady()).isFalse();
+  }
+
+  @Test
+  public void setMediaItems_playThenPause_coalescesToPauseOnly() {
+    startCastSession();
+    MediaItem item = createMediaItem(/* mediaQueueItemId= */ 1);
+
+    remoteCastPlayer.setMediaItems(ImmutableList.of(item));
+    remoteCastPlayer.play();
+    remoteCastPlayer.pause();
+    when(mockRemoteMediaClient.getPlayerState()).thenReturn(MediaStatus.PLAYER_STATE_PAUSED);
+    when(mockRemoteMediaClient.isPaused()).thenReturn(true);
+    updateTimeLine(
+        ImmutableList.of(item), /* mediaQueueItemIds= */ new int[] {10}, /* currentItemId= */ 10);
+
+    verify(mockRemoteMediaClient).load(loadArgumentCaptor.capture());
+    assertThat(loadArgumentCaptor.getValue().getAutoplay()).isFalse();
+    verify(mockRemoteMediaClient, never()).play();
+    verify(mockRemoteMediaClient).pause();
+    assertThat(remoteCastPlayer.getPlayWhenReady()).isFalse();
+  }
+
+  @Test
+  public void play_followedBySetMediaItems_loadsWithAutoplayTrueAndIgnoresStalePlay() {
+    MediaItem oldItem = createMediaItem(/* mediaQueueItemId= */ 1);
+    MediaItem newItem = createMediaItem(/* mediaQueueItemId= */ 2);
+    startSessionWithQueue(
+        /* playing= */ false,
+        ImmutableList.of(oldItem),
+        /* itemIds= */ new int[] {10},
+        /* currentItemId= */ 10);
+
+    remoteCastPlayer.play();
+    verify(mockPendingResult).setResultCallback(setResultCallbackArgumentCaptor.capture());
+    ResultCallback<MediaChannelResult> stalePlayCallback =
+        setResultCallbackArgumentCaptor.getValue();
+    remoteCastPlayer.setMediaItems(ImmutableList.of(newItem));
+    clearInvocations(mockListener);
+    // Stale play() callback and old-session paused status update arrive while load(autoplay=true)
+    // is still in flight; playWhenReady must remain true across both and through LOADING
+    // completion.
+    stalePlayCallback.onResult(defaultSuccessResult);
+    remoteMediaClientCallback.onStatusUpdated();
+    when(mockRemoteMediaClient.getPlayerState()).thenReturn(MediaStatus.PLAYER_STATE_LOADING);
+    popLastPendingCallback().onResult(defaultSuccessResult);
+
+    verify(mockRemoteMediaClient).load(loadArgumentCaptor.capture());
+    assertThat(loadArgumentCaptor.getValue().getAutoplay()).isTrue();
+    assertThat(remoteCastPlayer.getPlayWhenReady()).isTrue();
+    verify(mockListener, never()).onPlayWhenReadyChanged(anyBoolean(), anyInt());
+  }
+
+  @Test
+  public void setMediaItems_playThenSetMediaItems_loadsSecondWithAutoplayTrue() {
+    startCastSession();
+    MediaItem item1 = createMediaItem(/* mediaQueueItemId= */ 1);
+    MediaItem item2 = createMediaItem(/* mediaQueueItemId= */ 2);
+
+    remoteCastPlayer.setMediaItems(ImmutableList.of(item1));
+    remoteCastPlayer.play();
+    remoteCastPlayer.setMediaItems(ImmutableList.of(item2));
+
+    verify(mockRemoteMediaClient, times(2)).load(loadArgumentCaptor.capture());
+    assertThat(loadArgumentCaptor.getAllValues().get(0).getAutoplay()).isFalse();
+    assertThat(loadArgumentCaptor.getAllValues().get(1).getAutoplay()).isTrue();
+    verify(mockRemoteMediaClient, never()).play();
+    assertThat(remoteCastPlayer.getPlayWhenReady()).isTrue();
+
+    when(mockRemoteMediaClient.getPlayerState()).thenReturn(MediaStatus.PLAYER_STATE_PLAYING);
+    when(mockRemoteMediaClient.isPaused()).thenReturn(false);
+    updateTimeLine(
+        ImmutableList.of(item2), /* mediaQueueItemIds= */ new int[] {20}, /* currentItemId= */ 20);
+
+    verify(mockRemoteMediaClient, never()).play();
+    assertThat(remoteCastPlayer.getPlayWhenReady()).isTrue();
+  }
+
+  @Test
+  public void setMediaItems_playWhenLoadFails_revertsPlayWhenReadyWithoutPlay() {
+    startCastSession();
+    MediaItem item = createMediaItem(/* mediaQueueItemId= */ 1);
+
+    remoteCastPlayer.setMediaItems(ImmutableList.of(item));
+    remoteCastPlayer.play();
+    popLastPendingCallback().onResult(new FakeMediaChannelResult(CastStatusCodes.FAILED));
+
+    verify(mockRemoteMediaClient, never()).play();
+    assertThat(remoteCastPlayer.getPlayWhenReady()).isFalse();
+    assertThat(remoteCastPlayer.getCurrentTimeline().isEmpty()).isTrue();
+  }
+
+  @Test
+  public void setMediaItems_playWhenLoadReplaced_dropsQueuedPlay() {
+    startCastSession();
+    MediaItem item = createMediaItem(/* mediaQueueItemId= */ 1);
+
+    remoteCastPlayer.setMediaItems(ImmutableList.of(item));
+    remoteCastPlayer.play();
+    popLastPendingCallback().onResult(new FakeMediaChannelResult(CastStatusCodes.REPLACED));
+
+    verify(mockRemoteMediaClient, never()).play();
+    assertThat(remoteCastPlayer.getPlayWhenReady()).isFalse();
+  }
+
+  @Test
+  public void addMediaItems_failsWithQueuedPause_clearsPendingAndRevertsPlayWhenReady() {
+    MediaItem item1 = createMediaItem(/* mediaQueueItemId= */ 1);
+    MediaItem item2 = createMediaItem(/* mediaQueueItemId= */ 2);
+    startSessionWithQueue(
+        /* playing= */ true,
+        ImmutableList.of(item1),
+        /* itemIds= */ new int[] {10},
+        /* currentItemId= */ 10);
+
+    remoteCastPlayer.addMediaItems(ImmutableList.of(item2));
+    ResultCallback<? super MediaChannelResult> addCallback = popLastPendingCallback();
+    remoteCastPlayer.pause();
+    addCallback.onResult(new FakeMediaChannelResult(CastStatusCodes.FAILED));
+
+    // Queue failure clears pending operations (including queued pause) back to receiver state.
+    verify(mockRemoteMediaClient, never()).pause();
+    assertThat(remoteCastPlayer.getCurrentTimeline().getWindowCount()).isEqualTo(1);
+    assertThat(remoteCastPlayer.getPlayWhenReady()).isTrue();
+  }
+
+  @Test
+  public void play_failsWithQueuedAdd_preservesQueuedAdd() {
+    MediaItem item1 = createMediaItem(/* mediaQueueItemId= */ 1);
+    MediaItem item2 = createMediaItem(/* mediaQueueItemId= */ 2);
+    startSessionWithQueue(
+        /* playing= */ false,
+        ImmutableList.of(item1),
+        /* itemIds= */ new int[] {10},
+        /* currentItemId= */ 10);
+
+    remoteCastPlayer.play();
+    remoteCastPlayer.addMediaItems(ImmutableList.of(item2));
+    verify(mockPendingResult).setResultCallback(setResultCallbackArgumentCaptor.capture());
+    setResultCallbackArgumentCaptor
+        .getValue()
+        .onResult(new FakeMediaChannelResult(CastStatusCodes.FAILED));
+
+    // Failed play() reverts playWhenReady without dropping or blocking the queued addMediaItems().
+    assertThat(remoteCastPlayer.getPlayWhenReady()).isFalse();
+    assertThat(remoteCastPlayer.getCurrentTimeline().getWindowCount()).isEqualTo(2);
+    verify(mockRemoteMediaClient)
+        .queueInsertItems(
+            any(MediaQueueItem[].class), eq(MediaQueueItem.INVALID_ITEM_ID), eq(null));
+  }
+
+  @Test
+  public void onStatusUpdated_pendingQueueFetchesAndInFlightPlay_adoptsPartialTimeline() {
+    startCastSession();
+    currentMediaStatus = mockMediaStatus;
+    MediaItem item0 = createMediaItem(/* mediaQueueItemId= */ 1);
+    MediaQueueItem queueItem0 = createMediaQueueItem(item0, /* itemId= */ 100);
+    when(mockRemoteMediaClient.getPlayerState()).thenReturn(MediaStatus.PLAYER_STATE_PAUSED);
+    when(mockRemoteMediaClient.isPaused()).thenReturn(true);
+    when(mockMediaQueue.getItemIds()).thenReturn(new int[] {100, 101});
+    when(mockMediaStatus.getCurrentItemId()).thenReturn(100);
+    when(mockMediaStatus.getMediaInfo()).thenReturn(queueItem0.getMedia());
+    when(mockMediaStatus.getQueueItems()).thenReturn(ImmutableList.of(queueItem0));
+    when(mockMediaQueue.getItemAtIndex(eq(0), anyBoolean())).thenReturn(queueItem0);
+    when(mockMediaQueue.getItemAtIndex(eq(1), anyBoolean())).thenReturn(null);
+
+    // Enqueue a playback-state op before the initial timeline has been populated.
+    remoteCastPlayer.play();
+    remoteMediaClientCallback.onStatusUpdated();
+
+    // An in-flight state operation must not block initial partial receiver timeline adoption.
+    assertThat(remoteCastPlayer.getCurrentTimeline().getWindowCount()).isEqualTo(2);
+    assertThat(
+            remoteCastPlayer
+                .getCurrentTimeline()
+                .getWindow(/* windowIndex= */ 0, new Timeline.Window())
+                .mediaItem
+                .localConfiguration
+                .uri
+                .toString())
+        .isEqualTo(item0.localConfiguration.uri.toString());
+    assertThat(remoteCastPlayer.getPlayWhenReady()).isTrue();
+  }
+
+  @Test
+  public void play_succeedsWhileReceiverLoading_preservesPlayWhenReadyWithoutFlicker() {
+    MediaItem item = createMediaItem(/* mediaQueueItemId= */ 1);
+    startSessionWithQueue(
+        /* playing= */ false,
+        ImmutableList.of(item),
+        /* itemIds= */ new int[] {10},
+        /* currentItemId= */ 10);
+    // Receiver transitions to PLAYER_STATE_LOADING where receiver playWhenReady is unavailable.
+    when(mockRemoteMediaClient.getPlayerState()).thenReturn(MediaStatus.PLAYER_STATE_LOADING);
+    remoteCastPlayer.play();
+    verify(mockPendingResult).setResultCallback(setResultCallbackArgumentCaptor.capture());
+    clearInvocations(mockListener);
+
+    // play() succeeds while receiver is still loading: must stay true without spurious callbacks.
+    setResultCallbackArgumentCaptor.getValue().onResult(defaultSuccessResult);
+
+    assertThat(remoteCastPlayer.getPlayWhenReady()).isTrue();
+    verify(mockListener, never()).onPlayWhenReadyChanged(anyBoolean(), anyInt());
+  }
+
+  @Test
+  public void setMediaItems_pauseSeekThenPlay_preservesPauseBeforeSeek() {
+    MediaItem item0 = createMediaItem(/* mediaQueueItemId= */ 1);
+    MediaItem item1 = createMediaItem(/* mediaQueueItemId= */ 2);
+    startSessionWithQueue(
+        /* playing= */ true,
+        ImmutableList.of(item0),
+        /* itemIds= */ new int[] {10},
+        /* currentItemId= */ 10);
+
+    remoteCastPlayer.setMediaItems(ImmutableList.of(item0, item1));
+    remoteCastPlayer.pause();
+    remoteCastPlayer.seekTo(/* mediaItemIndex= */ 1, /* positionMs= */ 5_000L);
+    remoteCastPlayer.play();
+    verify(mockRemoteMediaClient).load(loadArgumentCaptor.capture());
+    assertThat(loadArgumentCaptor.getValue().getAutoplay()).isTrue();
+    ResultCallback<? super MediaChannelResult> loadCallback = popLastPendingCallback();
+
+    // Load completes with item 1 still pending in MediaQueue so seekTo(1) waits on fetches.
+    stubPendingQueueFetchAfterLoad(
+        loadArgumentCaptor.getValue(), /* confirmedItemId= */ 100, /* pendingItemId= */ 101);
+    loadCallback.onResult(defaultSuccessResult);
+
+    // Pause before the seek barrier must not have been coalesced away by the trailing play().
+    verify(mockRemoteMediaClient).pause();
+    verify(mockRemoteMediaClient, never()).queueJumpToItem(anyInt(), anyLong(), any());
+    verify(mockRemoteMediaClient, never()).play();
+  }
+
+  @Test
+  public void onSessionStarted_playingToEmptySession_notifiesIsPlayingFalse() {
+    MediaItem item = createMediaItem(/* mediaQueueItemId= */ 1);
+    startSessionWithQueue(
+        /* playing= */ true,
+        ImmutableList.of(item),
+        /* itemIds= */ new int[] {10},
+        /* currentItemId= */ 10);
+    assertThat(remoteCastPlayer.isPlaying()).isTrue();
+    CastSession newCastSession = mock(CastSession.class);
+    RemoteMediaClient newRemoteMediaClient = mock(RemoteMediaClient.class);
+    MediaQueue newMediaQueue = mock(MediaQueue.class);
+    when(newCastSession.getRemoteMediaClient()).thenReturn(newRemoteMediaClient);
+    when(newRemoteMediaClient.getMediaQueue()).thenReturn(newMediaQueue);
+    when(newRemoteMediaClient.getMediaStatus()).thenReturn(null);
+    when(newRemoteMediaClient.getPlayerState()).thenReturn(MediaStatus.PLAYER_STATE_IDLE);
+
+    sessionManagerListener.onSessionStarted(newCastSession, /* sessionId= */ "new_session");
+    shadowOf(Looper.getMainLooper()).idle();
+
+    assertThat(remoteCastPlayer.getCurrentTimeline().isEmpty()).isTrue();
+    assertThat(remoteCastPlayer.getPlaybackState()).isEqualTo(Player.STATE_IDLE);
+    assertThat(remoteCastPlayer.getPlayWhenReady()).isTrue();
+    assertThat(remoteCastPlayer.isPlaying()).isFalse();
+    verify(mockListener).onPlaybackStateChanged(Player.STATE_IDLE);
+    verify(mockListener).onIsPlayingChanged(false);
+  }
+
+  // Verifies both onPlayWhenReadyChanged(false, REMOTE) and onIsPlayingChanged(false) fire.
+  @Test
+  public void onSessionStarted_playingToPausedSession_notifiesPlayWhenReadyFalse() {
+    MediaItem item1 = createMediaItem(/* mediaQueueItemId= */ 1);
+    MediaItem item2 = createMediaItem(/* mediaQueueItemId= */ 2);
+    startSessionWithQueue(
+        /* playing= */ true,
+        ImmutableList.of(item1),
+        /* itemIds= */ new int[] {10},
+        /* currentItemId= */ 10);
+    assertThat(remoteCastPlayer.isPlaying()).isTrue();
+    CastSession newCastSession = mock(CastSession.class);
+    RemoteMediaClient newRemoteMediaClient = mock(RemoteMediaClient.class);
+    MediaQueue newMediaQueue = mock(MediaQueue.class);
+    MediaStatus newMediaStatus = mock(MediaStatus.class);
+    MediaQueueItem newQueueItem = createMediaQueueItem(item2, /* itemId= */ 20);
+    when(newCastSession.getRemoteMediaClient()).thenReturn(newRemoteMediaClient);
+    when(newRemoteMediaClient.getMediaQueue()).thenReturn(newMediaQueue);
+    when(newRemoteMediaClient.getMediaStatus()).thenReturn(newMediaStatus);
+    when(newRemoteMediaClient.getPlayerState()).thenReturn(MediaStatus.PLAYER_STATE_PAUSED);
+    when(newRemoteMediaClient.isPaused()).thenReturn(true);
+    when(newMediaStatus.getCurrentItemId()).thenReturn(20);
+    when(newMediaStatus.getMediaInfo()).thenReturn(newQueueItem.getMedia());
+    when(newMediaStatus.getQueueItems()).thenReturn(ImmutableList.of(newQueueItem));
+    when(newMediaQueue.getItemIds()).thenReturn(new int[] {20});
+
+    sessionManagerListener.onSessionStarted(newCastSession, /* sessionId= */ "new_session");
+    shadowOf(Looper.getMainLooper()).idle();
+
+    assertThat(remoteCastPlayer.getPlayWhenReady()).isFalse();
+    assertThat(remoteCastPlayer.isPlaying()).isFalse();
+    verify(mockListener).onPlayWhenReadyChanged(false, Player.PLAY_WHEN_READY_CHANGE_REASON_REMOTE);
+    verify(mockListener).onIsPlayingChanged(false);
+  }
+
+  // Verifies Play before Add is consumed into load() so no redundant play() runs before Pause.
+  @Test
+  public void removeMediaItem_lastItemPlayAddPause_consumesPlayInLoad() {
+    MediaItem item1 = createMediaItem(/* mediaQueueItemId= */ 1);
+    MediaItem item2 = createMediaItem(/* mediaQueueItemId= */ 2);
+    startSessionWithQueue(
+        /* playing= */ false,
+        ImmutableList.of(item1),
+        /* itemIds= */ new int[] {10},
+        /* currentItemId= */ 10);
+
+    remoteCastPlayer.removeMediaItem(/* index= */ 0);
+    remoteCastPlayer.play();
+    remoteCastPlayer.addMediaItems(ImmutableList.of(item2));
+    remoteCastPlayer.pause();
+
+    // Remove completes and empties the receiver: Add dispatches load(autoplay=true) and consumes
+    // the preceding Play so only Pause remains queued behind the load.
+    currentMediaStatus = null;
+    when(mockRemoteMediaClient.getPlayerState()).thenReturn(MediaStatus.PLAYER_STATE_IDLE);
+    updateTimeLine(
+        ImmutableList.of(),
+        /* mediaQueueItemIds= */ new int[0],
+        /* currentItemId= */ MediaQueueItem.INVALID_ITEM_ID);
+
+    verify(mockRemoteMediaClient).load(loadArgumentCaptor.capture());
+    assertThat(loadArgumentCaptor.getValue().getAutoplay()).isTrue();
+    verify(mockRemoteMediaClient, never()).play();
+    verify(mockRemoteMediaClient, never()).pause();
+
+    // Load completes: Pause dispatches immediately without a redundant play().
+    when(mockRemoteMediaClient.getPlayerState()).thenReturn(MediaStatus.PLAYER_STATE_PLAYING);
+    when(mockRemoteMediaClient.isPaused()).thenReturn(false);
+    updateTimeLine(
+        ImmutableList.of(item2), /* mediaQueueItemIds= */ new int[] {20}, /* currentItemId= */ 20);
+
+    verify(mockRemoteMediaClient, never()).play();
+    verify(mockRemoteMediaClient).pause();
+    assertThat(remoteCastPlayer.getPlayWhenReady()).isFalse();
+  }
+
+  @Test
+  public void removeMediaItem_lastItemPlayThenAddFails_retainsPreLoadPlayWhenReady() {
+    MediaItem item1 = createMediaItem(/* mediaQueueItemId= */ 1);
+    MediaItem item2 = createMediaItem(/* mediaQueueItemId= */ 2);
+    startSessionWithQueue(
+        /* playing= */ false,
+        ImmutableList.of(item1),
+        /* itemIds= */ new int[] {10},
+        /* currentItemId= */ 10);
+
+    remoteCastPlayer.removeMediaItem(/* index= */ 0);
+    remoteCastPlayer.play();
+    remoteCastPlayer.addMediaItems(ImmutableList.of(item2));
+
+    currentMediaStatus = null;
+    when(mockRemoteMediaClient.getPlayerState()).thenReturn(MediaStatus.PLAYER_STATE_IDLE);
+    updateTimeLine(
+        ImmutableList.of(),
+        /* mediaQueueItemIds= */ new int[0],
+        /* currentItemId= */ MediaQueueItem.INVALID_ITEM_ID);
+    verify(mockRemoteMediaClient).load(any(MediaLoadRequestData.class));
+    popLastPendingCallback().onResult(new FakeMediaChannelResult(CastStatusCodes.FAILED));
+
+    assertThat(remoteCastPlayer.getCurrentTimeline().isEmpty()).isTrue();
+    assertThat(remoteCastPlayer.getPlayWhenReady()).isTrue();
+  }
+
+  @Test
+  public void seekTo_afterPauseAndPlay_waitsForPlaybackStateOperations() {
+    MediaItem item1 = createMediaItem(/* mediaQueueItemId= */ 1);
+    MediaItem item2 = createMediaItem(/* mediaQueueItemId= */ 2);
+    startSessionWithQueue(
+        /* playing= */ true,
+        ImmutableList.of(item1, item2),
+        /* itemIds= */ new int[] {10, 20},
+        /* currentItemId= */ 10);
+
+    remoteCastPlayer.pause();
+    remoteCastPlayer.play();
+    remoteCastPlayer.seekTo(/* mediaItemIndex= */ 1, /* positionMs= */ 5000);
+
+    verify(mockRemoteMediaClient).pause();
+    verify(mockRemoteMediaClient, never()).play();
+    verify(mockRemoteMediaClient, never()).queueJumpToItem(anyInt(), anyLong(), any());
+
+    verify(mockPendingResult).setResultCallback(setResultCallbackArgumentCaptor.capture());
+    when(mockRemoteMediaClient.getPlayerState()).thenReturn(MediaStatus.PLAYER_STATE_PAUSED);
+    when(mockRemoteMediaClient.isPaused()).thenReturn(true);
+    setResultCallbackArgumentCaptor.getValue().onResult(defaultSuccessResult);
+
+    verify(mockRemoteMediaClient).play();
+    verify(mockRemoteMediaClient, never()).queueJumpToItem(anyInt(), anyLong(), any());
+
+    verify(mockPendingResult, times(2))
+        .setResultCallback(setResultCallbackArgumentCaptor.capture());
+    when(mockRemoteMediaClient.getPlayerState()).thenReturn(MediaStatus.PLAYER_STATE_PLAYING);
+    when(mockRemoteMediaClient.isPaused()).thenReturn(false);
+    setResultCallbackArgumentCaptor.getValue().onResult(defaultSuccessResult);
+
+    verify(mockRemoteMediaClient)
+        .queueJumpToItem(/* itemId= */ 20, /* playPosition= */ 5000, /* customData= */ null);
+  }
+
+  @Test
+  public void pause_inFlightWhenQueueEnds_preservesPlayWhenReadyFalse() {
+    MediaItem item = createMediaItem(/* mediaQueueItemId= */ 1);
+    startSessionWithQueue(
+        /* playing= */ true,
+        ImmutableList.of(item),
+        /* itemIds= */ new int[] {10},
+        /* currentItemId= */ 10);
+
+    remoteCastPlayer.pause();
+    verify(mockPendingResult).setResultCallback(setResultCallbackArgumentCaptor.capture());
+    ResultCallback<MediaChannelResult> pauseCallback = setResultCallbackArgumentCaptor.getValue();
+    simulateNaturalQueueEnd();
+    // Stale callback from the pre-queue-end pause is ignored without reverting playWhenReady.
+    pauseCallback.onResult(new FakeMediaChannelResult(CastStatusCodes.FAILED));
+
+    assertThat(remoteCastPlayer.getPlayWhenReady()).isFalse();
+  }
+
+  // Verifies onStatusUpdated() flushes playWhenReady and sibling state changes in one onEvents()
+  // batch with updated sibling state visible inside onPlayWhenReadyChanged().
+  @Test
+  public void onStatusUpdated_playWhenReadyAndSiblingChanges_batchesSingleOnEvents() {
+    MediaItem item = createMediaItem(/* mediaQueueItemId= */ 1);
+    startSessionWithQueue(
+        /* playing= */ false,
+        ImmutableList.of(item),
+        /* itemIds= */ new int[] {10},
+        /* currentItemId= */ 10);
+    AtomicInteger onEventsCount = new AtomicInteger();
+    AtomicInteger onAvailableCommandsCount = new AtomicInteger();
+    AtomicReference<Player.Events> receivedEvents = new AtomicReference<>();
+    AtomicInteger observedRepeatMode = new AtomicInteger(-1);
+    AtomicReference<PlaybackParameters> observedPlaybackParameters = new AtomicReference<>();
+    AtomicBoolean observedSetVolumeAvailable = new AtomicBoolean();
+    remoteCastPlayer.addListener(
+        new Listener() {
+          @Override
+          public void onPlayWhenReadyChanged(boolean playWhenReady, int reason) {
+            observedRepeatMode.set(remoteCastPlayer.getRepeatMode());
+            observedPlaybackParameters.set(remoteCastPlayer.getPlaybackParameters());
+            observedSetVolumeAvailable.set(remoteCastPlayer.isCommandAvailable(COMMAND_SET_VOLUME));
+          }
+
+          @Override
+          public void onAvailableCommandsChanged(Player.Commands availableCommands) {
+            onAvailableCommandsCount.incrementAndGet();
+          }
+
+          @Override
+          public void onEvents(Player player, Player.Events events) {
+            onEventsCount.incrementAndGet();
+            receivedEvents.set(events);
+          }
+        });
+
+    when(mockRemoteMediaClient.getPlayerState()).thenReturn(MediaStatus.PLAYER_STATE_PLAYING);
+    when(mockRemoteMediaClient.isPaused()).thenReturn(false);
+    when(mockMediaStatus.getQueueRepeatMode()).thenReturn(MediaStatus.REPEAT_MODE_REPEAT_ALL);
+    when(mockMediaStatus.getPlaybackRate()).thenReturn(1.5);
+    when(mockMediaStatus.isMediaCommandSupported(MediaStatus.COMMAND_SET_VOLUME)).thenReturn(true);
+    remoteMediaClientCallback.onStatusUpdated();
+    shadowOf(Looper.getMainLooper()).idle();
+
+    assertThat(onEventsCount.get()).isEqualTo(1);
+    assertThat(onAvailableCommandsCount.get()).isEqualTo(1);
+    assertThat(observedRepeatMode.get()).isEqualTo(Player.REPEAT_MODE_ALL);
+    assertThat(observedPlaybackParameters.get()).isEqualTo(new PlaybackParameters(1.5f));
+    assertThat(observedSetVolumeAvailable.get()).isTrue();
+    Player.Events events = receivedEvents.get();
+    assertThat(events.contains(Player.EVENT_PLAY_WHEN_READY_CHANGED)).isTrue();
+    assertThat(events.contains(Player.EVENT_IS_PLAYING_CHANGED)).isTrue();
+    assertThat(events.contains(Player.EVENT_REPEAT_MODE_CHANGED)).isTrue();
+    assertThat(events.contains(Player.EVENT_PLAYBACK_PARAMETERS_CHANGED)).isTrue();
+    assertThat(events.contains(Player.EVENT_AVAILABLE_COMMANDS_CHANGED)).isTrue();
+  }
+
+  @Test
+  public void onSessionEnding_inFlightPauseCallbackBeforeSessionEnded_preservesSnapshot() {
+    MediaItem item = createMediaItem(/* mediaQueueItemId= */ 1);
+    startSessionWithQueue(
+        /* playing= */ true,
+        ImmutableList.of(item),
+        /* itemIds= */ new int[] {10},
+        /* currentItemId= */ 10);
+
+    remoteCastPlayer.pause();
+    verify(mockPendingResult).setResultCallback(setResultCallbackArgumentCaptor.capture());
+    ResultCallback<MediaChannelResult> pauseCallback = setResultCallbackArgumentCaptor.getValue();
+    // Cast session begins ending and clears MediaStatus/MediaQueue before onSessionEnded.
+    sessionManagerListener.onSessionEnding(mockCastSession);
+    currentMediaStatus = null;
+    remoteQueueItemIds = new int[0];
+    remoteQueueItems = ImmutableList.of();
+    // Late pause() callback arrives before onSessionEnded; frozen snapshot must remain intact.
+    pauseCallback.onResult(defaultSuccessResult);
+
+    assertThat(remoteCastPlayer.getCurrentTimeline().getWindowCount()).isEqualTo(1);
+    assertThat(remoteCastPlayer.getPlayWhenReady()).isFalse();
+  }
+
+  private void startSessionWithQueue(
+      boolean playing, List<MediaItem> items, int[] itemIds, int currentItemId) {
+    startCastSession();
+    when(mockRemoteMediaClient.getPlayerState())
+        .thenReturn(playing ? MediaStatus.PLAYER_STATE_PLAYING : MediaStatus.PLAYER_STATE_PAUSED);
+    when(mockRemoteMediaClient.isPaused()).thenReturn(!playing);
+    updateTimeLine(items, itemIds, currentItemId);
+    clearInvocations(mockRemoteMediaClient, mockPendingResult, mockListener);
+  }
+
+  private ResultCallback<? super MediaChannelResult> popLastPendingCallback() {
+    return pendingResultCallbacks.remove(pendingResultCallbacks.size() - 1);
+  }
+
+  private static MediaQueueItem createMediaQueueItem(MediaItem item, int itemId) {
+    return new MediaQueueItem.Builder(
+            new MediaInfo.Builder(item.localConfiguration.uri.toString())
+                .setStreamType(MediaInfo.STREAM_TYPE_BUFFERED)
+                .setContentType(MimeTypes.APPLICATION_MPD)
+                .build())
+        .setItemId(itemId)
+        .build();
+  }
+
   private void stubPendingQueueFetchAfterLoad(
       MediaLoadRequestData loadRequest, int confirmedItemId, int pendingItemId) {
     currentMediaStatus = mockMediaStatus;
@@ -6664,10 +7356,16 @@ public class RemoteCastPlayerTest {
     }
   }
 
-  private static final class SuccessMediaChannelResult implements MediaChannelResult {
+  private static final class FakeMediaChannelResult implements MediaChannelResult {
+    private final int statusCode;
+
+    private FakeMediaChannelResult(int statusCode) {
+      this.statusCode = statusCode;
+    }
+
     @Override
     public Status getStatus() {
-      return new Status(CastStatusCodes.SUCCESS);
+      return new Status(statusCode);
     }
 
     @Override
