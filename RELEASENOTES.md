@@ -154,6 +154,10 @@
         lowest quality when a time-to-first-byte estimate is available
         ([#3551](https://github.com/androidx/media/pull/3551)).
 *   Extractors:
+    *   ADTS: Update the constant-bitrate `SeekMap` end position to the last
+        complete audio frame at end of input so trailing metadata (such as APEv2
+        tags) does not inflate reported duration or seek ranges
+        ([#3571](https://github.com/androidx/media/issues/3571)).
     *   MP4: Fix `IllegalArgumentException` and prevent reading past box
         boundaries when parsing empty or truncated `chpl` chapter boxes
         ([#3632](https://github.com/androidx/media/issues/3632)).

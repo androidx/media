@@ -39,7 +39,8 @@ public class ConstantBitrateSeekMap implements SeekMap {
   private final boolean isEstimated;
 
   /**
-   * Creates an instance with {@code allowSeeksIfLengthUnknown} set to {@code false}.
+   * Creates an instance with {@code allowSeeksIfLengthUnknown} set to {@code false} and {@code
+   * isEstimated} set to {@code true}.
    *
    * @param inputLength The length of the stream in bytes, or {@link C#LENGTH_UNSET} if unknown.
    * @param firstFrameBytePosition The byte-position of the first frame in the stream.
@@ -58,7 +59,7 @@ public class ConstantBitrateSeekMap implements SeekMap {
   }
 
   /**
-   * Creates an instance.
+   * Creates an instance with {@code isEstimated} set to {@code true}.
    *
    * @param inputLength The length of the stream in bytes, or {@link C#LENGTH_UNSET} if unknown.
    * @param firstFrameBytePosition The byte-position of the first frame in the stream.
@@ -95,7 +96,7 @@ public class ConstantBitrateSeekMap implements SeekMap {
    *     unknown.
    * @param isEstimated Whether this {@link ConstantBitrateSeekMap} is based on estimations.
    */
-  protected ConstantBitrateSeekMap(
+  public ConstantBitrateSeekMap(
       long inputLength,
       long firstFrameBytePosition,
       int bitrate,
