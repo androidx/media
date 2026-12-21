@@ -77,6 +77,7 @@ import androidx.media3.common.DrmInitData;
 import androidx.media3.common.Effect;
 import androidx.media3.common.Flags;
 import androidx.media3.common.Format;
+import androidx.media3.common.MediaLibraryInfo;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.OnInputFrameProcessedListener;
 import androidx.media3.common.SurfaceInfo;
@@ -159,6 +160,7 @@ import org.robolectric.RobolectricTestParameterInjector;
 import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.MediaCodecInfoBuilder;
+import org.robolectric.shadows.ShadowBuild;
 import org.robolectric.shadows.ShadowDisplay;
 import org.robolectric.shadows.ShadowLooper;
 import org.robolectric.shadows.ShadowMediaCodec;
@@ -176,6 +178,14 @@ public class MediaCodecVideoRendererTest {
           .setWidth(1920)
           .setHeight(1080)
           .build();
+
+  private static final byte[] H264_SPS = createByteArray(0, 0, 0, 1, 0x67, 0x64, 0x00, 0x28);
+  private static final byte[] H264_PPS = createByteArray(0, 0, 0, 1, 0x68, 0xEB, 0xE3, 0xCB);
+  private static final byte[] H264_OTHER_PPS = createByteArray(0, 0, 0, 1, 0x68, 0xEB, 0xEC, 0xB2);
+  private static final byte[] H264_SAMPLE = createByteArray(0, 0, 0, 1, 0x65, 0x11, 0x22);
+  private static final byte[] H264_SAMPLE_WITH_TRAILING_PPS = Bytes.concat(H264_SAMPLE, H264_PPS);
+  private static final Format H264_FORMAT_WITH_INITIALIZATION_DATA =
+      VIDEO_H264.buildUpon().setInitializationData(ImmutableList.of(H264_SPS, H264_PPS)).build();
 
   private static final Format VIDEO_H264_24FPS = VIDEO_H264.buildUpon().setFrameRate(24).build();
   private static final Format VIDEO_H264_30FPS = VIDEO_H264.buildUpon().setFrameRate(30).build();
@@ -1894,6 +1904,119 @@ public class MediaCodecVideoRendererTest {
     assertThat(decoderCounters.droppedBufferCount).isEqualTo(2);
     assertThat(decoderCounters.maxConsecutiveDroppedBufferCount).isEqualTo(2);
     assertThat(decoderCounters.droppedToKeyframeCount).isEqualTo(0);
+  }
+
+  @Test
+  public void render_withTrailingPpsOnFireTvMtkAvcDecoder_removesPps() throws Exception {
+    ShadowBuild.setManufacturer("Amazon");
+    ShadowBuild.setModel("AFTMA08C15");
+
+    List<byte[]> queuedSamples =
+        renderH264AndGetQueuedSamples("OMX.MTK.VIDEO.DECODER.AVC", H264_SAMPLE_WITH_TRAILING_PPS);
+
+    assertThat(queuedSamples.get(0)).isEqualTo(H264_SAMPLE);
+  }
+
+  @Test
+  public void render_withTrailingPpsAfterPpsChange_doesNotRemovePps() throws Exception {
+    ShadowBuild.setManufacturer("Amazon");
+    ShadowBuild.setModel("AFTMA08C15");
+    byte[] sampleWithOtherPps = Bytes.concat(H264_SAMPLE, H264_OTHER_PPS);
+
+    List<byte[]> queuedSamples =
+        renderH264AndGetQueuedSamples(
+            "OMX.MTK.VIDEO.DECODER.AVC", sampleWithOtherPps, H264_SAMPLE_WITH_TRAILING_PPS);
+
+    assertThat(queuedSamples.get(0)).isEqualTo(sampleWithOtherPps);
+    assertThat(queuedSamples.get(1)).isEqualTo(H264_SAMPLE_WITH_TRAILING_PPS);
+  }
+
+  @Test
+  public void render_withTrailingPpsAndCodecReconfiguration_keepsReconfigurationData()
+      throws Exception {
+    ShadowBuild.setManufacturer("Amazon");
+    ShadowBuild.setModel("AFTMA08C15");
+    Format newFormat =
+        H264_FORMAT_WITH_INITIALIZATION_DATA
+            .buildUpon()
+            .setInitializationData(ImmutableList.of(H264_SPS, H264_OTHER_PPS))
+            .build();
+
+    List<byte[]> queuedSamples =
+        renderH264AndGetQueuedSamples(
+            "OMX.MTK.VIDEO.DECODER.AVC",
+            ImmutableList.of(
+                sample(/* timeUs= */ 0, C.BUFFER_FLAG_KEY_FRAME, H264_SAMPLE_WITH_TRAILING_PPS),
+                format(newFormat),
+                sample(
+                    /* timeUs= */ 10_000,
+                    C.BUFFER_FLAG_KEY_FRAME,
+                    Bytes.concat(H264_SAMPLE, H264_OTHER_PPS)),
+                END_OF_STREAM_ITEM));
+
+    assertThat(queuedSamples.get(0)).isEqualTo(H264_SAMPLE);
+    assertThat(queuedSamples.get(1)).isEqualTo(Bytes.concat(H264_SPS, H264_OTHER_PPS, H264_SAMPLE));
+  }
+
+  @Test
+  public void render_withTrailingPpsOnOtherFireTvDecoder_doesNotRemovePps() throws Exception {
+    ShadowBuild.setManufacturer("Amazon");
+    ShadowBuild.setModel("AFTMA08C15");
+
+    List<byte[]> queuedSamples =
+        renderH264AndGetQueuedSamples("OMX.other.avc", H264_SAMPLE_WITH_TRAILING_PPS);
+
+    assertThat(queuedSamples.get(0)).isEqualTo(H264_SAMPLE_WITH_TRAILING_PPS);
+  }
+
+  @Test
+  public void render_withTrailingPpsOnFireTvMtkSecureDecoder_doesNotRemovePps() throws Exception {
+    ShadowBuild.setManufacturer("Amazon");
+    ShadowBuild.setModel("AFTMA08C15");
+
+    List<byte[]> queuedSamples =
+        renderH264AndGetQueuedSamples(
+            "OMX.MTK.VIDEO.DECODER.AVC.secure", H264_SAMPLE_WITH_TRAILING_PPS);
+
+    assertThat(queuedSamples.get(0)).isEqualTo(H264_SAMPLE_WITH_TRAILING_PPS);
+  }
+
+  @Test
+  public void render_withTrailingPpsOnOtherManufacturer_doesNotRemovePps() throws Exception {
+    ShadowBuild.setManufacturer("Other");
+    ShadowBuild.setModel("AFTMA08C15");
+
+    List<byte[]> queuedSamples =
+        renderH264AndGetQueuedSamples("OMX.MTK.VIDEO.DECODER.AVC", H264_SAMPLE_WITH_TRAILING_PPS);
+
+    assertThat(queuedSamples.get(0)).isEqualTo(H264_SAMPLE_WITH_TRAILING_PPS);
+  }
+
+  @Test
+  public void render_withTrailingPpsOnOtherAmazonDevice_doesNotRemovePps() throws Exception {
+    ShadowBuild.setManufacturer("Amazon");
+    ShadowBuild.setModel("KFTEST");
+
+    List<byte[]> queuedSamples =
+        renderH264AndGetQueuedSamples("OMX.MTK.VIDEO.DECODER.AVC", H264_SAMPLE_WITH_TRAILING_PPS);
+
+    assertThat(queuedSamples.get(0)).isEqualTo(H264_SAMPLE_WITH_TRAILING_PPS);
+  }
+
+  @Test
+  public void render_withTrailingPpsAndWorkaroundsDisabled_doesNotRemovePps() throws Exception {
+    ShadowBuild.setManufacturer("Amazon");
+    ShadowBuild.setModel("AFTMA08C15");
+
+    MediaLibraryInfo.setEnableWorkarounds(false);
+    try {
+      List<byte[]> queuedSamples =
+          renderH264AndGetQueuedSamples("OMX.MTK.VIDEO.DECODER.AVC", H264_SAMPLE_WITH_TRAILING_PPS);
+
+      assertThat(queuedSamples.get(0)).isEqualTo(H264_SAMPLE_WITH_TRAILING_PPS);
+    } finally {
+      MediaLibraryInfo.setEnableWorkarounds(true);
+    }
   }
 
   @Test
@@ -7358,6 +7481,75 @@ public class MediaCodecVideoRendererTest {
         .isEqualTo(containerPayload);
     // The in-band HAGC metadata OBU is still rewritten as an unknown metadata OBU.
     assertThat(buffer.data.get(2)).isEqualTo((byte) 0x1F);
+  }
+
+  private List<byte[]> renderH264AndGetQueuedSamples(String codecName, byte[]... samples)
+      throws Exception {
+    ImmutableList.Builder<FakeSampleStream.FakeSampleStreamItem> items = ImmutableList.builder();
+    for (int i = 0; i < samples.length; i++) {
+      items.add(sample(/* timeUs= */ i * 10_000L, C.BUFFER_FLAG_KEY_FRAME, samples[i]));
+    }
+    return renderH264AndGetQueuedSamples(codecName, items.add(END_OF_STREAM_ITEM).build());
+  }
+
+  private List<byte[]> renderH264AndGetQueuedSamples(
+      String codecName, ImmutableList<FakeSampleStream.FakeSampleStreamItem> items)
+      throws Exception {
+    List<byte[]> queuedSamples = new ArrayList<>();
+    ShadowMediaCodec.addDecoder(
+        codecName,
+        new ShadowMediaCodec.CodecConfig(
+            /* inputBufferSize= */ 1_000,
+            /* outputBufferSize= */ 1_000,
+            /* codec= */ (in, out) -> {
+              byte[] data = new byte[in.remaining()];
+              in.get(data);
+              queuedSamples.add(data);
+            }));
+    MediaCodecInfo codecInfo =
+        MediaCodecInfo.newInstance(
+            codecName,
+            /* mimeType= */ MimeTypes.VIDEO_H264,
+            /* codecMimeType= */ MimeTypes.VIDEO_H264,
+            createCodecCapabilities(AVCProfileHigh, CodecProfileLevel.AVCLevel4),
+            /* hardwareAccelerated= */ true,
+            /* softwareOnly= */ false,
+            /* vendor= */ true);
+    mediaCodecVideoRenderer =
+        new MediaCodecVideoRenderer(
+            new MediaCodecVideoRenderer.Builder(ApplicationProvider.getApplicationContext())
+                .setCodecAdapterFactory(codecAdapterFactory)
+                .setMediaCodecSelector(
+                    (mimeType, requiresSecureDecoder, requiresTunnelingDecoder) ->
+                        ImmutableList.of(codecInfo)));
+    mediaCodecVideoRenderer.init(/* index= */ 0, PlayerId.UNSET, Clock.DEFAULT);
+    mediaCodecVideoRenderer.handleMessage(Renderer.MSG_SET_VIDEO_OUTPUT, surface);
+    FakeSampleStream fakeSampleStream =
+        new FakeSampleStream(
+            new DefaultAllocator(/* trimOnReset= */ true, /* individualAllocationSize= */ 1024),
+            /* mediaSourceEventDispatcher= */ null,
+            DrmSessionManager.DRM_UNSUPPORTED,
+            new DrmSessionEventListener.EventDispatcher(),
+            /* initialFormat= */ H264_FORMAT_WITH_INITIALIZATION_DATA,
+            items);
+    fakeSampleStream.writeData(/* startPositionUs= */ 0);
+    mediaCodecVideoRenderer.enable(
+        RendererConfiguration.DEFAULT,
+        new Format[] {H264_FORMAT_WITH_INITIALIZATION_DATA},
+        fakeSampleStream,
+        /* positionUs= */ 0,
+        /* joining= */ false,
+        /* mayRenderStartOfStream= */ true,
+        /* startPositionUs= */ 0,
+        /* offsetUs= */ 0,
+        /* mediaPeriodId= */ new MediaSource.MediaPeriodId(new Object()));
+    mediaCodecVideoRenderer.start();
+    for (int i = 0; i < 10; i++) {
+      mediaCodecVideoRenderer.render(
+          /* positionUs= */ i * 10_000L, SystemClock.elapsedRealtime() * 1000);
+      codecAdapterFactory.idleQueueingAndCallbackThreads();
+    }
+    return queuedSamples;
   }
 
   private static MediaCodecInfo createMediaCodecInfo(String mimeType) {
