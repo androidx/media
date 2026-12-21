@@ -28,8 +28,6 @@ android {
 
   // The demo app isn't indexed, and doesn't have translations.
   lint.disable += listOf("GoogleAppIndexingWarning", "MissingTranslation")
-
-  buildFeatures { viewBinding = true }
 }
 
 dependencies {
