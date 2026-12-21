@@ -15,9 +15,11 @@
  */
 package androidx.media3.transformer;
 
+import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkState;
 
 import android.graphics.Bitmap;
+import android.graphics.PixelFormat;
 import androidx.media3.common.Format;
 import androidx.media3.common.video.DefaultImagePlanesFrame;
 import androidx.media3.common.video.DefaultImagePlanesFrame.DefaultPlane;
@@ -66,5 +68,12 @@ import java.util.concurrent.Executor;
         .setMetadata(metadata)
         .setInternalImage(bitmap)
         .build();
+  }
+
+  @Override
+  protected Format amendFormatFromBitmap(Bitmap bitmap, Format format) {
+    // TODO(b/582230137): Investigate whether non-ARGB_8888 Bitmap configs need to be supported.
+    checkArgument(bitmap.getConfig() == Bitmap.Config.ARGB_8888);
+    return format.buildUpon().setPixelFormat(PixelFormat.RGBA_8888).build();
   }
 }

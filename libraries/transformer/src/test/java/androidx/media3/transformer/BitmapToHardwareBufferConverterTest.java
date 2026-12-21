@@ -26,8 +26,13 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import android.graphics.Bitmap;
+import android.graphics.ColorSpace;
+import android.graphics.Gainmap;
 import android.hardware.HardwareBuffer;
+import androidx.media3.common.C;
+import androidx.media3.common.ColorInfo;
 import androidx.media3.common.Format;
+import androidx.media3.common.MimeTypes;
 import androidx.media3.common.video.HardwareBufferFrame;
 import androidx.media3.common.video.SyncFenceWrapper;
 import androidx.media3.effect.HardwareBufferJniWrapper;
@@ -51,6 +56,7 @@ import org.robolectric.annotation.Config;
 public final class BitmapToHardwareBufferConverterTest {
 
   private static final long TEST_TIMEOUT_MS = 5_000L;
+  private static final int TEST_BITMAP_SIZE = 64;
 
   private BitmapToHardwareBufferConverter converter;
   private HardwareBufferJniWrapper mockJniWrapper;
@@ -196,6 +202,59 @@ public final class BitmapToHardwareBufferConverterTest {
         .containsExactly(
             "fence_await_started", "fence_await_finished", "fence_closed", "on_frame_released")
         .inOrder();
+  }
+
+  @Test
+  @Config(minSdk = 34) // Gainmap was added in API 34.
+  public void createFormat_withUltraHdrBitmap_setsImageJpegRAndSrgbTransfer() {
+    Bitmap ultraHdrBitmap =
+        Bitmap.createBitmap(TEST_BITMAP_SIZE, TEST_BITMAP_SIZE, Bitmap.Config.ARGB_8888);
+    ultraHdrBitmap.setGainmap(
+        new Gainmap(
+            Bitmap.createBitmap(TEST_BITMAP_SIZE, TEST_BITMAP_SIZE, Bitmap.Config.ALPHA_8)));
+
+    Format format = converter.createFormat(ultraHdrBitmap);
+
+    assertThat(format.sampleMimeType).isEqualTo(MimeTypes.IMAGE_JPEG_R);
+    assertThat(checkNotNull(format.colorInfo).colorTransfer).isEqualTo(C.COLOR_TRANSFER_SRGB);
+  }
+
+  @Test
+  // BT2020_HLG and BT2020_PQ require API 34+, and Robolectric GraphicsJNI aborts on SDK 34.
+  @Config(minSdk = 35)
+  public void createFormat_withHdrColorSpace_mapsColorInfo() {
+    Bitmap hlgBitmap =
+        Bitmap.createBitmap(
+            TEST_BITMAP_SIZE,
+            TEST_BITMAP_SIZE,
+            Bitmap.Config.RGBA_1010102,
+            /* hasAlpha= */ true,
+            ColorSpace.get(ColorSpace.Named.BT2020_HLG));
+    Bitmap pqBitmap =
+        Bitmap.createBitmap(
+            TEST_BITMAP_SIZE,
+            TEST_BITMAP_SIZE,
+            Bitmap.Config.RGBA_1010102,
+            /* hasAlpha= */ true,
+            ColorSpace.get(ColorSpace.Named.BT2020_PQ));
+
+    Format hlgFormat = converter.createFormat(hlgBitmap);
+    Format pqFormat = converter.createFormat(pqBitmap);
+
+    assertThat(hlgFormat.colorInfo)
+        .isEqualTo(
+            new ColorInfo.Builder()
+                .setColorSpace(C.COLOR_SPACE_BT2020)
+                .setColorRange(C.COLOR_RANGE_FULL)
+                .setColorTransfer(C.COLOR_TRANSFER_HLG)
+                .build());
+    assertThat(pqFormat.colorInfo)
+        .isEqualTo(
+            new ColorInfo.Builder()
+                .setColorSpace(C.COLOR_SPACE_BT2020)
+                .setColorRange(C.COLOR_RANGE_FULL)
+                .setColorTransfer(C.COLOR_TRANSFER_ST2084)
+                .build());
   }
 
   private HardwareBufferFrame convert(Bitmap bitmap) {

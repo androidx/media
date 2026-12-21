@@ -23,6 +23,7 @@ import android.graphics.Bitmap.Config;
 import android.hardware.HardwareBuffer;
 import androidx.annotation.RequiresApi;
 import androidx.media3.common.Format;
+import androidx.media3.common.MimeTypes;
 import androidx.media3.common.video.DefaultHardwareBufferFrame;
 import androidx.media3.common.video.Frame;
 import androidx.media3.effect.HardwareBufferJniWrapper;
@@ -139,6 +140,14 @@ import org.jspecify.annotations.Nullable;
     cachedFrame.release(/* releaseFence= */ null);
   }
 
+  @Override
+  protected Format amendFormatFromBitmap(Bitmap bitmap, Format format) {
+    if (SDK_INT >= 34 && Api34.hasGainmap(bitmap)) {
+      return format.buildUpon().setSampleMimeType(MimeTypes.IMAGE_JPEG_R).build();
+    }
+    return format;
+  }
+
   /**
    * Copies a software {@link Bitmap} to a {@link HardwareBuffer} using JNI. The pixel format of the
    * created buffer is derived from the source {@link Bitmap.Config} via {@link
@@ -185,5 +194,12 @@ import org.jspecify.annotations.Nullable;
       }
     }
     return HardwareBuffer.RGBA_8888;
+  }
+
+  @RequiresApi(34)
+  private static final class Api34 {
+    private static boolean hasGainmap(Bitmap bitmap) {
+      return bitmap.hasGainmap();
+    }
   }
 }
