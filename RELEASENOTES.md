@@ -668,6 +668,10 @@
         Use `PlayerView.FullscreenButtonClickListener` and
         `PlayerView.setFullscreenButtonClickListener(FullscreenButtonClickListener)`
         instead.
+    *   Remove `PlayerView.getUseArtwork()`. Use
+        `PlayerView.getArtworkDisplayMode()` instead.
+    *   Remove `PlayerView.setUseArtwork(boolean)`. Use
+        `PlayerView.setArtworkDisplayMode(int)` instead.
     *   Remove `RawResourceDataSource.RawResourceDataSourceException(String)`.
         Use `RawResourceDataSource.RawResourceDataSourceException(String,
         Throwable, int)` instead.

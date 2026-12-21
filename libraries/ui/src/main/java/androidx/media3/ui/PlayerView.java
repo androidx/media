@@ -746,24 +746,6 @@ public class PlayerView extends FrameLayout implements AdViewProvider {
     return contentFrame.getResizeMode();
   }
 
-  /**
-   * @deprecated Use {@link #getArtworkDisplayMode()} instead.
-   */
-  @UnstableApi
-  @Deprecated
-  public boolean getUseArtwork() {
-    return this.artworkDisplayMode != ARTWORK_DISPLAY_MODE_OFF;
-  }
-
-  /**
-   * @deprecated Use {@link #setArtworkDisplayMode(int)} instead.
-   */
-  @UnstableApi
-  @Deprecated
-  public void setUseArtwork(boolean useArtwork) {
-    setArtworkDisplayMode(useArtwork ? ARTWORK_DISPLAY_MODE_OFF : ARTWORK_DISPLAY_MODE_FIT);
-  }
-
   /** Sets whether and how artwork is displayed if present in the media. */
   @UnstableApi
   public void setArtworkDisplayMode(@ArtworkDisplayMode int artworkDisplayMode) {
@@ -787,8 +769,8 @@ public class PlayerView extends FrameLayout implements AdViewProvider {
   }
 
   /**
-   * Sets the default artwork to display if {@code useArtwork} is {@code true} and no artwork is
-   * present in the media.
+   * Sets the default artwork to display if {@link #getArtworkDisplayMode()} is not {@link
+   * #ARTWORK_DISPLAY_MODE_OFF} and no artwork is present in the media.
    *
    * @param defaultArtwork the default artwork to display
    */
