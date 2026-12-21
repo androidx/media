@@ -305,32 +305,42 @@ public final class ChannelMixingMatrix {
       case 2:
         // 2 channels: [FRONT_LEFT, FRONT_RIGHT]
         return new float[] {
-          /* left */ 1.0f, 0.0f,
-          /* right */ 0.0f, 1.0f
+          /* FRONT_LEFT */ 1.0f, 0.0f,
+          /* FRONT_RIGHT */ 0.0f, 1.0f
         };
       case 3:
         // 3 channels: [FRONT_LEFT, FRONT_RIGHT, FRONT_CENTER]
         return new float[] {
-          /* left */ 1.0f, 0.0f, 0.7071f,
-          /* right */ 0.0f, 1.0f, 0.7071f
+          /* FRONT_LEFT */ 1.0f, 0.0f,
+          /* FRONT_RIGHT */ 0.0f, 1.0f,
+          /* FRONT_CENTER */ 0.7071f, 0.7071f
         };
       case 4:
         // 4 channels: [FRONT_LEFT, FRONT_RIGHT, BACK_LEFT, BACK_RIGHT]
         return new float[] {
-          /* left */ 1.0f, 0.0f, 0.7071f, 0.0f,
-          /* right */ 0.0f, 1.0f, 0.0f, 0.7071f
+          /* FRONT_LEFT */ 1.0f, 0.0f,
+          /* FRONT_RIGHT */ 0.0f, 1.0f,
+          /* BACK_LEFT */ 0.7071f, 0.0f,
+          /* BACK_RIGHT */ 0.0f, 0.7071f
         };
       case 5:
         // 5 channels: [FRONT_LEFT, FRONT_RIGHT, FRONT_CENTER, BACK_LEFT, BACK_RIGHT]
         return new float[] {
-          /* left */ 1.0f, 0.0f, 0.7071f, 0.7071f, 0.0f,
-          /* right */ 0.0f, 1.0f, 0.7071f, 0.0f, 0.7071f
+          /* FRONT_LEFT */ 1.0f, 0.0f,
+          /* FRONT_RIGHT */ 0.0f, 1.0f,
+          /* FRONT_CENTER */ 0.7071f, 0.7071f,
+          /* BACK_LEFT */ 0.7071f, 0.0f,
+          /* BACK_RIGHT */ 0.0f, 0.7071f
         };
       case 6:
         // 6 channels: [FRONT_LEFT, FRONT_RIGHT, FRONT_CENTER, LOW_FREQUENCY, BACK_LEFT, BACK_RIGHT]
         return new float[] {
-          /* left */ 1.0f, 0.0f, 0.7071f, 0.5f, 0.7071f, 0.0f,
-          /* right */ 0.0f, 1.0f, 0.7071f, 0.5f, 0.0f, 0.7071f
+          /* FRONT_LEFT */ 1.0f, 0.0f,
+          /* FRONT_RIGHT */ 0.0f, 1.0f,
+          /* FRONT_CENTER */ 0.7071f, 0.7071f,
+          /* LOW_FREQUENCY */ 0.5f, 0.5f,
+          /* BACK_LEFT */ 0.7071f, 0.0f,
+          /* BACK_RIGHT */ 0.0f, 0.7071f
         };
       default:
         throw new UnsupportedOperationException(
