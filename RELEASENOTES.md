@@ -129,6 +129,9 @@
         variable-speed `SpeedProvider`
         ([#3539](https://github.com/androidx/media/issues/3539)).
 *   Transformer:
+    *   Fix failed exports and extra silence for local constant-bitrate MP3 files
+        with trailing ID3v1 or APEv2 tags
+        ([#3649](https://github.com/androidx/media/issues/3649)).
     *   Fix `IllegalArgumentException` in `EncoderUtil.getSupportedResolution`
         when clamping an unsupported width to a device encoder's supported range
         produces an unaligned width.
@@ -154,6 +157,8 @@
         lowest quality when a time-to-first-byte estimate is available
         ([#3551](https://github.com/androidx/media/pull/3551)).
 *   Extractors:
+    *   Add `Mp3Extractor.FLAG_READ_TRAILING_METADATA` to exclude ID3v1 and
+        APEv2 tags from the initial duration estimate.
     *   MP4: Fix `IllegalArgumentException` and prevent reading past box
         boundaries when parsing empty or truncated `chpl` chapter boxes
         ([#3632](https://github.com/androidx/media/issues/3632)).

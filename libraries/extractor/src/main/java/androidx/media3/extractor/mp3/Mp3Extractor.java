@@ -73,7 +73,8 @@ public final class Mp3Extractor implements Extractor {
    * Flags controlling the behavior of the extractor. Possible flag values are {@link
    * #FLAG_ENABLE_CONSTANT_BITRATE_SEEKING}, {@link #FLAG_ENABLE_CONSTANT_BITRATE_SEEKING_ALWAYS},
    * {@link #FLAG_ENABLE_INDEX_SEEKING}, {@link #FLAG_DISABLE_ID3_METADATA}, {@link
-   * #FLAG_DISABLE_ARTWORK_METADATA}, and {@link #FLAG_DISABLE_CONSTANT_BITRATE_ASSUMPTION}.
+   * #FLAG_DISABLE_ARTWORK_METADATA}, {@link #FLAG_DISABLE_CONSTANT_BITRATE_ASSUMPTION}, and {@link
+   * #FLAG_READ_TRAILING_METADATA}.
    */
   @Documented
   @Retention(SOURCE)
@@ -86,7 +87,8 @@ public final class Mp3Extractor implements Extractor {
         FLAG_ENABLE_INDEX_SEEKING,
         FLAG_DISABLE_ID3_METADATA,
         FLAG_DISABLE_ARTWORK_METADATA,
-        FLAG_DISABLE_CONSTANT_BITRATE_ASSUMPTION
+        FLAG_DISABLE_CONSTANT_BITRATE_ASSUMPTION,
+        FLAG_READ_TRAILING_METADATA
       })
   public @interface Flags {}
 
@@ -171,6 +173,21 @@ public final class Mp3Extractor implements Extractor {
    */
   public static final int FLAG_DISABLE_CONSTANT_BITRATE_ASSUMPTION = 1 << 5;
 
+  /**
+   * Excludes trailing ID3v1 and APEv2 tags from the initial duration estimate for files assumed to
+   * have a constant bitrate.
+   *
+   * <p>This requires seeking to the end of the input and back before reading samples. It has no
+   * effect when the input length is unknown or the file provides seeking information. The tags are
+   * not exposed as track metadata.
+   */
+  public static final int FLAG_READ_TRAILING_METADATA = 1 << 6;
+
+  private static final int ID3V1_TAG_SIZE = 128;
+  private static final int APE_FOOTER_SIZE = 32;
+  private static final int APE_FLAG_HAS_HEADER = 1 << 31;
+  private static final int APE_FLAG_NO_FOOTER = 1 << 30;
+  private static final int APE_FLAG_IS_HEADER = 1 << 29;
   private static final String TAG = "Mp3Extractor";
 
   /** Predicate that matches ID3 frames containing only required gapless/seeking metadata. */
@@ -207,6 +224,8 @@ public final class Mp3Extractor implements Extractor {
   /** Mask that includes the audio header values that must match between frames. */
   private static final int MPEG_AUDIO_HEADER_MASK = 0xFFFE0C00;
 
+  private static final int MPEG_AUDIO_PADDING_BIT = 1 << 9;
+
   @Documented
   @Target(TYPE_USE)
   @Retention(SOURCE)
@@ -237,6 +256,8 @@ public final class Mp3Extractor implements Extractor {
   private long basisTimeUs;
   private long samplesRead;
   private long firstSamplePosition;
+  private boolean readingTrailingMetadata;
+  private long trailingMetadataPosition;
   private long endPositionOfLastSampleRead;
   private int sampleBytesRemaining;
 
@@ -294,6 +315,7 @@ public final class Mp3Extractor implements Extractor {
 
   @Override
   public void seek(long position, long timeUs) {
+    readingTrailingMetadata = false;
     synchronizedHeaderData = 0;
     basisTimeUs = C.TIME_UNSET;
     samplesRead = 0;
@@ -314,7 +336,7 @@ public final class Mp3Extractor implements Extractor {
   @Override
   public int read(ExtractorInput input, PositionHolder seekPosition) throws IOException {
     assertInitialized();
-    int readResult = readInternal(input);
+    int readResult = readInternal(input, seekPosition);
     if (readResult == RESULT_END_OF_INPUT && seeker instanceof IndexSeeker) {
       // Duration is exact when index seeker is used.
       long finalSampleIndex = samplesRead - 1;
@@ -343,7 +365,7 @@ public final class Mp3Extractor implements Extractor {
   // Internal methods.
 
   @RequiresNonNull({"extractorOutput", "realTrackOutput"})
-  private int readInternal(ExtractorInput input) throws IOException {
+  private int readInternal(ExtractorInput input, PositionHolder seekPosition) throws IOException {
     if (synchronizedHeaderData == 0) {
       try {
         synchronize(input, false);
@@ -352,7 +374,11 @@ public final class Mp3Extractor implements Extractor {
       }
     }
     if (seeker == null) {
-      seeker = computeSeeker(input);
+      @Nullable Seeker initialSeeker = computeSeeker(input, seekPosition);
+      if (initialSeeker == null) {
+        return RESULT_SEEK;
+      }
+      seeker = initialSeeker;
       realTrackOutput.durationUs(seeker.getDurationUs());
       extractorOutput.seekMap(seeker);
       Metadata metadata;
@@ -378,6 +404,11 @@ public final class Mp3Extractor implements Extractor {
         format.setAverageBitrate(seeker.getAverageBitrate());
       }
       currentTrackOutput.format(format.build());
+      if (readingTrailingMetadata) {
+        readingTrailingMetadata = false;
+        seekPosition.position = firstSamplePosition;
+        return RESULT_SEEK;
+      }
       firstSamplePosition = input.getPosition();
     } else if (firstSamplePosition != 0) {
       long inputPosition = input.getPosition();
@@ -559,9 +590,33 @@ public final class Mp3Extractor implements Extractor {
     }
   }
 
-  private Seeker computeSeeker(ExtractorInput input) throws IOException {
+  /** Returns the initial seeker, or null if another read at {@code seekPosition} is needed. */
+  private @Nullable Seeker computeSeeker(ExtractorInput input, PositionHolder seekPosition)
+      throws IOException {
+    if (readingTrailingMetadata) {
+      if (trailingMetadataPosition == C.INDEX_UNSET) {
+        trailingMetadataPosition = peekTrailingMetadataPosition(input);
+        if (trailingMetadataPosition != input.getLength()) {
+          // CBR frames can differ by one padding slot. Start at the earlier possible header.
+          int paddedFrameSize =
+              MpegAudioUtil.getFrameSize(synchronizedHeaderData | MPEG_AUDIO_PADDING_BIT);
+          seekPosition.position =
+              Math.max(firstSamplePosition, trailingMetadataPosition - paddedFrameSize);
+          return null;
+        }
+      } else if (!isFrameBoundary(input, trailingMetadataPosition)) {
+        trailingMetadataPosition = input.getLength();
+      }
+      return new ConstantBitrateSeeker(
+          trailingMetadataPosition,
+          firstSamplePosition,
+          synchronizedHeader,
+          /* allowSeeksIfLengthUnknown= */ false,
+          /* durationUs= */ C.TIME_UNSET);
+    }
     // Read past any seek frame and set the seeker based on metadata or a seek frame. Metadata
     // takes priority as it can provide greater precision.
+    long initialPosition = input.getPosition();
     Seeker seekFrameSeeker = maybeReadSeekFrame(input);
     Seeker metadataSeeker = maybeHandleSeekMetadata(id3Metadata, input.getPosition());
 
@@ -578,6 +633,26 @@ public final class Mp3Extractor implements Extractor {
     } else if (seekFrameSeeker != null) {
       resultSeeker = seekFrameSeeker;
     } else if (shouldAssumeConstantBitrate(input)) {
+      boolean checkTrailingMetadata =
+          (flags & FLAG_READ_TRAILING_METADATA) != 0 && input.getLength() != C.LENGTH_UNSET;
+      if (checkTrailingMetadata && input.getPosition() != initialPosition) {
+        // A skipped seek frame can have a different bitrate from the audio that follows it.
+        int header = peekAudioHeader(input);
+        if (headersMatch(header, synchronizedHeaderData)
+            && synchronizedHeader.setForHeaderData(header)) {
+          synchronizedHeaderData = header;
+        }
+      }
+      if (checkTrailingMetadata
+          && input.getLength() - input.getPosition()
+              >= synchronizedHeader.frameSize + APE_FOOTER_SIZE) {
+        readingTrailingMetadata = true;
+        trailingMetadataPosition = C.INDEX_UNSET;
+        firstSamplePosition = input.getPosition();
+        seekPosition.position =
+            Math.max(firstSamplePosition, input.getLength() - ID3V1_TAG_SIZE - APE_FOOTER_SIZE);
+        return null;
+      }
       long durationUs =
           input.getLength() == C.LENGTH_UNSET && isEnabled(FLAG_USE_MP3_ID3_TLEN_DURATION)
               ? getId3TlenUs(id3Metadata)
@@ -646,6 +721,72 @@ public final class Mp3Extractor implements Extractor {
         /* frameSize= */ C.LENGTH_UNSET,
         /* allowSeeksIfLengthUnknown= */ false,
         durationUs);
+  }
+
+  /** Returns the start of a trailing APEv2 tag, ID3v1 tag or both, or the input length. */
+  private long peekTrailingMetadataPosition(ExtractorInput input) throws IOException {
+    long remaining = input.getLength() - input.getPosition();
+    if (remaining < APE_FOOTER_SIZE || remaining > ID3V1_TAG_SIZE + APE_FOOTER_SIZE) {
+      // The length changed while seeking.
+      return input.getLength();
+    }
+    int length = (int) remaining;
+    ParsableByteArray tail = new ParsableByteArray(length);
+    input.peekFully(tail.getData(), 0, length);
+    // An APEv2 item can contain "TAG" exactly 128 bytes from the end of the file.
+    long tagSize = getApeTagSize(tail, length);
+    if (tagSize == 0 && length >= ID3V1_TAG_SIZE) {
+      tail.setPosition(length - ID3V1_TAG_SIZE);
+      if (tail.readString(3).equals("TAG")) {
+        tagSize = ID3V1_TAG_SIZE + getApeTagSize(tail, length - ID3V1_TAG_SIZE);
+      }
+    }
+    long end = input.getLength() - tagSize;
+    return end >= firstSamplePosition + synchronizedHeader.frameSize ? end : input.getLength();
+  }
+
+  private static long getApeTagSize(ParsableByteArray tail, int end) {
+    if (end < APE_FOOTER_SIZE) {
+      return 0;
+    }
+    tail.setPosition(end - APE_FOOTER_SIZE);
+    if (!tail.readString(8).equals("APETAGEX") || tail.readLittleEndianInt() != 2000) {
+      return 0;
+    }
+    long size = tail.readLittleEndianUnsignedInt();
+    long itemCount = tail.readLittleEndianUnsignedInt();
+    int tagFlags = tail.readLittleEndianInt();
+    // Each item needs a 4-byte size, 4-byte flags and a terminated key of at least 2 bytes.
+    if (size < APE_FOOTER_SIZE
+        || itemCount > (size - APE_FOOTER_SIZE) / 11
+        || (tagFlags & (APE_FLAG_IS_HEADER | APE_FLAG_NO_FOOTER)) != 0
+        || tail.readLong() != 0) {
+      return 0;
+    }
+    // The stored size includes the footer, but not the optional 32-byte header.
+    return size + ((tagFlags & APE_FLAG_HAS_HEADER) != 0 ? APE_FOOTER_SIZE : 0);
+  }
+
+  /** Checks that a tag signature isn't part of the last audio frame. */
+  private boolean isFrameBoundary(ExtractorInput input, long endPosition) throws IOException {
+    int unpaddedFrameSize =
+        MpegAudioUtil.getFrameSize(synchronizedHeaderData & ~MPEG_AUDIO_PADDING_BIT);
+    long frameBytes = endPosition - input.getPosition();
+    // Peek only the possible headers. The padding slot is four bytes in Layer I and one otherwise.
+    long headerOffset = frameBytes - unpaddedFrameSize;
+    if (headerOffset < 0 || headerOffset > 4) {
+      return false;
+    }
+    input.peekFully(scratch.getData(), 0, (int) headerOffset + 4);
+    for (int i = 0; i <= headerOffset; i++) {
+      scratch.setPosition(i);
+      int header = scratch.readInt();
+      if (headersMatch(header, synchronizedHeaderData)
+          && MpegAudioUtil.getFrameSize(header) == frameBytes - i) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private boolean shouldFallbackToConstantBitrateSeeking(Seeker seeker) {
@@ -781,6 +922,13 @@ public final class Mp3Extractor implements Extractor {
     return seeker;
   }
 
+  private int peekAudioHeader(ExtractorInput input) throws IOException {
+    input.peekFully(scratch.getData(), 0, 4);
+    input.resetPeekPosition();
+    scratch.setPosition(0);
+    return scratch.readInt();
+  }
+
   /**
    * Peeks the next frame and returns a {@link ConstantBitrateSeeker} based on its bitrate.
    *
@@ -790,9 +938,7 @@ public final class Mp3Extractor implements Extractor {
    */
   private Seeker getConstantBitrateSeeker(ExtractorInput input, long durationUs)
       throws IOException {
-    input.peekFully(scratch.getData(), 0, 4);
-    scratch.setPosition(0);
-    synchronizedHeader.setForHeaderData(scratch.readInt());
+    synchronizedHeader.setForHeaderData(peekAudioHeader(input));
     return new ConstantBitrateSeeker(
         input.getLength(),
         input.getPosition(),
