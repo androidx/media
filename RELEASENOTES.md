@@ -586,6 +586,15 @@
         `setDrmHttpDataSourceFactory(DataSource.Factory)` instead.
     *   Remove `DefaultMediaSourceFactory.AdsLoaderProvider`. Use
         `AdsLoader.Provider` instead.
+    *   Remove
+        `DefaultMediaSourceFactory.setAdsLoaderProvider(AdsLoader.Provider)`.
+        Use
+        `DefaultMediaSourceFactory.setLocalAdInsertionComponents(AdsLoader.Provider,
+        AdViewProvider)` instead.
+    *   Remove `DefaultMediaSourceFactory.setAdViewProvider(AdViewProvider)`.
+        Use
+        `DefaultMediaSourceFactory.setLocalAdInsertionComponents(AdsLoader.Provider,
+        AdViewProvider)` instead.
     *   Remove `DefaultMuxer.Factory(long)`. Use
         `DefaultMuxer.Factory.setVideoDurationUs(long)` instead.
     *   Remove
