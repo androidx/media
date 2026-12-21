@@ -38,6 +38,7 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
+import java.util.Arrays;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
@@ -560,6 +561,82 @@ public class FlacMetadataReaderTest {
 
     // Input position is incorrect.
     assertThrows(ParserException.class, () -> FlacMetadataReader.getFrameStartMarker(input));
+  }
+
+  @Test
+  public void parseStreamMarkerAndInfoBlock_validData_returnsStreamMetadata() throws Exception {
+    byte[] fileData =
+        TestUtil.getByteArray(ApplicationProvider.getApplicationContext(), "media/flac/bear.flac");
+
+    FlacStreamMetadata metadata = FlacMetadataReader.parseStreamMarkerAndInfoBlock(fileData);
+
+    assertThat(metadata).isNotNull();
+    assertThat(metadata.maxFrameSize).isEqualTo(5776);
+    assertThat(metadata.sampleRate).isEqualTo(48000);
+    assertThat(metadata.channels).isEqualTo(2);
+    assertThat(metadata.bitsPerSample).isEqualTo(16);
+  }
+
+  @Test
+  public void parseStreamMarkerAndInfoBlock_exactLength_returnsMetadata() throws Exception {
+    byte[] fileData =
+        TestUtil.getByteArray(
+            ApplicationProvider.getApplicationContext(), "media/flac/bear_one_metadata_block.flac");
+    byte[] streamMarkerAndInfoBlock =
+        Arrays.copyOf(
+            fileData, FlacConstants.STREAM_MARKER_SIZE + FlacConstants.STREAM_INFO_BLOCK_SIZE);
+
+    FlacStreamMetadata metadata =
+        FlacMetadataReader.parseStreamMarkerAndInfoBlock(streamMarkerAndInfoBlock);
+
+    assertThat(metadata).isNotNull();
+    assertThat(metadata.maxFrameSize).isEqualTo(5776);
+  }
+
+  @Test
+  public void parseStreamMarkerAndInfoBlock_truncatedData_returnsNull() throws Exception {
+    byte[] fileData =
+        TestUtil.getByteArray(ApplicationProvider.getApplicationContext(), "media/flac/bear.flac");
+    byte[] truncated =
+        Arrays.copyOf(
+            fileData, FlacConstants.STREAM_MARKER_SIZE + FlacConstants.STREAM_INFO_BLOCK_SIZE - 1);
+
+    FlacStreamMetadata metadata = FlacMetadataReader.parseStreamMarkerAndInfoBlock(truncated);
+
+    assertThat(metadata).isNull();
+  }
+
+  @Test
+  public void parseStreamMarkerAndInfoBlock_invalidStreamMarker_returnsNull() throws Exception {
+    byte[] fileData =
+        TestUtil.getByteArray(ApplicationProvider.getApplicationContext(), "media/flac/bear.flac");
+    fileData[0] = 'X';
+
+    FlacStreamMetadata metadata = FlacMetadataReader.parseStreamMarkerAndInfoBlock(fileData);
+
+    assertThat(metadata).isNull();
+  }
+
+  @Test
+  public void parseStreamMarkerAndInfoBlock_nonStreamInfoBlock_returnsNull() throws Exception {
+    byte[] fileData =
+        TestUtil.getByteArray(ApplicationProvider.getApplicationContext(), "media/flac/bear.flac");
+    fileData[4] = (byte) FlacConstants.METADATA_TYPE_SEEK_TABLE;
+
+    FlacStreamMetadata metadata = FlacMetadataReader.parseStreamMarkerAndInfoBlock(fileData);
+
+    assertThat(metadata).isNull();
+  }
+
+  @Test
+  public void parseStreamMarkerAndInfoBlock_unexpectedBlockSize_returnsNull() throws Exception {
+    byte[] fileData =
+        TestUtil.getByteArray(ApplicationProvider.getApplicationContext(), "media/flac/bear.flac");
+    fileData[7] = 33;
+
+    FlacStreamMetadata metadata = FlacMetadataReader.parseStreamMarkerAndInfoBlock(fileData);
+
+    assertThat(metadata).isNull();
   }
 
   private static ExtractorInput buildExtractorInput(String file) throws IOException {

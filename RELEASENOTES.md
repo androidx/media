@@ -199,7 +199,8 @@
     *   Matroska: Set `Format.maxInputSize` for FLAC tracks from the maximum
         frame size in the `STREAMINFO` block, so that decoders are configured
         with an input buffer large enough for large frames, such as those of
-        multichannel 24-bit audio.
+        multichannel 24-bit audio
+        ([#3586](https://github.com/androidx/media/pull/3586)).
     *   Matroska: Always use 48 kHz as the sample rate of Opus tracks, instead
         of the track's `SamplingFrequency`, which can hold the original input
         sample rate (e.g. 44.1 kHz) and cause decoders to reject the track

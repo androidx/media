@@ -233,6 +233,35 @@ public final class FlacMetadataReader {
   }
 
   /**
+   * Parses a {@link FlacStreamMetadata} from a FLAC header starting with the {@code fLaC} stream
+   * marker followed by a {@code STREAMINFO} metadata block.
+   *
+   * <p>Any trailing metadata blocks after {@code STREAMINFO} are ignored.
+   *
+   * @param data The bytes to parse (for example, FLAC codec initialization data).
+   * @return The parsed {@link FlacStreamMetadata}, or {@code null} if {@code data} does not start
+   *     with the stream marker and a valid-length {@code STREAMINFO} block.
+   */
+  public static @Nullable FlacStreamMetadata parseStreamMarkerAndInfoBlock(byte[] data) {
+    if (data.length < FlacConstants.STREAM_MARKER_SIZE + FlacConstants.STREAM_INFO_BLOCK_SIZE) {
+      return null;
+    }
+    ParsableBitArray header = new ParsableBitArray(data);
+    if (header.readBits(32) != STREAM_MARKER) {
+      return null;
+    }
+    header.skipBit(); // isLastMetadataBlock
+    if (header.readBits(7) != FlacConstants.METADATA_TYPE_STREAM_INFO) {
+      return null;
+    }
+    if (header.readBits(24)
+        != FlacConstants.STREAM_INFO_BLOCK_SIZE - FlacConstants.METADATA_BLOCK_HEADER_SIZE) {
+      return null;
+    }
+    return new FlacStreamMetadata(data, header.getBytePosition());
+  }
+
+  /**
    * Returns the frame start marker, consisting of the 2 first bytes of the first frame.
    *
    * <p>The read position of {@code input} is left unchanged and the peek position is aligned with
