@@ -110,7 +110,6 @@ import org.jspecify.annotations.Nullable;
       Pattern.compile("Basic realm=\"([^\"\\x00-\\x08\\x0A-\\x1f\\x7f]+)\"");
 
   private static final String RTSP_VERSION = "RTSP/1.0";
-  private static final String LF = new String(new byte[] {Ascii.LF});
   private static final String CRLF = new String(new byte[] {Ascii.CR, Ascii.LF});
 
   /**

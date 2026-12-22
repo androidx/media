@@ -81,8 +81,12 @@ import org.jspecify.annotations.Nullable;
     // and related SDP lines until the next valid media description.
     boolean isSkippingMediaDescription = false;
 
-    // Lines are separated by an CRLF.
+    // Lines are separated by CRLF, CR, or LF.
     for (String line : RtspMessageUtil.splitRtspMessageBody(sdpString)) {
+      if (!line.equals("s= ")) {
+        // Preserve single-space session name (RFC 4566 section 5.3) while trimming other lines.
+        line = line.trim();
+      }
       if (line.isEmpty()) {
         continue;
       }

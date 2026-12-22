@@ -349,20 +349,26 @@ public class SessionDescriptionParserTest {
   @Test
   public void parse_sdpStringWithTrailingWhitespace_succeeds() throws Exception {
     String testMediaSdpInfo =
-        "v=0\r\n"
+        "v=0 \r\n"
             + "o=MNobody 2890844526 2890842807 IN IP4 192.0.2.46\r\n"
             + "s=SDP Seminar\r\n"
             + "i=Sun Apr 20 12:59:09 2025\n\r\n"
+            + "   \r\n"
             + "t=0 0\r\n"
-            + "a=control:*\r\n"
-            + "m=audio 3456 RTP/AVP 0\r\n"
+            + "a=control:* \r\n"
+            + "m=audio 3456 RTP/AVP 0 \r\n"
+            + "b=AS:128 \r\n"
             + "i=\r\n"
+            + "a=recvonly \r\n"
             + "a=rtpmap:97 AC3/44100  \r\n";
 
     SessionDescription sessionDescription = SessionDescriptionParser.parse(testMediaSdpInfo);
 
     assertThat(sessionDescription.sessionInfo).isEqualTo("Sun Apr 20 12:59:09 2025");
+    assertThat(sessionDescription.attributes).containsEntry(ATTR_CONTROL, "*");
+    assertThat(sessionDescription.mediaDescriptionList.get(0).bitrate).isEqualTo(128_000);
     assertThat(sessionDescription.mediaDescriptionList.get(0).mediaTitle).isNull();
+    assertThat(sessionDescription.mediaDescriptionList.get(0).attributes).containsKey("recvonly");
   }
 
   @Test
