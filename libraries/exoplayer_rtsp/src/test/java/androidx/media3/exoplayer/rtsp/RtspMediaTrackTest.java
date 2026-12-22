@@ -634,6 +634,98 @@ public class RtspMediaTrackTest {
         () -> RtspMediaTrack.generatePayloadFormat(mediaDescription));
   }
 
+  @Test
+  public void
+      generatePayloadFormat_withH264SpropContaining4ByteStartCodes_stripsStartCodesAndDerivesCodec() {
+    MediaDescription mediaDescription =
+        new MediaDescription.Builder(
+                MEDIA_TYPE_VIDEO, /* port= */ 0, RTP_AVP_PROFILE, /* payloadType= */ 96)
+            .setConnection("IN IP4 0.0.0.0")
+            .addAttribute(ATTR_RTPMAP, "96 H264/90000")
+            .addAttribute(
+                ATTR_FMTP,
+                "96 packetization-mode=1;profile-level-id=000001;sprop-parameter-sets=AAAAAWdNADKWNUBQAeNNwEBAQIA=,AAAAAWjuMbI=")
+            .addAttribute(ATTR_CONTROL, "track1")
+            .build();
+
+    RtpPayloadFormat rtpPayloadFormat = RtspMediaTrack.generatePayloadFormat(mediaDescription);
+
+    assertThat(rtpPayloadFormat.format.width).isEqualTo(2560);
+    assertThat(rtpPayloadFormat.format.height).isEqualTo(1920);
+    assertThat(rtpPayloadFormat.format.codecs).isEqualTo("avc1.4D0032");
+    assertThat(rtpPayloadFormat.format.initializationData).hasSize(2);
+    assertThat(rtpPayloadFormat.format.initializationData.get(0))
+        .isEqualTo(
+            new byte[] {
+              0, 0, 0, 1, 103, 77, 0, 50, -106, 53, 64, 80, 1, -29, 77, -64, 64, 64, 64, -128
+            });
+    assertThat(rtpPayloadFormat.format.initializationData.get(1))
+        .isEqualTo(new byte[] {0, 0, 0, 1, 104, -18, 49, -78});
+  }
+
+  @Test
+  public void
+      generatePayloadFormat_withH264SpropContaining3ByteStartCodes_stripsStartCodesAndParsesSps() {
+    MediaDescription mediaDescription =
+        new MediaDescription.Builder(
+                MEDIA_TYPE_VIDEO, /* port= */ 0, RTP_AVP_PROFILE, /* payloadType= */ 96)
+            .setConnection("IN IP4 0.0.0.0")
+            .addAttribute(ATTR_RTPMAP, "96 H264/90000")
+            .addAttribute(
+                ATTR_FMTP,
+                "96 packetization-mode=1;sprop-parameter-sets=AAABZ00AMpY1QFAB403AQEBAgA==,AAABaO4xsg==")
+            .addAttribute(ATTR_CONTROL, "track1")
+            .build();
+
+    RtpPayloadFormat rtpPayloadFormat = RtspMediaTrack.generatePayloadFormat(mediaDescription);
+
+    assertThat(rtpPayloadFormat.format.width).isEqualTo(2560);
+    assertThat(rtpPayloadFormat.format.height).isEqualTo(1920);
+    assertThat(rtpPayloadFormat.format.codecs).isEqualTo("avc1.4D0032");
+    assertThat(rtpPayloadFormat.format.initializationData).hasSize(2);
+    assertThat(rtpPayloadFormat.format.initializationData.get(0))
+        .isEqualTo(
+            new byte[] {
+              0, 0, 0, 1, 103, 77, 0, 50, -106, 53, 64, 80, 1, -29, 77, -64, 64, 64, 64, -128
+            });
+    assertThat(rtpPayloadFormat.format.initializationData.get(1))
+        .isEqualTo(new byte[] {0, 0, 0, 1, 104, -18, 49, -78});
+  }
+
+  @Test
+  public void
+      generatePayloadFormat_withH265SpropContainingStartCodes_matchesRawParameterSets() {
+    MediaDescription rawDescription =
+        new MediaDescription.Builder(
+                MEDIA_TYPE_VIDEO, /* port= */ 0, RTP_AVP_PROFILE, /* payloadType= */ 96)
+            .setConnection("IN IP4 0.0.0.0")
+            .addAttribute(ATTR_RTPMAP, "96 H265/90000")
+            .addAttribute(
+                ATTR_FMTP,
+                "96 sprop-vps=QAEMAf//AUAAAAMAgAAAAwAAAwC0rAk=;"
+                    + "sprop-sps=QgEBAUAAAAMAgAAAAwAAAwC0oAPAgBDlja5JG2a5cQB/FiU=;"
+                    + "sprop-pps=RAHA4MisDBRSQA==")
+            .addAttribute(ATTR_CONTROL, "track1")
+            .build();
+    MediaDescription startCodeDescription =
+        new MediaDescription.Builder(
+                MEDIA_TYPE_VIDEO, /* port= */ 0, RTP_AVP_PROFILE, /* payloadType= */ 96)
+            .setConnection("IN IP4 0.0.0.0")
+            .addAttribute(ATTR_RTPMAP, "96 H265/90000")
+            .addAttribute(
+                ATTR_FMTP,
+                "96 sprop-vps=AAAAAUABDAH//wFAAAADAIAAAAMAAAMAtKwJ;"
+                    + "sprop-sps=AAAAAUIBAQFAAAADAIAAAAMAAAMAtKADwIAQ5Y2uSRtmuXEAfxYl;"
+                    + "sprop-pps=AAABRAHA4MisDBRSQA==")
+            .addAttribute(ATTR_CONTROL, "track1")
+            .build();
+
+    RtpPayloadFormat expected = RtspMediaTrack.generatePayloadFormat(rawDescription);
+    RtpPayloadFormat actual = RtspMediaTrack.generatePayloadFormat(startCodeDescription);
+
+    assertThat(actual.format).isEqualTo(expected.format);
+  }
+
   private static MediaDescription createGenericMediaDescriptionWithControlAttribute(
       String controlAttribute) {
     return new MediaDescription.Builder(
