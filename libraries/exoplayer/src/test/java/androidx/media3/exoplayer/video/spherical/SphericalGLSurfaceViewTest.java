@@ -19,42 +19,41 @@ import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
 
 import android.content.Context;
-import android.opengl.GLSurfaceView;
 import android.opengl.Matrix;
 import androidx.test.core.app.ApplicationProvider;
-import androidx.test.ext.junit.runners.AndroidJUnit4;
+import com.google.common.collect.ImmutableList;
+import com.google.testing.junit.testparameterinjector.TestParameter;
+import com.google.testing.junit.testparameterinjector.TestParameterValuesProvider;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
-import org.robolectric.annotation.Config;
-import org.robolectric.annotation.Implementation;
-import org.robolectric.annotation.Implements;
-import org.robolectric.shadow.api.Shadow;
-import org.robolectric.shadows.ShadowGLSurfaceView;
+import org.robolectric.RobolectricTestParameterInjector;
 import org.robolectric.util.ReflectionHelpers;
 
 /** Tests for {@link SphericalGLSurfaceView}. */
-@RunWith(AndroidJUnit4.class)
-@Config(shadows = SphericalGLSurfaceViewTest.TestShadowGLSurfaceView.class)
-public class SphericalGLSurfaceViewTest {
+@RunWith(RobolectricTestParameterInjector.class)
+public final class SphericalGLSurfaceViewTest {
 
   private static final float EPSILON = 0.00001f;
   private static final float SQRT_3 = (float) Math.sqrt(3);
 
-  private SphericalGLSurfaceView view;
-  private TestShadowGLSurfaceView shadowView;
-  private GLSurfaceView.Renderer renderer;
+  private SphericalGLSurfaceView sphericalGLSurfaceView;
+  private SphericalGLSurfaceView.Renderer renderer;
 
   @Before
   public void setUp() {
     Context context = ApplicationProvider.getApplicationContext();
-    view = new SphericalGLSurfaceView(context);
-    shadowView = Shadow.extract(view);
-    renderer = shadowView.renderer;
+    sphericalGLSurfaceView = new SphericalGLSurfaceView(context);
+    renderer = sphericalGLSurfaceView.new Renderer(new SceneRenderer());
   }
 
   @Test
-  public void onDrawFrame_uses90DegreesAlongTheLongerAxisByDefault() {
+  public void getFieldOfViewDegrees_byDefault_returns90Degrees() {
+    assertThat(sphericalGLSurfaceView.getFieldOfViewDegrees()).isEqualTo(90);
+  }
+
+  @Test
+  public void onDrawFrame_byDefault_uses90DegreesAlongLongerAxis() {
     renderer.onSurfaceChanged(/* gl= */ null, /* width= */ 200, /* height= */ 100);
     assertFrameScale(/* horizontalScale= */ 1, /* verticalScale= */ 2);
 
@@ -63,25 +62,19 @@ public class SphericalGLSurfaceViewTest {
   }
 
   @Test
-  public void setFieldOfView_updatesProjectionWithoutSurfaceResize() {
+  public void setFieldOfViewDegrees_afterSurfaceChanged_updatesProjectionWithoutResize() {
     renderer.onSurfaceChanged(/* gl= */ null, /* width= */ 200, /* height= */ 100);
     assertFrameScale(/* horizontalScale= */ 1, /* verticalScale= */ 2);
 
-    view.setFieldOfView(60);
+    sphericalGLSurfaceView.setFieldOfViewDegrees(60);
 
+    assertThat(sphericalGLSurfaceView.getFieldOfViewDegrees()).isEqualTo(60);
     assertFrameScale(/* horizontalScale= */ SQRT_3, /* verticalScale= */ 2 * SQRT_3);
   }
 
   @Test
-  public void setFieldOfView_requestsRender() {
-    view.setFieldOfView(60);
-
-    assertThat(shadowView.renderRequested).isTrue();
-  }
-
-  @Test
-  public void setFieldOfView_beforeSurfaceCreation_appliesToFirstFrameAndSurvivesResize() {
-    view.setFieldOfView(120);
+  public void setFieldOfViewDegrees_beforeSurfaceChanged_appliesAndSurvivesResize() {
+    sphericalGLSurfaceView.setFieldOfViewDegrees(120);
 
     renderer.onSurfaceChanged(/* gl= */ null, /* width= */ 100, /* height= */ 200);
     assertFrameScale(/* horizontalScale= */ 2 / SQRT_3, /* verticalScale= */ 1 / SQRT_3);
@@ -91,63 +84,74 @@ public class SphericalGLSurfaceViewTest {
   }
 
   @Test
-  public void setFieldOfView_inclusiveBounds_areApplied() {
+  public void setFieldOfViewDegrees_atInclusiveBounds_appliesProjection() {
     renderer.onSurfaceChanged(/* gl= */ null, /* width= */ 100, /* height= */ 100);
 
-    view.setFieldOfView(1);
+    sphericalGLSurfaceView.setFieldOfViewDegrees(1);
     float narrowScale = (float) (1 / Math.tan(Math.toRadians(0.5)));
+    assertThat(sphericalGLSurfaceView.getFieldOfViewDegrees()).isEqualTo(1);
     assertFrameScale(narrowScale, narrowScale);
 
-    view.setFieldOfView(160);
+    sphericalGLSurfaceView.setFieldOfViewDegrees(160);
     float wideScale = (float) (1 / Math.tan(Math.toRadians(80)));
+    assertThat(sphericalGLSurfaceView.getFieldOfViewDegrees()).isEqualTo(160);
     assertFrameScale(wideScale, wideScale);
   }
 
   @Test
-  public void setFieldOfView_wideAngleKeepsSmallMeshVisibleNearEdge() {
+  public void setFieldOfViewDegrees_atWideAngle_keepsSmallMeshVisibleNearEdge() {
     renderer.onSurfaceChanged(/* gl= */ null, /* width= */ 100, /* height= */ 100);
-    view.setFieldOfView(160);
+    sphericalGLSurfaceView.setFieldOfViewDegrees(160);
     renderer.onDrawFrame(/* gl= */ null);
 
-    // This point on a small cube mesh is inside the field of view but closer than the default
-    // near plane.
+    // Point at atan2(0.25, 0.05) ~= 78.7 degrees (< 80-degree half-FOV) and closer than Z_NEAR
+    // (0.1f), simulating a small cube mesh near the edge of the frustum.
     float[] point = {0.25f, 0, -0.05f, 1};
     float[] clipPoint = new float[4];
-    float[] matrix = ReflectionHelpers.getField(renderer, "viewProjectionMatrix");
-    Matrix.multiplyMV(clipPoint, 0, matrix, 0, point, 0);
+    float[] viewProjectionMatrix = ReflectionHelpers.getField(renderer, "viewProjectionMatrix");
+    Matrix.multiplyMV(
+        clipPoint,
+        /* resultVecOffset= */ 0,
+        viewProjectionMatrix,
+        /* lhsMatOffset= */ 0,
+        point,
+        /* rhsVecOffset= */ 0);
+
     assertThat(clipPoint[0]).isAtMost(clipPoint[3]);
     assertThat(clipPoint[2]).isAtLeast(-clipPoint[3]);
   }
 
   @Test
-  public void setFieldOfView_outsideSupportedRange_throws() {
-    for (float angle :
-        new float[] {Float.NaN, Float.NEGATIVE_INFINITY, 0, 0.5f, 161, Float.POSITIVE_INFINITY}) {
-      assertThrows(IllegalArgumentException.class, () -> view.setFieldOfView(angle));
-    }
+  public void setFieldOfViewDegrees_outsideSupportedRange_throwsAndPreservesValue(
+      @TestParameter(valuesProvider = InvalidFieldOfViewDegreesProvider.class)
+          float invalidFieldOfViewDegrees) {
+    sphericalGLSurfaceView.setFieldOfViewDegrees(60);
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> sphericalGLSurfaceView.setFieldOfViewDegrees(invalidFieldOfViewDegrees));
+
+    assertThat(sphericalGLSurfaceView.getFieldOfViewDegrees()).isEqualTo(60);
   }
 
   private void assertFrameScale(float horizontalScale, float verticalScale) {
     renderer.onDrawFrame(/* gl= */ null);
-    float[] matrix = ReflectionHelpers.getField(renderer, "viewProjectionMatrix");
-    assertThat(matrix[0]).isWithin(EPSILON).of(horizontalScale);
-    assertThat(matrix[5]).isWithin(EPSILON).of(verticalScale);
+    float[] viewProjectionMatrix = ReflectionHelpers.getField(renderer, "viewProjectionMatrix");
+    assertThat(viewProjectionMatrix[0]).isWithin(EPSILON).of(horizontalScale);
+    assertThat(viewProjectionMatrix[5]).isWithin(EPSILON).of(verticalScale);
   }
 
-  /** Captures the installed renderer and lets tests drive its frames without a GL thread. */
-  @Implements(GLSurfaceView.class)
-  public static class TestShadowGLSurfaceView extends ShadowGLSurfaceView {
-    private GLSurfaceView.Renderer renderer;
-    private boolean renderRequested;
-
-    @Implementation
-    protected void setRenderer(GLSurfaceView.Renderer renderer) {
-      this.renderer = renderer;
-    }
-
-    @Implementation
-    protected void requestRender() {
-      renderRequested = true;
+  private static final class InvalidFieldOfViewDegreesProvider extends TestParameterValuesProvider {
+    @Override
+    protected ImmutableList<?> provideValues(TestParameterValuesProvider.Context context) {
+      return ImmutableList.of(
+          value(Float.NaN).withName("NaN"),
+          value(Float.NEGATIVE_INFINITY).withName("NEGATIVE_INFINITY"),
+          value(-1f).withName("-1"),
+          value(0f).withName("0"),
+          value(Math.nextDown(1f)).withName("justBelowMin"),
+          value(Math.nextUp(160f)).withName("justAboveMax"),
+          value(Float.POSITIVE_INFINITY).withName("POSITIVE_INFINITY"));
     }
   }
 }

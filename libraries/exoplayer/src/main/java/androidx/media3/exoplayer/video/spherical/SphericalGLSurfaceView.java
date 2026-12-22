@@ -35,6 +35,7 @@ import android.view.Surface;
 import android.view.WindowManager;
 import androidx.annotation.AnyThread;
 import androidx.annotation.BinderThread;
+import androidx.annotation.FloatRange;
 import androidx.annotation.UiThread;
 import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.C;
@@ -185,8 +186,7 @@ public final class SphericalGLSurfaceView extends GLSurfaceView {
    * @param fieldOfViewDegrees An angle in degrees, from 1 to 160 inclusive.
    * @throws IllegalArgumentException If the angle is outside the supported range.
    */
-  @UiThread
-  public void setFieldOfView(float fieldOfViewDegrees) {
+  public void setFieldOfViewDegrees(@FloatRange(from = 1, to = 160) float fieldOfViewDegrees) {
     checkArgument(
         fieldOfViewDegrees >= MIN_FIELD_OF_VIEW_DEGREES
             && fieldOfViewDegrees <= MAX_FIELD_OF_VIEW_DEGREES,
@@ -195,6 +195,16 @@ public final class SphericalGLSurfaceView extends GLSurfaceView {
         MAX_FIELD_OF_VIEW_DEGREES);
     this.fieldOfViewDegrees = fieldOfViewDegrees;
     requestRender();
+  }
+
+  /**
+   * Returns the camera's field of view along the longer axis of the view, in degrees.
+   *
+   * <p>The default is 90 degrees.
+   */
+  @FloatRange(from = 1, to = 160)
+  public float getFieldOfViewDegrees() {
+    return fieldOfViewDegrees;
   }
 
   /** Sets whether to use the orientation sensor for rotation (if available). */

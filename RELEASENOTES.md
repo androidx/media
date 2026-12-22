@@ -137,9 +137,9 @@
         when no estimate is available (including for `BandwidthMeter.NO_OP`),
         and allow passing `BandwidthMeter.NO_OP` to `ExoPlayer.Builder`,
         `DefaultPreloadManager.Builder`, and `PreloadMediaSource.Factory`.
-    *   Add `SphericalGLSurfaceView.setFieldOfView()` so apps can zoom in and out
-        when displaying 360° video
-        ([#3545](https://github.com/androidx/media/issues/3545)).
+    *   Add `SphericalGLSurfaceView.setFieldOfViewDegrees()` and
+        `getFieldOfViewDegrees()` so apps can zoom in and out when displaying
+        360° video ([#3545](https://github.com/androidx/media/issues/3545)).
 *   CompositionPlayer:
     *   Fix an issue where `EditedMediaItem.Builder.setFrameRate()` stops
         limiting the output video frame rate after a slower segment in a
