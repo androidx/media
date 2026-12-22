@@ -236,8 +236,9 @@ public final class DefaultAudioSink implements AudioSink {
      *     Format#NO_VALUE} if {@code encoding} is PCM or the bitrate is not known.
      * @param maxAudioTrackPlaybackSpeed The maximum speed the content will be played using {@link
      *     AudioTrack#setPlaybackParams}. 0.5 is 2x slow motion, 1 is real time, 2 is 2x fast
-     *     forward, etc. This will be {@code 1} unless {@link
-     *     Builder#setEnableAudioOutputPlaybackParameters(boolean)} is enabled.
+     *     forward, etc. This will be {@code 1} when {@link AudioTrack} playback parameters are not
+     *     used (including for PCM offload even if {@link
+     *     Builder#setEnableAudioOutputPlaybackParameters(boolean)} is enabled).
      * @return The computed buffer size in bytes. It should always be {@code >=
      *     minBufferSizeInBytes}. The computed buffer size must contain an integer number of frames:
      *     {@code bufferSizeInBytes % pcmFrameSize == 0}.
@@ -335,7 +336,7 @@ public final class DefaultAudioSink implements AudioSink {
     /**
      * Sets the {@link androidx.media3.common.audio.AudioProcessorChain} to process audio before
      * playback. The instance passed in must not be reused in other sinks. Processing chains are
-     * only supported for PCM playback (not passthrough or offload).
+     * only supported for PCM playback (not passthrough or encoded offload).
      *
      * <p>By default, no processing will be applied.
      */
@@ -377,6 +378,10 @@ public final class DefaultAudioSink implements AudioSink {
      * SonicAudioProcessor}). The {@link AudioOutput} speed adjustment is lower latency, but
      * device-dependent, less reliable or may offer fewer available speeds.
      *
+     * <p>When using the built-in {@link AudioTrackAudioOutputProvider}, this setting has no effect
+     * during PCM audio offload, where playback parameters are handled in software when supported
+     * (see {@link #setEnableFloatOutput(boolean)}).
+     *
      * <p>The default value is {@code false}.
      */
     @CanIgnoreReturnValue
@@ -386,9 +391,13 @@ public final class DefaultAudioSink implements AudioSink {
       return this;
     }
 
+    // TODO(b/595635370): Remove the PCM offload caveat once custom buffer sizes are supported.
     /**
      * Sets an {@link AudioTrackBufferSizeProvider} to compute the buffer size when {@link
      * #configure} is called with {@code specifiedBufferSize == 0}.
+     *
+     * <p>This provider is currently ignored for PCM offload, which always uses {@link
+     * AudioTrackBufferSizeProvider#DEFAULT}.
      *
      * <p>The default value is {@link AudioTrackBufferSizeProvider#DEFAULT}.
      *
@@ -539,17 +548,30 @@ public final class DefaultAudioSink implements AudioSink {
   @Documented
   @Retention(RetentionPolicy.SOURCE)
   @Target(TYPE_USE)
-  @IntDef({OUTPUT_MODE_PCM, OUTPUT_MODE_OFFLOAD, OUTPUT_MODE_PASSTHROUGH})
+  @IntDef({
+    OUTPUT_MODE_PCM,
+    OUTPUT_MODE_ENCODED_OFFLOAD,
+    OUTPUT_MODE_PASSTHROUGH,
+    OUTPUT_MODE_PCM_OFFLOAD
+  })
   public @interface OutputMode {}
 
   /** The audio sink plays PCM audio. */
   public static final int OUTPUT_MODE_PCM = 0;
 
   /** The audio sink plays encoded audio in offload. */
-  public static final int OUTPUT_MODE_OFFLOAD = 1;
+  public static final int OUTPUT_MODE_ENCODED_OFFLOAD = 1;
+
+  /**
+   * @deprecated Use {@link #OUTPUT_MODE_ENCODED_OFFLOAD} instead.
+   */
+  @Deprecated public static final int OUTPUT_MODE_OFFLOAD = OUTPUT_MODE_ENCODED_OFFLOAD;
 
   /** The audio sink plays encoded audio in passthrough. */
   public static final int OUTPUT_MODE_PASSTHROUGH = 2;
+
+  /** The audio sink plays PCM audio in offload. */
+  public static final int OUTPUT_MODE_PCM_OFFLOAD = 3;
 
   private static final String TAG = "DefaultAudioSink";
 
@@ -793,7 +815,7 @@ public final class DefaultAudioSink implements AudioSink {
               .build();
       outputPcmFrameSize = Util.getPcmFrameSize(outputFormat.encoding, outputFormat.channelCount);
     } else {
-      // Audio processing is not supported in offload or passthrough mode.
+      // Audio processing is not supported in encoded offload or passthrough mode.
       audioProcessingPipeline = new AudioProcessingPipeline(ImmutableList.of());
       inputPcmFrameSize = C.LENGTH_UNSET;
       outputPcmFrameSize = C.LENGTH_UNSET;
@@ -1875,14 +1897,17 @@ public final class DefaultAudioSink implements AudioSink {
   private void applyAudioProcessorPlaybackParametersAndSkipSilence(
       long presentationTimeUs, boolean notifyPositionDiscontinuity) {
     PlaybackParameters audioProcessorPlaybackParameters;
-    if (!useAudioOutputPlaybackParams()) {
-      playbackParameters =
-          shouldApplyAudioProcessorPlaybackParameters()
-              ? audioProcessorChain.applyPlaybackParameters(playbackParameters)
-              : PlaybackParameters.DEFAULT;
+    if (!useAudioOutputPlaybackParams() && shouldApplyAudioProcessorPlaybackParameters()) {
+      playbackParameters = audioProcessorChain.applyPlaybackParameters(playbackParameters);
       audioProcessorPlaybackParameters = playbackParameters;
     } else {
-      audioProcessorPlaybackParameters = PlaybackParameters.DEFAULT;
+      // Reset the processor chain so stale speed/pitch are not applied alongside AudioOutput or
+      // left active when processor playback parameters are disabled.
+      audioProcessorPlaybackParameters =
+          audioProcessorChain.applyPlaybackParameters(PlaybackParameters.DEFAULT);
+      if (!useAudioOutputPlaybackParams()) {
+        playbackParameters = PlaybackParameters.DEFAULT;
+      }
     }
     skipSilenceEnabled =
         shouldApplyAudioProcessorPlaybackParameters()
@@ -2072,7 +2097,7 @@ public final class DefaultAudioSink implements AudioSink {
         .setAudioAttributes(audioAttributes)
         .setEnableHighResolutionPcmOutput(enableFloatOutput)
         .setEnablePlaybackParameters(preferAudioOutputPlaybackParameters)
-        .setEnableOffload(offloadMode != AudioSink.OFFLOAD_MODE_DISABLED)
+        .setEnableOffload(shouldEnableOffload(format))
         .setPreferredDevice(preferredDevice)
         .setAudioSessionId(audioSessionId)
         .setEnableTunneling(tunneling)
@@ -2080,6 +2105,20 @@ public final class DefaultAudioSink implements AudioSink {
         .setVirtualDeviceId(virtualDeviceId)
         .setOriginalMimeType(originalMimeType)
         .build();
+  }
+
+  /**
+   * Returns whether offload should be requested for {@code format}. This is the case if the current
+   * {@linkplain #setOffloadMode offload mode} matches the type of the format: PCM offload for PCM
+   * (when {@link Flags#FLAG_ENABLE_PCM_AUDIO_OFFLOAD} is enabled), encoded offload otherwise.
+   */
+  private boolean shouldEnableOffload(Format format) {
+    if (Objects.equals(format.sampleMimeType, MimeTypes.AUDIO_RAW)) {
+      return Flags.isEnabled(Flags.FLAG_ENABLE_PCM_AUDIO_OFFLOAD)
+          && offloadMode == OFFLOAD_MODE_PCM_OFFLOAD_ENABLED;
+    }
+    return offloadMode == OFFLOAD_MODE_ENCODED_OFFLOAD_ENABLED_GAPLESS_REQUIRED
+        || offloadMode == OFFLOAD_MODE_ENCODED_OFFLOAD_ENABLED_GAPLESS_NOT_REQUIRED;
   }
 
   private void playPendingData() {

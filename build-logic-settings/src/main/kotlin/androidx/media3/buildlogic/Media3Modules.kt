@@ -276,8 +276,7 @@ object Media3Modules {
           includeInCompositeBuild = false,
           checkNullness = false,
         ),
-      "demo-shortform" to
-        Media3Module("demos/shortform", includeInCompositeBuild = false, checkNullness = false),
+      "demo-shortform" to Media3Module("demos/shortform", includeInCompositeBuild = false),
       "demo-surface" to Media3Module("demos/surface", includeInCompositeBuild = false),
       "demo-transformer" to
         Media3Module("demos/transformer", includeInCompositeBuild = false, checkNullness = false),

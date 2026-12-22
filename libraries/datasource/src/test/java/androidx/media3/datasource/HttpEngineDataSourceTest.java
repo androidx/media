@@ -42,6 +42,7 @@ import android.net.http.UrlResponseInfo;
 import android.os.ConditionVariable;
 import android.os.SystemClock;
 import androidx.media3.common.C;
+import androidx.media3.common.PlaybackException;
 import androidx.media3.common.util.Util;
 import androidx.media3.datasource.HttpDataSource.HttpDataSourceException;
 import androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException;
@@ -1847,6 +1848,82 @@ public final class HttpEngineDataSourceTest {
     assertThat(capturedHeaders.get(3)).containsEntry("X-Custom", "keep");
     verify(mockUrlRequest, times(3)).followRedirect();
     assertRequestedUrls(TEST_URL, perm2Url, perm1Url, perm2Url);
+  }
+
+  @Test
+  public void open_readFailureDuringSkip_throwsOpenException() {
+    mockResponseStartSuccess();
+    mockReadFailure();
+    testUrlResponseInfo = createUrlResponseInfo(/* statusCode= */ 200);
+    testDataSpec = new DataSpec(Uri.parse(TEST_URL), /* position= */ 1000, /* length= */ 5000);
+
+    HttpEngineDataSource.OpenException exception =
+        assertThrows(
+            HttpEngineDataSource.OpenException.class, () -> dataSourceUnderTest.open(testDataSpec));
+
+    assertThat(exception.type).isEqualTo(HttpDataSourceException.TYPE_OPEN);
+    assertThat(exception.reason)
+        .isEqualTo(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED);
+    assertThat(exception.httpEngineConnectionStatus).isEqualTo(UrlRequest.Status.READING_RESPONSE);
+    assertThat(exception).hasCauseThat().isInstanceOf(NetworkException.class);
+  }
+
+  @Test
+  public void open_readTimeoutDuringSkip_throwsOpenExceptionWithTimeoutReason() {
+    dataSourceUnderTest =
+        (HttpEngineDataSource)
+            new HttpEngineDataSource.Factory(mockHttpEngine, executorService)
+                .setConnectionTimeoutMs(TEST_CONNECT_TIMEOUT_MS)
+                .setReadTimeoutMs(0)
+                .createDataSource();
+    mockResponseStartSuccess();
+    testUrlResponseInfo = createUrlResponseInfo(/* statusCode= */ 200);
+    testDataSpec = new DataSpec(Uri.parse(TEST_URL), /* position= */ 1000, /* length= */ 5000);
+
+    HttpEngineDataSource.OpenException exception =
+        assertThrows(
+            HttpEngineDataSource.OpenException.class, () -> dataSourceUnderTest.open(testDataSpec));
+
+    assertThat(exception.type).isEqualTo(HttpDataSourceException.TYPE_OPEN);
+    assertThat(exception.reason)
+        .isEqualTo(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT);
+    assertThat(exception.httpEngineConnectionStatus).isEqualTo(UrlRequest.Status.READING_RESPONSE);
+    assertThat(exception).hasCauseThat().isInstanceOf(SocketTimeoutException.class);
+  }
+
+  @Test
+  public void open_interruptedDuringSkip_throwsOpenException() {
+    mockResponseStartSuccess();
+    doAnswer(invocation -> {
+          ByteBuffer inputBuffer = (ByteBuffer) invocation.getArguments()[0];
+          inputBuffer.put(buildTestDataBuffer(/* position= */ 0, /* length= */ 100));
+          Thread.currentThread().interrupt();
+          dataSourceUnderTest
+              .getCurrentUrlRequestCallback()
+              .onReadCompleted(mockUrlRequest, testUrlResponseInfo, inputBuffer);
+          return null;
+        })
+        .when(mockUrlRequest)
+        .read(any(ByteBuffer.class));
+    testUrlResponseInfo = createUrlResponseInfo(/* statusCode= */ 200);
+    testDataSpec = new DataSpec(Uri.parse(TEST_URL), /* position= */ 1000, /* length= */ 5000);
+
+    HttpEngineDataSource.OpenException exception;
+    boolean wasInterrupted;
+    try {
+      exception =
+          assertThrows(
+              HttpEngineDataSource.OpenException.class,
+              () -> dataSourceUnderTest.open(testDataSpec));
+    } finally {
+      wasInterrupted = Thread.interrupted();
+    }
+
+    assertThat(wasInterrupted).isTrue();
+    assertThat(exception.type).isEqualTo(HttpDataSourceException.TYPE_OPEN);
+    assertThat(exception.reason).isEqualTo(PlaybackException.ERROR_CODE_FAILED_RUNTIME_CHECK);
+    assertThat(exception.httpEngineConnectionStatus).isEqualTo(UrlRequest.Status.READING_RESPONSE);
+    assertThat(exception).hasCauseThat().isInstanceOf(InterruptedIOException.class);
   }
 
   // Helper methods.

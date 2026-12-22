@@ -25,6 +25,7 @@ import static java.lang.Math.pow;
 import static java.lang.Math.signum;
 
 import androidx.annotation.RestrictTo;
+import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.ParserException;
@@ -93,7 +94,7 @@ public final class HagcMetadata {
   // The divisor that maps baseline_hdr_headroom and alternate_hdr_headrooms to log2 headrooms, and
   // the maximum log2 headroom (Clause C.3.4).
   private static final float HDR_HEADROOM_SCALE = 10_000f;
-  private static final float MAX_HDR_HEADROOM = 6f;
+  /* package */ static final float MAX_HDR_HEADROOM = 6f;
 
   // The divisor that maps gain_application_space_chromaticities and component_mixing_coefficient
   // to the unit interval, which is also their maximum value (Clauses C.3.5 and C.3.6).
@@ -151,7 +152,8 @@ public final class HagcMetadata {
    */
   public final @Nullable HeadroomAdaptiveToneMap headroomAdaptiveToneMap;
 
-  private HagcMetadata(
+  @VisibleForTesting
+  /* package */ HagcMetadata(
       float hdrReferenceWhiteNits, @Nullable HeadroomAdaptiveToneMap headroomAdaptiveToneMap) {
     this.hdrReferenceWhiteNits = hdrReferenceWhiteNits;
     this.headroomAdaptiveToneMap = headroomAdaptiveToneMap;
@@ -283,7 +285,8 @@ public final class HagcMetadata {
    * Returns the headroom-adaptive tone map of the reference white tone mapping, as specified in
    * Clause C.3.8.
    */
-  private static HeadroomAdaptiveToneMap createReferenceWhiteToneMap(float baselineHdrHeadroom) {
+  /* package */ static HeadroomAdaptiveToneMap createReferenceWhiteToneMap(
+      float baselineHdrHeadroom) {
     if (baselineHdrHeadroom == 0) {
       return new HeadroomAdaptiveToneMap(
           baselineHdrHeadroom, C.COLOR_SPACE_BT2020, /* alternateImages= */ ImmutableList.of());

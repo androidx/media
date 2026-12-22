@@ -36,6 +36,7 @@ dependencies {
   androidTestImplementation(project(":lib-extractor"))
   androidTestImplementation(project(":lib-transformer"))
   androidTestImplementation(project(":test-utils"))
+  androidTestImplementation(project(":lib-inspector"))
   androidTestImplementation(project(":lib-inspector-frame"))
   androidTestImplementation(libs.androidx.test.runner)
   androidTestImplementation(libs.androidx.test.ext.junit)

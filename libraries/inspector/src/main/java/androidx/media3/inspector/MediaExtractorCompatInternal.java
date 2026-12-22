@@ -37,9 +37,8 @@ import android.media.MediaExtractor;
 import android.media.MediaFormat;
 import android.media.metrics.LogSessionId;
 import android.net.Uri;
+import android.os.ParcelFileDescriptor;
 import android.os.PersistableBundle;
-import android.system.ErrnoException;
-import android.system.Os;
 import android.util.Pair;
 import android.util.SparseArray;
 import androidx.annotation.RequiresApi;
@@ -99,6 +98,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.checkerframework.checker.nullness.qual.EnsuresNonNullIf;
@@ -132,6 +132,7 @@ import org.jspecify.annotations.Nullable;
   private final DecoderInputBuffer sampleHolderWithBufferReplacementDisabled;
   private final Set<Integer> selectedTrackIndices;
   private final TransferListener transferListener;
+  private final AtomicReference<@Nullable ParcelFileDescriptor> duplicatedFileDescriptor;
 
   private boolean hasBeenPrepared;
   private long offsetInCurrentFile;
@@ -140,7 +141,6 @@ import org.jspecify.annotations.Nullable;
   private boolean isCurrentDataSourceNetwork;
   private @Nullable Uri currentUri;
   private @Nullable MediaDataSource currentMediaDataSource;
-  private @Nullable FileDescriptor duplicatedFileDescriptor;
   private @Nullable SeekPoint pendingSeek;
   private boolean hasReachedEndOfInput;
 
@@ -197,6 +197,7 @@ import org.jspecify.annotations.Nullable;
           @Override
           public void onTransferEnd(DataSource source, DataSpec dataSpec, boolean isNetwork) {}
         };
+    duplicatedFileDescriptor = new AtomicReference<>();
   }
 
   /**
@@ -279,14 +280,21 @@ import org.jspecify.annotations.Nullable;
     // Use checkArgument to throw IllegalArgumentException, matching platform MediaExtractor.
     checkArgument(fileDescriptor != null);
     checkDataSourceNotSet();
+    // Use ParcelFileDescriptor.dup() instead of Os.dup() so unclosed duplicates are closed during
+    // finalization and marked close-on-exec on API 29+ (for apps targeting API 29+).
+    ParcelFileDescriptor parcelFileDescriptor = ParcelFileDescriptor.dup(fileDescriptor);
+    boolean prepared = false;
     try {
-      duplicatedFileDescriptor = Os.dup(fileDescriptor);
-    } catch (ErrnoException e) {
-      throw new IOException("Failed to duplicate FileDescriptor.", e);
+      duplicatedFileDescriptor.set(parcelFileDescriptor);
+      FileDescriptorDataSource fileDescriptorDataSource =
+          new FileDescriptorDataSource(parcelFileDescriptor.getFileDescriptor(), offset, length);
+      prepareDataSource(fileDescriptorDataSource, buildDataSpec(Uri.EMPTY, /* position= */ 0));
+      prepared = true;
+    } finally {
+      if (!prepared) {
+        Util.closeQuietly(duplicatedFileDescriptor.getAndSet(null));
+      }
     }
-    FileDescriptorDataSource fileDescriptorDataSource =
-        new FileDescriptorDataSource(duplicatedFileDescriptor, offset, length);
-    prepareDataSource(fileDescriptorDataSource, buildDataSpec(Uri.EMPTY, /* position= */ 0));
   }
 
   /**
@@ -454,34 +462,37 @@ import org.jspecify.annotations.Nullable;
    * on the garbage collector to do this for you at some point in the future.
    */
   /* package */ void release() {
-    for (int i = 0; i < sampleQueues.size(); i++) {
-      sampleQueues.valueAt(i).release();
-    }
-    sampleQueues.clear();
-    tracks.clear();
-    sampleMetadataQueue.release();
-    selectedTrackIndices.clear();
-    formatHolder.clear();
-    sampleHolderWithBufferReplacementDisabled.clear();
-    sampleHolderWithBufferReplacementDisabled.data = null;
-    sampleHolderWithBufferReplacementDisabled.supplementalData = null;
-    progressiveMediaExtractor.release();
-    seekMap = null;
-    pendingSeek = null;
-    httpRequestHeaders = null;
-    closeCurrentDataSourceQuietly();
-    currentDataSource = null;
-    isCurrentDataSourceNetwork = false;
-    currentUri = null;
-    Util.closeQuietly(currentMediaDataSource);
-    currentMediaDataSource = null;
-    if (duplicatedFileDescriptor != null) {
-      try {
-        Os.close(duplicatedFileDescriptor);
-      } catch (ErrnoException e) {
-        Log.e(TAG, "Failed to close duplicated file descriptor.", e);
+    try {
+      for (int i = 0; i < sampleQueues.size(); i++) {
+        sampleQueues.valueAt(i).release();
       }
-      duplicatedFileDescriptor = null;
+      sampleQueues.clear();
+      tracks.clear();
+      sampleMetadataQueue.release();
+      selectedTrackIndices.clear();
+      formatHolder.clear();
+      sampleHolderWithBufferReplacementDisabled.clear();
+      sampleHolderWithBufferReplacementDisabled.data = null;
+      sampleHolderWithBufferReplacementDisabled.supplementalData = null;
+      seekMap = null;
+      pendingSeek = null;
+      httpRequestHeaders = null;
+      progressiveMediaExtractor.release();
+    } finally {
+      try {
+        closeCurrentDataSourceQuietly();
+      } finally {
+        currentDataSource = null;
+        isCurrentDataSourceNetwork = false;
+        currentUri = null;
+        try {
+          @Nullable MediaDataSource mediaDataSource = currentMediaDataSource;
+          currentMediaDataSource = null;
+          Util.closeQuietly(mediaDataSource);
+        } finally {
+          Util.closeQuietly(duplicatedFileDescriptor.getAndSet(null));
+        }
+      }
     }
   }
 

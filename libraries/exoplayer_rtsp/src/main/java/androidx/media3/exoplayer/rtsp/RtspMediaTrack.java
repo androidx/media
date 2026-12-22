@@ -382,21 +382,24 @@ import org.jspecify.annotations.Nullable;
   /** Returns H264/H265 initialization data from the RTP parameter set. */
   private static byte[] getInitializationDataFromParameterSet(String parameterSet) {
     byte[] decodedParameterNalData = Base64.decode(parameterSet, Base64.DEFAULT);
-    byte[] decodedParameterNalUnit =
-        new byte[decodedParameterNalData.length + NAL_START_CODE.length];
-    System.arraycopy(
-        NAL_START_CODE,
-        /* srcPos= */ 0,
-        decodedParameterNalUnit,
-        /* destPos= */ 0,
-        NAL_START_CODE.length);
-    System.arraycopy(
-        decodedParameterNalData,
-        /* srcPos= */ 0,
-        decodedParameterNalUnit,
-        /* destPos= */ NAL_START_CODE.length,
-        decodedParameterNalData.length);
-    return decodedParameterNalUnit;
+    // Some RTSP servers include an Annex B start code inside the base64 parameter set in
+    // violation of RFC 6184 Section 8.1 / RFC 7798 Section 7.1. Strip it before prepending
+    // NAL_START_CODE so CSD buffers and SPS parsing start at the NAL unit header.
+    // See https://github.com/androidx/media/issues/3639.
+    int nalUnitOffset = getNalUnitOffset(decodedParameterNalData);
+    checkArgument(nalUnitOffset < decodedParameterNalData.length, "Empty parameter set NAL unit.");
+    return CodecSpecificDataUtil.buildNalUnit(
+        decodedParameterNalData, nalUnitOffset, decodedParameterNalData.length - nalUnitOffset);
+  }
+
+  private static int getNalUnitOffset(byte[] data) {
+    if (data.length >= 4 && data[0] == 0 && data[1] == 0 && data[2] == 0 && data[3] == 1) {
+      return 4;
+    }
+    if (data.length >= 3 && data[0] == 0 && data[1] == 0 && data[2] == 1) {
+      return 3;
+    }
+    return 0;
   }
 
   private static void processH264FmtpAttribute(
@@ -429,13 +432,24 @@ import org.jspecify.annotations.Nullable;
             .build());
 
     @Nullable String profileLevel = fmtpAttributes.get(PARAMETER_PROFILE_LEVEL_ID);
+    // Fall back to the SPS if profile-level-id is missing or invalid (e.g. "000001").
+    // See https://github.com/androidx/media/issues/3639.
     if (profileLevel != null) {
-      formatBuilder.setCodecs(H264_CODECS_PREFIX + profileLevel);
-    } else {
-      formatBuilder.setCodecs(
-          CodecSpecificDataUtil.buildAvcCodecString(
-              spsData.profileIdc, spsData.constraintsFlagsAndReservedZero2Bits, spsData.levelIdc));
+      String codecs = H264_CODECS_PREFIX + profileLevel;
+      CodecSpecificDataUtil.@Nullable MediaCodecProfileAndLevel parsedProfileLevel =
+          CodecSpecificDataUtil.getMediaCodecProfileAndLevel(
+              new Format.Builder()
+                  .setSampleMimeType(MimeTypes.VIDEO_H264)
+                  .setCodecs(codecs)
+                  .build());
+      if (parsedProfileLevel != null && parsedProfileLevel.isSupportableByMediaCodec()) {
+        formatBuilder.setCodecs(codecs);
+        return;
+      }
     }
+    formatBuilder.setCodecs(
+        CodecSpecificDataUtil.buildAvcCodecString(
+            spsData.profileIdc, spsData.constraintsFlagsAndReservedZero2Bits, spsData.levelIdc));
   }
 
   private static void processH265FmtpAttribute(

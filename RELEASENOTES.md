@@ -157,6 +157,10 @@
         lowest quality when a time-to-first-byte estimate is available
         ([#3551](https://github.com/androidx/media/pull/3551)).
 *   Extractors:
+    *   ADTS: Update the constant-bitrate `SeekMap` end position to the last
+        complete audio frame at end of input so trailing metadata (such as APEv2
+        tags) does not inflate reported duration or seek ranges
+        ([#3571](https://github.com/androidx/media/issues/3571)).
     *   Add `Mp3Extractor.FLAG_READ_TRAILING_METADATA` to exclude ID3v1 and
         APEv2 tags from the initial duration estimate.
     *   MP4: Fix `IllegalArgumentException` and prevent reading past box
@@ -201,6 +205,11 @@
         default (with unknown duration unless ID3 `TLEN` is present), and fall
         back to `FLAG_ENABLE_INDEX_SEEKING` or
         `FLAG_ENABLE_CONSTANT_BITRATE_SEEKING` if set.
+    *   Matroska: Set `Format.maxInputSize` for FLAC tracks from the maximum
+        frame size in the `STREAMINFO` block, so that decoders are configured
+        with an input buffer large enough for large frames, such as those of
+        multichannel 24-bit audio
+        ([#3586](https://github.com/androidx/media/pull/3586)).
     *   Matroska: Always use 48 kHz as the sample rate of Opus tracks, instead
         of the track's `SamplingFrequency`, which can hold the original input
         sample rate (e.g. 44.1 kHz) and cause decoders to reject the track
@@ -251,6 +260,8 @@
         `KEY_MPEGH_REFERENCE_CHANNEL_LAYOUT` for MPEG-H audio tracks, and to
         report compatible profile-level sets under `KEY_MPEGH_COMPATIBLE_SETS`
         instead of the `csd-1` key, matching the platform `MediaExtractor`.
+    *   Fix `MediaExtractorCompat` to avoid leaking duplicated `FileDescriptor`
+        instances when `release()` fails or is not called.
 *   Inspector Frame:
     *   Fix an issue where `FrameExtractor` stopped responding and blocked
         subsequent requests when no supported video track was selected or when a
@@ -293,6 +304,15 @@
         that the failure occurred in offload playback. Custom `AudioSink`
         implementations that support offload need to switch to the new
         constructors with `isOffload` set to `true` to keep these error codes.
+    *   Add PCM audio offload playback, which is active when enabled using
+        `Flags.enableFlag(Flags.FLAG_ENABLE_PCM_AUDIO_OFFLOAD)`. Enable offload
+        and configure the preference between encoded and PCM audio offload paths
+        for track selection using
+        `AudioOffloadPreferences.Builder.setAudioOffloadMode()` and
+        `setOffloadPathPreference()`. When track selection prefers the PCM
+        offload path and the device supports PCM offload for the format, PCM
+        audio from `MediaCodecAudioRenderer` (decoded audio or raw PCM input) is
+        played through an offload `AudioTrack`.
 *   Video:
     *   Consider HEVC profile compatibility flags when determining codec profile
         support from HEVC codec strings (for example `hvc1.0.4.H150.90`),
@@ -347,6 +367,10 @@
     *   Fix `RawResourceDataSource` to accept negative integer resource IDs in
         `android.resource://` URIs, such as resources in dynamic feature modules
         ([#3628](https://github.com/androidx/media/issues/3628)).
+    *   Fix `CronetDataSource.open()` and `HttpEngineDataSource.open()` to throw
+        `OpenException` (`TYPE_OPEN`) instead of an `HttpDataSourceException`
+        with `TYPE_READ` when a read error or timeout occurs while skipping to a
+        requested position.
 *   DRM:
     *   Add `MediaItem.DrmConfiguration.Builder.setForceSoftwareCrypto(boolean)`
         and `DefaultDrmSessionManager.Builder.setForceSoftwareCrypto(boolean)`
@@ -517,6 +541,10 @@
         dropped packet `0` after `65535` and could corrupt fragmented H.265
         units across wrap-around
         ([#3621](https://github.com/androidx/media/issues/3621)).
+    *   Fix H.264/H.265 parameter set parsing and H.264 `codecs` derivation when
+        SDP `fmtp` parameter sets include leading Annex B start codes or an
+        invalid `profile-level-id`
+        ([#3639](https://github.com/androidx/media/issues/3639)).
 *   Decoder extensions (FFmpeg, VP9, AV1, etc.):
     *   AV1 extension: Fix a native memory leak of one decoded frame each time
         `Libdav1dVideoRenderer` releases its decoder in surface output mode.

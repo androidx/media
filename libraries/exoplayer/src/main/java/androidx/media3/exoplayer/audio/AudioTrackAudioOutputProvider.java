@@ -19,9 +19,10 @@ import static android.os.Build.VERSION.SDK_INT;
 import static androidx.media3.exoplayer.audio.AudioCapabilities.DEFAULT_AUDIO_CAPABILITIES;
 import static androidx.media3.exoplayer.audio.DefaultAudioSink.DEFAULT_PLAYBACK_SPEED;
 import static androidx.media3.exoplayer.audio.DefaultAudioSink.MAX_PLAYBACK_SPEED;
-import static androidx.media3.exoplayer.audio.DefaultAudioSink.OUTPUT_MODE_OFFLOAD;
+import static androidx.media3.exoplayer.audio.DefaultAudioSink.OUTPUT_MODE_ENCODED_OFFLOAD;
 import static androidx.media3.exoplayer.audio.DefaultAudioSink.OUTPUT_MODE_PASSTHROUGH;
 import static androidx.media3.exoplayer.audio.DefaultAudioSink.OUTPUT_MODE_PCM;
+import static androidx.media3.exoplayer.audio.DefaultAudioSink.OUTPUT_MODE_PCM_OFFLOAD;
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
@@ -37,6 +38,7 @@ import android.util.Pair;
 import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
+import androidx.media3.common.Flags;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.util.Clock;
@@ -129,9 +131,13 @@ public final class AudioTrackAudioOutputProvider implements AudioOutputProvider 
       return this;
     }
 
+    // TODO(b/595635370): Remove the PCM offload caveat once custom buffer sizes are supported.
     /**
      * Sets an {@link AudioTrackBufferSizeProvider} to compute the buffer size when {@link
      * DefaultAudioSink#configure} is called with {@code specifiedBufferSize == 0}.
+     *
+     * <p>This provider is currently ignored for PCM offload, which always uses {@link
+     * AudioTrackBufferSizeProvider#DEFAULT}.
      *
      * <p>The default value is {@link AudioTrackBufferSizeProvider#DEFAULT}.
      *
@@ -260,7 +266,17 @@ public final class AudioTrackAudioOutputProvider implements AudioOutputProvider 
       outputSampleRate = format.sampleRate;
       outputChannelConfig = getAudioOutputChannelConfig(format);
       outputPcmFrameSize = Util.getPcmFrameSize(outputEncoding, format.channelCount);
-      usePlaybackParameters = formatConfig.enablePlaybackParameters;
+      if (Flags.isEnabled(Flags.FLAG_ENABLE_PCM_AUDIO_OFFLOAD)
+          && formatConfig.enableOffload
+          && audioOffloadSupportProvider.getAudioOffloadSupport(
+                  format, formatConfig.audioAttributes)
+              .isFormatSupported) {
+        outputMode = OUTPUT_MODE_PCM_OFFLOAD;
+        // PCM offload uses ExoPlayer's software AudioProcessor pipeline for playback parameters.
+        usePlaybackParameters = false;
+      } else {
+        usePlaybackParameters = formatConfig.enablePlaybackParameters;
+      }
     } else {
       outputSampleRate = format.sampleRate;
       outputPcmFrameSize = C.LENGTH_UNSET;
@@ -270,7 +286,7 @@ public final class AudioTrackAudioOutputProvider implements AudioOutputProvider 
                   format, formatConfig.audioAttributes)
               : AudioOffloadSupport.DEFAULT_UNSUPPORTED;
       if (formatConfig.enableOffload && audioOffloadSupport.isFormatSupported) {
-        outputMode = OUTPUT_MODE_OFFLOAD;
+        outputMode = OUTPUT_MODE_ENCODED_OFFLOAD;
         outputEncoding = MimeTypes.getEncoding(checkNotNull(format.sampleMimeType), format.codecs);
         outputChannelConfig = getAudioOutputChannelConfig(format);
         if ((outputEncoding == C.ENCODING_AAC_HE_V1 || outputEncoding == C.ENCODING_AAC_HE_V2)
@@ -282,7 +298,7 @@ public final class AudioTrackAudioOutputProvider implements AudioOutputProvider 
           outputEncoding = C.ENCODING_AAC_LC;
           outputSampleRate /= 2;
         }
-        // Offload requires AudioTrack playback parameters to apply speed changes quickly.
+        // Encoded offload requires AudioTrack playback parameters to apply speed changes quickly.
         usePlaybackParameters = true;
         useOffloadGapless = audioOffloadSupport.isGaplessSupported;
       } else {
@@ -309,10 +325,16 @@ public final class AudioTrackAudioOutputProvider implements AudioOutputProvider 
       bitrate = DtsUtil.DTS_EXPRESS_MAX_RATE_BITS_PER_SECOND;
     }
 
+    // TODO(b/595635370): Allow custom AudioTrackBufferSizeProvider implementations to configure
+    // PCM offload buffer sizes once buffer management for PCM offload is finalized.
+    AudioTrackBufferSizeProvider bufferSizeProvider =
+        outputMode == OUTPUT_MODE_PCM_OFFLOAD
+            ? AudioTrackBufferSizeProvider.DEFAULT
+            : audioTrackBufferSizeProvider;
     int bufferSize =
         formatConfig.preferredBufferSize != C.LENGTH_UNSET
             ? formatConfig.preferredBufferSize
-            : audioTrackBufferSizeProvider.getBufferSizeInBytes(
+            : bufferSizeProvider.getBufferSizeInBytes(
                 getAudioTrackMinBufferSize(outputSampleRate, outputChannelConfig, outputEncoding),
                 outputEncoding,
                 outputMode,
@@ -323,7 +345,7 @@ public final class AudioTrackAudioOutputProvider implements AudioOutputProvider 
 
     @Nullable String originalMimeType =
         SDK_INT >= 37
-                && outputMode == OUTPUT_MODE_PCM
+                && (outputMode == OUTPUT_MODE_PCM || outputMode == OUTPUT_MODE_PCM_OFFLOAD)
                 && MimeTypes.isAudio(formatConfig.originalMimeType)
                 && !Objects.equals(formatConfig.originalMimeType, MimeTypes.AUDIO_RAW)
                 && formatConfig.audioAttributes.spatializationBehavior
@@ -340,7 +362,8 @@ public final class AudioTrackAudioOutputProvider implements AudioOutputProvider 
         .setBufferSize(bufferSize)
         .setAudioSessionId(formatConfig.audioSessionId)
         .setAudioAttributes(formatConfig.audioAttributes)
-        .setIsOffload(outputMode == OUTPUT_MODE_OFFLOAD)
+        .setIsOffload(
+            outputMode == OUTPUT_MODE_ENCODED_OFFLOAD || outputMode == OUTPUT_MODE_PCM_OFFLOAD)
         .setIsTunneling(formatConfig.enableTunneling)
         .setUsePlaybackParameters(usePlaybackParameters)
         .setUseOffloadGapless(useOffloadGapless)

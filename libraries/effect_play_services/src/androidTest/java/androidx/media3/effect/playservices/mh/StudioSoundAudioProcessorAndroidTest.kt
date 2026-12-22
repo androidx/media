@@ -16,8 +16,6 @@
 package androidx.media3.effect.playservices.mh
 
 import android.content.Context
-import android.content.res.AssetFileDescriptor
-import android.content.res.AssetManager
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
@@ -28,12 +26,14 @@ import androidx.media3.effect.playservices.StudioSoundAudioProcessor.AUDIO_TYPE_
 import androidx.media3.effect.playservices.StudioSoundAudioProcessor.AUDIO_TYPE_SPEECH
 import androidx.media3.effect.playservices.StudioSoundAudioProcessor.SeparationResult
 import androidx.media3.exoplayer.audio.ToFloatPcmAudioProcessor
+import androidx.media3.inspector.MetadataRetriever
 import androidx.media3.muxer.Muxer
 import androidx.media3.muxer.MuxerException
 import androidx.media3.muxer.SeekableMuxerOutput
 import androidx.media3.muxer.WavMuxer
 import androidx.media3.test.utils.AssetInfo.WAV_TOS_MONO_16BIT
 import androidx.media3.test.utils.AssetInfo.WAV_TOS_STEREO_16BIT
+import androidx.media3.test.utils.TestUtil.getInputStream
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.Effects
@@ -44,13 +44,17 @@ import androidx.test.core.app.ApplicationProvider.getApplicationContext
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
 import com.google.android.gms.media.effect.studiosound.StudioSound
-import com.google.common.base.Optional
 import com.google.common.collect.ImmutableList
-import com.google.common.io.ByteSource
-import com.google.common.io.Files
+import com.google.common.io.ByteStreams
+import com.google.common.truth.Expect
 import com.google.common.truth.Truth.assertThat
-import java.io.IOException
+import com.google.common.truth.Truth.assertWithMessage
+import java.io.File
 import java.io.InputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.abs
+import kotlin.math.log10
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
@@ -72,10 +76,21 @@ class StudioSoundAudioProcessorAndroidTest {
 
   companion object {
     private const val GOLDEN_FOLDER = "test-generated-goldens/StudioSoundAudioProcessorTest/"
+    // Standard RIFF/WAVE header size written by WavMuxer for integer PCM.
+    private const val WAV_HEADER_SIZE_BYTES = 44L
+    private const val BUFFER_FRAME_SIZE = 4096
+    // Minimum per-channel SNR (dB) on non-silent channels to tolerate localized rounding
+    // differences while catching audible regressions and rounding bugs across the stream. A higher
+    // value makes the test more sensitive to rounding differences.
+    private const val MIN_CHANNEL_SNR_DB = 75.0
+    // Maximum allowed single-sample absolute error (16-bit PCM LSBs) on non-silent channels to
+    // catch localized transient artifacts.
+    private const val MAX_ACTIVE_CHANNEL_SAMPLE_DIFF = 2
   }
 
   @get:Rule val outputDir: TemporaryFolder = TemporaryFolder()
   @get:Rule val globalTimeout: Timeout = Timeout.seconds(25)
+  @get:Rule val expect: Expect = Expect.create()
   private val context: Context = getApplicationContext()
 
   @Test
@@ -98,12 +113,19 @@ class StudioSoundAudioProcessorAndroidTest {
       assertThat(separationResults[3].label).isEqualTo(AUDIO_TYPE_MUSIC)
       assertThat(separationResults[3].channelIndices).isEqualTo(intArrayOf(6, 7))
 
-      // Use a ByteSource to avoid loading the entire files into memory and OOMing if Truth tries to
-      // diff the bytes.
-      val expectedByteSource =
-        context.resources.assets.asByteSource(GOLDEN_FOLDER + "tos-stereo-golden.wav")
-      val actualByteSource = Files.asByteSource(outputFile)
-      assertThat(actualByteSource.contentEquals(expectedByteSource)).isTrue()
+      MetadataRetriever.Builder(context, MediaItem.fromUri(outputFile.path)).build().use { retriever
+        ->
+        val trackGroups = retriever.retrieveTrackGroups().await()
+        assertThat(trackGroups.length).isEqualTo(1)
+        assertThat(retriever.retrieveDurationUs().await())
+          .isEqualTo(WAV_TOS_STEREO_16BIT.audioDurationUs)
+        val format = trackGroups[0].getFormat(0)
+        assertThat(format.channelCount).isEqualTo(16)
+        assertThat(format.sampleRate).isEqualTo(48_000)
+        assertThat(format.pcmEncoding).isEqualTo(C.ENCODING_PCM_16BIT)
+      }
+
+      assertOutputMatchesGolden(outputFile, "tos-stereo-golden.wav", channels = 16)
     }
 
   @Test
@@ -130,12 +152,19 @@ class StudioSoundAudioProcessorAndroidTest {
       assertThat(separationResults[3].label).isEqualTo(AUDIO_TYPE_MUSIC)
       assertThat(separationResults[3].channelIndices).isEqualTo(intArrayOf(6, 7))
 
-      // Use a ByteSource to avoid loading the entire files into memory and OOMing if Truth tries to
-      // diff the bytes.
-      val expectedByteSource =
-        context.resources.assets.asByteSource(GOLDEN_FOLDER + "tos-stereo-golden.wav")
-      val actualByteSource = Files.asByteSource(outputFile)
-      assertThat(actualByteSource.contentEquals(expectedByteSource)).isTrue()
+      MetadataRetriever.Builder(context, MediaItem.fromUri(outputFile.path)).build().use { retriever
+        ->
+        val trackGroups = retriever.retrieveTrackGroups().await()
+        assertThat(trackGroups.length).isEqualTo(1)
+        assertThat(retriever.retrieveDurationUs().await())
+          .isEqualTo(WAV_TOS_STEREO_16BIT.audioDurationUs)
+        val format = trackGroups[0].getFormat(0)
+        assertThat(format.channelCount).isEqualTo(16)
+        assertThat(format.sampleRate).isEqualTo(48_000)
+        assertThat(format.pcmEncoding).isEqualTo(C.ENCODING_PCM_16BIT)
+      }
+
+      assertOutputMatchesGolden(outputFile, "tos-stereo-golden.wav", channels = 16)
     }
 
   @Test
@@ -158,12 +187,19 @@ class StudioSoundAudioProcessorAndroidTest {
       assertThat(separationResults[3].label).isEqualTo(AUDIO_TYPE_MUSIC)
       assertThat(separationResults[3].channelIndices).isEqualTo(intArrayOf(3))
 
-      // Use a ByteSource to avoid loading the entire files into memory and OOMing if Truth tries to
-      // diff the bytes.
-      val expectedByteSource =
-        context.resources.assets.asByteSource(GOLDEN_FOLDER + "tos-mono-golden.wav")
-      val actualByteSource = Files.asByteSource(outputFile)
-      assertThat(actualByteSource.contentEquals(expectedByteSource)).isTrue()
+      MetadataRetriever.Builder(context, MediaItem.fromUri(outputFile.path)).build().use { retriever
+        ->
+        val trackGroups = retriever.retrieveTrackGroups().await()
+        assertThat(trackGroups.length).isEqualTo(1)
+        assertThat(retriever.retrieveDurationUs().await())
+          .isEqualTo(WAV_TOS_MONO_16BIT.audioDurationUs)
+        val format = trackGroups[0].getFormat(0)
+        assertThat(format.channelCount).isEqualTo(8)
+        assertThat(format.sampleRate).isEqualTo(48_000)
+        assertThat(format.pcmEncoding).isEqualTo(C.ENCODING_PCM_16BIT)
+      }
+
+      assertOutputMatchesGolden(outputFile, "tos-mono-golden.wav", channels = 8)
     }
 
   @Test
@@ -190,12 +226,19 @@ class StudioSoundAudioProcessorAndroidTest {
       assertThat(separationResults[3].label).isEqualTo(AUDIO_TYPE_MUSIC)
       assertThat(separationResults[3].channelIndices).isEqualTo(intArrayOf(3))
 
-      // Use a ByteSource to avoid loading the entire files into memory and OOMing if Truth tries to
-      // diff the bytes.
-      val expectedByteSource =
-        context.resources.assets.asByteSource(GOLDEN_FOLDER + "tos-mono-golden.wav")
-      val actualByteSource = Files.asByteSource(outputFile)
-      assertThat(actualByteSource.contentEquals(expectedByteSource)).isTrue()
+      MetadataRetriever.Builder(context, MediaItem.fromUri(outputFile.path)).build().use { retriever
+        ->
+        val trackGroups = retriever.retrieveTrackGroups().await()
+        assertThat(trackGroups.length).isEqualTo(1)
+        assertThat(retriever.retrieveDurationUs().await())
+          .isEqualTo(WAV_TOS_MONO_16BIT.audioDurationUs)
+        val format = trackGroups[0].getFormat(0)
+        assertThat(format.channelCount).isEqualTo(8)
+        assertThat(format.sampleRate).isEqualTo(48_000)
+        assertThat(format.pcmEncoding).isEqualTo(C.ENCODING_PCM_16BIT)
+      }
+
+      assertOutputMatchesGolden(outputFile, "tos-mono-golden.wav", channels = 8)
     }
 
   data class TransformationResult(
@@ -252,26 +295,118 @@ class StudioSoundAudioProcessorAndroidTest {
     )
   }
 
-  fun AssetManager.asByteSource(assetPath: String): ByteSource =
-    object : ByteSource() {
-      override fun openStream(): InputStream = open(assetPath, AssetManager.ACCESS_STREAMING)
+  private fun assertOutputMatchesGolden(actualFile: File, goldenFileName: String, channels: Int) {
+    val goldenAssetPath = GOLDEN_FOLDER + goldenFileName
 
-      override fun sizeIfKnown(): Optional<Long> {
-        try {
-          openFd(assetPath).use { afd ->
-            val len = afd.length
-            if (len != AssetFileDescriptor.UNKNOWN_LENGTH) {
-              return Optional.of(len)
-            }
-          }
-        } catch (_: IOException) {
-          // Compressed assets in the APK throw on openFd()
-        }
-        return Optional.absent()
+    getInputStream(context, goldenAssetPath).use { expectedStream ->
+      actualFile.inputStream().use { actualStream ->
+        ByteStreams.skipFully(expectedStream, WAV_HEADER_SIZE_BYTES)
+        ByteStreams.skipFully(actualStream, WAV_HEADER_SIZE_BYTES)
+        assertAudioContentIsSimilar(
+          expectedStream,
+          actualStream,
+          channels,
+          MIN_CHANNEL_SNR_DB,
+          MAX_ACTIVE_CHANNEL_SAMPLE_DIFF,
+        )
       }
-
-      override fun toString(): String = "AssetByteSource($assetPath)"
     }
+  }
+
+  /**
+   * Asserts that two raw interleaved 16-bit little-endian PCM streams have the same length and
+   * similar audio content on every channel.
+   *
+   * This method uses the per-channel signal-to-noise ratio (SNR) and peak per-sample error to
+   * determine whether the streams are similar. SNR is used to compare the overall energy of the two
+   * streams, while peak per-sample error checks against momentary glitches.
+   *
+   * If the expected stream contains a completely silent channel (all zeros), then the actual stream
+   * must also contain a completely silent channel.
+   *
+   * @param expectedPcm The expected interleaved 16-bit little-endian PCM stream, with any container
+   *   header already skipped.
+   * @param actualPcm The actual interleaved 16-bit little-endian PCM stream, with any container
+   *   header already skipped.
+   * @param channelCount The number of interleaved channels per frame.
+   * @param minChannelSnrDb The minimum allowed SNR, in dB.
+   * @param maxActiveSampleDiff The maximum allowed absolute difference for a single sample in
+   *   16-bit PCM LSBs.
+   */
+  private fun assertAudioContentIsSimilar(
+    expectedPcm: InputStream,
+    actualPcm: InputStream,
+    channelCount: Int,
+    minChannelSnrDb: Double,
+    maxActiveSampleDiff: Int,
+  ) {
+    // Per-channel signal energy (sum of x^2), error energy (sum of (y - x)^2), and peak
+    // absolute sample error (max of |y - x|).
+    val signalPowerSum = DoubleArray(channelCount)
+    val errorPowerSum = DoubleArray(channelCount)
+    val maxAbsDiff = IntArray(channelCount)
+
+    val frameSize = channelCount * Short.SIZE_BYTES
+    val expectedBytes = ByteArray(BUFFER_FRAME_SIZE * frameSize)
+    val actualBytes = ByteArray(BUFFER_FRAME_SIZE * frameSize)
+    val expectedBuffer = ByteBuffer.wrap(expectedBytes).order(ByteOrder.LITTLE_ENDIAN)
+    val actualBuffer = ByteBuffer.wrap(actualBytes).order(ByteOrder.LITTLE_ENDIAN)
+
+    var bytesRead: Int
+    while (
+      ByteStreams.read(expectedPcm, expectedBytes, /* off= */ 0, expectedBytes.size).also {
+        bytesRead = it
+      } > 0
+    ) {
+      val actualRead = ByteStreams.read(actualPcm, actualBytes, /* off= */ 0, actualBytes.size)
+      assertWithMessage("Streams have different lengths.").that(actualRead).isEqualTo(bytesRead)
+      assertWithMessage("Stream has truncated frame.").that(bytesRead % frameSize).isEqualTo(0)
+
+      expectedBuffer.limit(bytesRead)
+      actualBuffer.limit(bytesRead)
+      while (expectedBuffer.hasRemaining()) {
+        for (i in 0 until channelCount) {
+          val expectedSample = expectedBuffer.getShort()
+          val diff = actualBuffer.getShort() - expectedSample
+
+          signalPowerSum[i] += expectedSample.toDouble() * expectedSample.toDouble()
+          errorPowerSum[i] += diff.toDouble() * diff
+          maxAbsDiff[i] = maxOf(maxAbsDiff[i], abs(diff))
+        }
+      }
+      expectedBuffer.clear()
+      actualBuffer.clear()
+    }
+
+    assertWithMessage("Actual stream is unexpectedly longer than golden stream.")
+      .that(actualPcm.read())
+      .isEqualTo(-1)
+
+    for (i in 0 until channelCount) {
+      if (signalPowerSum[i] == 0.0) {
+        // Zero power means a silent channel. Assert against silence instead of SNR.
+        expect.withMessage("Expected silent channel in index $i.").that(maxAbsDiff[i]).isEqualTo(0)
+      } else {
+        // Check that momentary spikes or glitches are not present.
+        expect
+          .withMessage("Maximum per-sample absolute error in channel $i over threshold.")
+          .that(maxAbsDiff[i])
+          .isAtMost(maxActiveSampleDiff)
+        // SNR (dB) = 10 * log10(signalPower / errorPower), using 10 because values are squared
+        // (power, not amplitude).
+        val snrDb =
+          if (errorPowerSum[i] == 0.0) {
+            Double.POSITIVE_INFINITY
+          } else {
+            10.0 * log10(signalPowerSum[i] / errorPowerSum[i])
+          }
+        expect
+          .withMessage("Channel $i SNR (dB) is under threshold.")
+          .that(snrDb)
+          .isAtLeast(minChannelSnrDb)
+      }
+    }
+  }
 
   private class WavMuxerFactory : Muxer.Factory {
     @Throws(MuxerException::class)
