@@ -913,50 +913,49 @@ public final class HttpEngineDataSource extends BaseDataSource implements HttpDa
    *
    * @param bytesToSkip The number of bytes to skip.
    * @param dataSpec The {@link DataSpec}.
-   * @throws HttpDataSourceException If the thread is interrupted during the operation, or an error
-   *     occurs reading from the source; or when the data ended before the specified number of bytes
-   *     were skipped.
+   * @throws OpenException If the thread is interrupted during the operation, or an error occurs
+   *     reading from the source; or when the data ended before the specified number of bytes were
+   *     skipped.
    */
-  private void skipFully(long bytesToSkip, DataSpec dataSpec) throws HttpDataSourceException {
+  private void skipFully(long bytesToSkip, DataSpec dataSpec) throws OpenException {
     if (bytesToSkip == 0) {
       return;
     }
     ByteBuffer readBuffer = getOrCreateReadBuffer();
 
-    try {
-      while (bytesToSkip > 0) {
-        // Fill readBuffer with more data from HttpEngine.
-        operation.close();
-        readBuffer.clear();
+    while (bytesToSkip > 0) {
+      // Fill readBuffer with more data from HttpEngine.
+      operation.close();
+      readBuffer.clear();
+      try {
         readInternal(readBuffer, dataSpec);
-        if (Thread.currentThread().isInterrupted()) {
-          throw new InterruptedIOException();
-        }
-        if (finished) {
-          throw new OpenException(
-              dataSpec,
-              PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE,
-              Status.READING_RESPONSE);
-        } else {
-          // The operation didn't time out, fail or finish, and therefore data must have been read.
-          readBuffer.flip();
-          checkState(readBuffer.hasRemaining());
-          int bytesSkipped = (int) Math.min(readBuffer.remaining(), bytesToSkip);
-          readBuffer.position(readBuffer.position() + bytesSkipped);
-          bytesToSkip -= bytesSkipped;
-        }
-      }
-    } catch (IOException e) {
-      if (e instanceof HttpDataSourceException) {
-        throw (HttpDataSourceException) e;
-      } else {
+      } catch (HttpDataSourceException e) {
+        @Nullable Throwable cause = e.getCause();
         throw new OpenException(
-            e,
+            cause instanceof IOException ? (IOException) cause : e,
             dataSpec,
-            e instanceof SocketTimeoutException
-                ? PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
-                : PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+            e.reason,
             Status.READING_RESPONSE);
+      }
+      if (Thread.currentThread().isInterrupted()) {
+        throw new OpenException(
+            new InterruptedIOException(),
+            dataSpec,
+            PlaybackException.ERROR_CODE_FAILED_RUNTIME_CHECK,
+            Status.READING_RESPONSE);
+      }
+      if (finished) {
+        throw new OpenException(
+            dataSpec,
+            PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE,
+            Status.READING_RESPONSE);
+      } else {
+        // The operation didn't time out, fail or finish, and therefore data must have been read.
+        readBuffer.flip();
+        checkState(readBuffer.hasRemaining());
+        int bytesSkipped = (int) Math.min(readBuffer.remaining(), bytesToSkip);
+        readBuffer.position(readBuffer.position() + bytesSkipped);
+        bytesToSkip -= bytesSkipped;
       }
     }
   }

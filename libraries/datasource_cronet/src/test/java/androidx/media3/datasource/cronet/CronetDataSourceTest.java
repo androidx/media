@@ -37,6 +37,7 @@ import android.net.Uri;
 import android.os.ConditionVariable;
 import android.os.SystemClock;
 import androidx.media3.common.C;
+import androidx.media3.common.PlaybackException;
 import androidx.media3.common.util.Util;
 import androidx.media3.datasource.DataSpec;
 import androidx.media3.datasource.DefaultHttpDataSource;
@@ -2073,6 +2074,76 @@ public final class CronetDataSourceTest {
     } finally {
       CookieHandler.setDefault(previousCookieHandler);
     }
+  }
+
+  @Test
+  public void open_readFailureDuringSkip_throwsOpenException() {
+    mockResponseStartSuccess();
+    mockReadFailure();
+    testUrlResponseInfo = createUrlResponseInfo(/* statusCode= */ 200);
+    testDataSpec = new DataSpec(Uri.parse(TEST_URL), /* position= */ 1000, /* length= */ 5000);
+
+    CronetDataSource.OpenException exception =
+        assertThrows(
+            CronetDataSource.OpenException.class, () -> dataSourceUnderTest.open(testDataSpec));
+
+    assertThat(exception.type).isEqualTo(HttpDataSourceException.TYPE_OPEN);
+    assertThat(exception.reason)
+        .isEqualTo(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED);
+    assertThat(exception.cronetConnectionStatus).isEqualTo(UrlRequest.Status.READING_RESPONSE);
+    assertThat(exception).hasCauseThat().isInstanceOf(NetworkException.class);
+  }
+
+  @Test
+  public void open_readTimeoutDuringSkip_throwsOpenExceptionWithTimeoutReason() {
+    dataSourceUnderTest =
+        (CronetDataSource) createCronetDataSourceFactory().setReadTimeoutMs(0).createDataSource();
+    mockResponseStartSuccess();
+    testUrlResponseInfo = createUrlResponseInfo(/* statusCode= */ 200);
+    testDataSpec = new DataSpec(Uri.parse(TEST_URL), /* position= */ 1000, /* length= */ 5000);
+
+    CronetDataSource.OpenException exception =
+        assertThrows(
+            CronetDataSource.OpenException.class, () -> dataSourceUnderTest.open(testDataSpec));
+
+    assertThat(exception.type).isEqualTo(HttpDataSourceException.TYPE_OPEN);
+    assertThat(exception.reason)
+        .isEqualTo(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT);
+    assertThat(exception.cronetConnectionStatus).isEqualTo(UrlRequest.Status.READING_RESPONSE);
+    assertThat(exception).hasCauseThat().isInstanceOf(SocketTimeoutException.class);
+  }
+
+  @Test
+  public void open_interruptedDuringSkip_throwsOpenException() {
+    mockResponseStartSuccess();
+    doAnswer(invocation -> {
+          ByteBuffer inputBuffer = (ByteBuffer) invocation.getArguments()[0];
+          inputBuffer.put(buildTestDataBuffer(/* position= */ 0, /* length= */ 100));
+          Thread.currentThread().interrupt();
+          dataSourceUnderTest.currentUrlRequestCallback.onReadCompleted(
+              mockUrlRequest, testUrlResponseInfo, inputBuffer);
+          return null;
+        })
+        .when(mockUrlRequest)
+        .read(any(ByteBuffer.class));
+    testUrlResponseInfo = createUrlResponseInfo(/* statusCode= */ 200);
+    testDataSpec = new DataSpec(Uri.parse(TEST_URL), /* position= */ 1000, /* length= */ 5000);
+
+    CronetDataSource.OpenException exception;
+    boolean wasInterrupted;
+    try {
+      exception =
+          assertThrows(
+              CronetDataSource.OpenException.class, () -> dataSourceUnderTest.open(testDataSpec));
+    } finally {
+      wasInterrupted = Thread.interrupted();
+    }
+
+    assertThat(wasInterrupted).isTrue();
+    assertThat(exception.type).isEqualTo(HttpDataSourceException.TYPE_OPEN);
+    assertThat(exception.reason).isEqualTo(PlaybackException.ERROR_CODE_FAILED_RUNTIME_CHECK);
+    assertThat(exception.cronetConnectionStatus).isEqualTo(UrlRequest.Status.READING_RESPONSE);
+    assertThat(exception).hasCauseThat().isInstanceOf(InterruptedIOException.class);
   }
 
   private List<Map<String, String>> mockCapturingUrlRequestBuilder() {

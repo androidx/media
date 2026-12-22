@@ -360,6 +360,10 @@
     *   Fix `RawResourceDataSource` to accept negative integer resource IDs in
         `android.resource://` URIs, such as resources in dynamic feature modules
         ([#3628](https://github.com/androidx/media/issues/3628)).
+    *   Fix `CronetDataSource.open()` and `HttpEngineDataSource.open()` to throw
+        `OpenException` (`TYPE_OPEN`) instead of an `HttpDataSourceException`
+        with `TYPE_READ` when a read error or timeout occurs while skipping to a
+        requested position.
 *   DRM:
     *   Add `MediaItem.DrmConfiguration.Builder.setForceSoftwareCrypto(boolean)`
         and `DefaultDrmSessionManager.Builder.setForceSoftwareCrypto(boolean)`
