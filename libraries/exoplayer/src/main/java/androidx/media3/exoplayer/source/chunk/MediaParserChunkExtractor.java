@@ -45,6 +45,7 @@ import androidx.media3.extractor.SeekMap;
 import androidx.media3.extractor.TrackOutput;
 import androidx.media3.extractor.text.DefaultSubtitleParserFactory;
 import androidx.media3.extractor.text.SubtitleExtractor;
+import androidx.media3.extractor.text.SubtitleFormatUtil;
 import androidx.media3.extractor.text.SubtitleParser;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.io.IOException;
@@ -96,20 +97,9 @@ public final class MediaParserChunkExtractor implements ChunkExtractor {
      */
     @Override
     public Format getOutputTextFormat(Format sourceFormat) {
-      if (parseSubtitlesDuringExtraction && subtitleParserFactory.supportsFormat(sourceFormat)) {
-        return sourceFormat
-            .buildUpon()
-            .setSampleMimeType(MimeTypes.APPLICATION_MEDIA3_CUES)
-            .setCueReplacementBehavior(
-                subtitleParserFactory.getCueReplacementBehavior(sourceFormat))
-            .setCodecs(
-                sourceFormat.sampleMimeType
-                    + (sourceFormat.codecs != null ? " " + sourceFormat.codecs : ""))
-            .setSubsampleOffsetUs(Format.OFFSET_SAMPLE_RELATIVE)
-            .build();
-      } else {
-        return sourceFormat;
-      }
+      return parseSubtitlesDuringExtraction
+          ? SubtitleFormatUtil.getOutputFormat(sourceFormat, subtitleParserFactory)
+          : sourceFormat;
     }
 
     @Override

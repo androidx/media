@@ -98,15 +98,8 @@ import org.jspecify.annotations.Nullable;
       delegate.format(format);
     } else {
       delegate.format(
-          format
-              .buildUpon()
-              .setSampleMimeType(MimeTypes.APPLICATION_MEDIA3_CUES)
-              .setCodecs(format.sampleMimeType)
-              // Reset this value to the default. All non-default timestamp adjustments are done
-              // below in sampleMetadata() and there are no 'subsamples' after transcoding.
-              .setSubsampleOffsetUs(Format.OFFSET_SAMPLE_RELATIVE)
-              .setCueReplacementBehavior(subtitleParserFactory.getCueReplacementBehavior(format))
-              .build());
+          SubtitleFormatUtil.getOutputFormat(
+              format, subtitleParserFactory.getCueReplacementBehavior(format)));
     }
   }
 

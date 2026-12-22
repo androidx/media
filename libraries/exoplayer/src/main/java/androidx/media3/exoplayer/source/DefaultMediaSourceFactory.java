@@ -53,6 +53,7 @@ import androidx.media3.extractor.heif.HeifExtractor;
 import androidx.media3.extractor.jpeg.JpegExtractor;
 import androidx.media3.extractor.text.DefaultSubtitleParserFactory;
 import androidx.media3.extractor.text.SubtitleExtractor;
+import androidx.media3.extractor.text.SubtitleFormatUtil;
 import androidx.media3.extractor.text.SubtitleParser;
 import com.google.common.base.Supplier;
 import com.google.common.collect.ImmutableList;
@@ -595,15 +596,7 @@ public final class DefaultMediaSourceFactory implements MediaSourceFactory {
               new ProgressiveMediaSource.Factory(dataSourceFactory, extractorsFactory)
                   .enableLazyLoadingWithSingleTrack(
                       SubtitleExtractor.TRACK_ID,
-                      subtitleParserFactory.supportsFormat(format)
-                          ? format
-                              .buildUpon()
-                              .setSampleMimeType(MimeTypes.APPLICATION_MEDIA3_CUES)
-                              .setCodecs(format.sampleMimeType)
-                              .setCueReplacementBehavior(
-                                  subtitleParserFactory.getCueReplacementBehavior(format))
-                              .build()
-                          : format)
+                      SubtitleFormatUtil.getOutputFormat(format, subtitleParserFactory))
                   .setLoadOnlySelectedTracks(loadOnlySelectedTracks);
           if (loadErrorHandlingPolicy != null) {
             progressiveMediaSourceFactory.setLoadErrorHandlingPolicy(loadErrorHandlingPolicy);

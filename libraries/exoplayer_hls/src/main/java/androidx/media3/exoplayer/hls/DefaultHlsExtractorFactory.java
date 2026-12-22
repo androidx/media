@@ -32,6 +32,7 @@ import androidx.media3.extractor.ExtractorInput;
 import androidx.media3.extractor.mp3.Mp3Extractor;
 import androidx.media3.extractor.mp4.FragmentedMp4Extractor;
 import androidx.media3.extractor.text.DefaultSubtitleParserFactory;
+import androidx.media3.extractor.text.SubtitleFormatUtil;
 import androidx.media3.extractor.text.SubtitleParser;
 import androidx.media3.extractor.ts.Ac3Extractor;
 import androidx.media3.extractor.ts.Ac4Extractor;
@@ -189,19 +190,9 @@ public final class DefaultHlsExtractorFactory implements HlsExtractorFactory {
    */
   @Override
   public Format getOutputTextFormat(Format sourceFormat) {
-    if (parseSubtitlesDuringExtraction && subtitleParserFactory.supportsFormat(sourceFormat)) {
-      return sourceFormat
-          .buildUpon()
-          .setSampleMimeType(MimeTypes.APPLICATION_MEDIA3_CUES)
-          .setCueReplacementBehavior(subtitleParserFactory.getCueReplacementBehavior(sourceFormat))
-          .setCodecs(
-              sourceFormat.sampleMimeType
-                  + (sourceFormat.codecs != null ? " " + sourceFormat.codecs : ""))
-          .setSubsampleOffsetUs(Format.OFFSET_SAMPLE_RELATIVE)
-          .build();
-    } else {
-      return sourceFormat;
-    }
+    return parseSubtitlesDuringExtraction
+        ? SubtitleFormatUtil.getOutputFormat(sourceFormat, subtitleParserFactory)
+        : sourceFormat;
   }
 
   private static void addFileTypeIfValidAndNotPresent(
