@@ -66,6 +66,7 @@ import java.io.EOFException;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import org.jspecify.annotations.Nullable;
 import org.junit.Rule;
@@ -1064,6 +1065,30 @@ public final class Mp4ExtractorTest {
         assertThrows(
             ParserException.class,
             () -> TestUtil.extractAllSamplesFromByteArray(extractor, inputData));
+
+    assertThat(exception.contentIsMalformed).isTrue();
+  }
+
+  @Test
+  public void extract_auxiliaryTracksWithMalformedMdta_throwsParserException() throws Exception {
+    byte[] data =
+        TestUtil.getByteArray(
+            ApplicationProvider.getApplicationContext(),
+            "media/mp4/sample_with_fake_auxiliary_tracks.mp4");
+    int axteIndex = Bytes.indexOf(data, "axte".getBytes(US_ASCII));
+    int keysIndex =
+        axteIndex
+            + Bytes.indexOf(
+                Arrays.copyOfRange(data, axteIndex, data.length), "keys".getBytes(US_ASCII));
+    // Corrupt the entryCount in axte.moov.meta.keys so parseMdtaFromMeta returns null.
+    System.arraycopy(Ints.toByteArray(Integer.MAX_VALUE), 0, data, keysIndex + 8, 4);
+    Mp4Extractor extractor =
+        new Mp4Extractor(
+            SubtitleParser.Factory.UNSUPPORTED, Mp4Extractor.FLAG_READ_AUXILIARY_TRACKS);
+
+    ParserException exception =
+        assertThrows(
+            ParserException.class, () -> TestUtil.extractAllSamplesFromByteArray(extractor, data));
 
     assertThat(exception.contentIsMalformed).isTrue();
   }

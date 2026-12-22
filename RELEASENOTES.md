@@ -177,6 +177,12 @@
         `FragmentedMp4Extractor` against the enclosing container (and for `long`
         overflow) before allocating box buffers, throwing a `ParserException` on
         malformed containers.
+    *   MP4: Validate entry counts, child box sizes, and inner variable-length
+        fields (`mdta`, `stsd`, `elst`, `iacb`, `esds`, and child box loops)
+        before allocating in `BoxParser` and `MetadataUtil`, and guard `elst`
+        edited sample count accumulation against negative spans and integer
+        overflow. Malformed `mdta` metadata boxes are skipped rather than
+        failing playback.
     *   MP4: Fix gapless audio playback for tracks whose `elst` edit list
         duration rounds slightly past the track duration due to a coarser `mvhd`
         movie timescale (for example, 1000 Hz), which previously caused leading

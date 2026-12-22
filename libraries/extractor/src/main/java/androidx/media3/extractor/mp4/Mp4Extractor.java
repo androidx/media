@@ -672,7 +672,10 @@ public final class Mp4Extractor implements Extractor {
     if (meta != null) {
       mdtaMetadata = BoxParser.parseMdtaFromMeta(meta);
       if (readingAuxiliaryTracks) {
-        checkNotNull(mdtaMetadata);
+        if (mdtaMetadata == null) {
+          throw ParserException.createForMalformedContainer(
+              "Missing or malformed mdta metadata for auxiliary tracks", /* cause= */ null);
+        }
         maybeSetDefaultSampleOffsetForAuxiliaryTracks(mdtaMetadata);
         auxiliaryTrackTypesForAuxiliaryTracks =
             getAuxiliaryTrackTypesForAuxiliaryTracks(mdtaMetadata);
