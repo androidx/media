@@ -38,9 +38,9 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
-/** Additional tests for {@link CacheDataSource}. */
+/** Boundary-read and encryption tests for {@link CacheDataSource}. */
 @RunWith(AndroidJUnit4.class)
-public final class CacheDataSourceTest2 {
+public final class CacheDataSourceReadTest {
 
   private static final int EXO_CACHE_MAX_FILESIZE = 128;
 
