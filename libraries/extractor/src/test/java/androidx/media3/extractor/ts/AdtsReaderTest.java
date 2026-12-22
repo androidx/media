@@ -206,6 +206,77 @@ public class AdtsReaderTest {
     adtsOutput.assertSample(0, ADTS_CONTENT, 0, C.BUFFER_FLAG_KEY_FRAME, null);
   }
 
+  @Test
+  public void consume_falseSyncInTrailer_ignoresFalseSync() throws ParserException {
+    // False ADTS header (96 kHz, length 16) inside non-sync trailing bytes.
+    byte[] falseHeader = TestUtil.createByteArray(0xFF, 0xF1, 0x00, 0x00, 0x02, 0x00, 0x00);
+    data =
+        new ParsableByteArray(
+            Bytes.concat(
+                ADTS_HEADER,
+                ADTS_CONTENT,
+                ADTS_HEADER,
+                ADTS_CONTENT,
+                new byte[] {'A'},
+                falseHeader,
+                new byte[16]));
+
+    feed();
+
+    assertSampleCounts(0, 2);
+    for (int i = 0; i < 2; i++) {
+      adtsOutput.assertSample(
+          i, ADTS_CONTENT, ADTS_SAMPLE_DURATION * i, C.BUFFER_FLAG_KEY_FRAME, null);
+    }
+  }
+
+  @Test
+  public void consume_matchingHeaderFalseSyncInTrailer_ignoresFalseSync() throws ParserException {
+    data =
+        new ParsableByteArray(
+            Bytes.concat(
+                ADTS_HEADER,
+                ADTS_CONTENT,
+                ADTS_HEADER,
+                ADTS_CONTENT,
+                new byte[] {'A'},
+                ADTS_HEADER,
+                ADTS_CONTENT,
+                new byte[16]));
+
+    feed();
+
+    assertSampleCounts(0, 2);
+  }
+
+  @Test
+  public void consume_falseSyncInCorruptGap_recoversRealFrames() throws ParserException {
+    // False ADTS header (MPEG-2, 48 kHz, length 20) overlapping the next real frame.
+    byte[] falseHeader = TestUtil.createByteArray(0xFF, 0xF9, 0x4C, 0x80, 0x02, 0x9F, 0xFC);
+    data =
+        new ParsableByteArray(
+            Bytes.concat(
+                ADTS_HEADER,
+                ADTS_CONTENT,
+                ADTS_HEADER,
+                ADTS_CONTENT,
+                new byte[] {0x00},
+                falseHeader,
+                new byte[5],
+                ADTS_HEADER,
+                ADTS_CONTENT,
+                ADTS_HEADER,
+                ADTS_CONTENT));
+
+    feed();
+
+    assertSampleCounts(0, 4);
+    for (int i = 0; i < 4; i++) {
+      adtsOutput.assertSample(
+          i, ADTS_CONTENT, ADTS_SAMPLE_DURATION * i, C.BUFFER_FLAG_KEY_FRAME, null);
+    }
+  }
+
   private void feedLimited(int limit) throws ParserException {
     maybeStartPacket();
     data.setLimit(limit);

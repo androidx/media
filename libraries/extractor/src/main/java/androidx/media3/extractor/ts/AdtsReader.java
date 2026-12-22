@@ -356,6 +356,7 @@ public final class AdtsReader implements ElementaryStreamReader {
           pesBuffer.setPosition(position);
           return;
         default:
+          foundFirstFrame = false;
           if (matchState != MATCH_STATE_START) {
             // If matching fails in a later state, revert to MATCH_STATE_START and
             // check this byte again
