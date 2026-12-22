@@ -837,6 +837,25 @@ public class MediaExtractorContractTest {
         .isEqualTo(MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel4);
   }
 
+  // This profile 10 asset uses full range with unspecified transfer (no AV1 fallback). Before
+  // API 30, platform MediaExtractor reports application/octet-stream for dav1 streams.
+  @Test
+  @SdkSuppress(minSdkVersion = 30)
+  public void setDataSource_dolbyVisionProfile10_exposesSingleTrack() throws IOException {
+    try (AssetFileDescriptor afd =
+        context.getAssets().openFd("media/mp4/video_dovi_3840x2160_30fps_dav1_10.mp4")) {
+      mediaExtractorProxy.setDataSource(afd);
+    }
+
+    assertThat(mediaExtractorProxy.getTrackCount()).isEqualTo(1);
+    MediaFormat format = mediaExtractorProxy.getTrackFormat(/* trackIndex= */ 0);
+    assertThat(format.getString(MediaFormat.KEY_MIME)).isEqualTo(MimeTypes.VIDEO_DOLBY_VISION);
+    assertThat(format.getInteger(MediaFormat.KEY_PROFILE))
+        .isEqualTo(MediaCodecInfo.CodecProfileLevel.DolbyVisionProfileDvav110);
+    assertThat(format.getInteger(MediaFormat.KEY_LEVEL))
+        .isEqualTo(MediaCodecInfo.CodecProfileLevel.DolbyVisionLevelUhd30);
+  }
+
   @Test
   public void getTrackFormat_mvHevcStream_returnsHevcProfileAndLevel() throws Exception {
     // Uses a MediaDataSource because openFd() only works for assets that are stored uncompressed.

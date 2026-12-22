@@ -202,6 +202,74 @@ public final class Av1ConfigTest {
   }
 
   @Test
+  public void parse_srgbWithoutExplicitRange_returnsFullRange() throws Exception {
+    // Profile 1, BT.709 primaries, sRGB transfer, identity matrix. The next bit is
+    // separate_uv_delta_q = 0, not color_range.
+    byte[] initializationData =
+        TestUtil.createByteArray(
+            0x81, 0x20, 0x00, 0x00, 0x0A, 0x0D, 0x20, 0x00, 0x00, 0x02, 0xAF, 0xFF, 0x9B, 0x5F,
+            0x34, 0x04, 0x34, 0x00, 0x80);
+
+    Av1Config config = Av1Config.parse(initializationData);
+
+    assertThat(config.bitdepth).isEqualTo(8);
+    assertThat(config.codecs).isEqualTo("av01.1.00M.08");
+    assertThat(config.colorSpace).isEqualTo(C.COLOR_SPACE_BT709);
+    assertThat(config.colorTransfer).isEqualTo(C.COLOR_TRANSFER_SRGB);
+    assertThat(config.colorRange).isEqualTo(C.COLOR_RANGE_FULL);
+  }
+
+  @Test
+  public void parse_withoutColorDescriptionFullRange_parsesColorRange() throws Exception {
+    // 0x81: marker = 1, version = 1
+    // ...
+    // 0x00: color_description_present_flag = 0
+    // 0x80: color_range = 1 (FULL)
+    byte[] initializationData =
+        TestUtil.createByteArray(
+            0x81, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80);
+
+    Av1Config config = Av1Config.parse(initializationData);
+
+    assertThat(config.bitdepth).isEqualTo(8);
+    assertThat(config.codecs).isEqualTo("av01.0.00M.08");
+    assertThat(config.colorSpace).isEqualTo(Format.NO_VALUE);
+    assertThat(config.colorTransfer).isEqualTo(Format.NO_VALUE);
+    assertThat(config.colorRange).isEqualTo(C.COLOR_RANGE_FULL);
+  }
+
+  @Test
+  public void parse_withoutColorDescriptionLimitedRange_parsesColorRange() throws Exception {
+    // 0x81: marker = 1, version = 1
+    // ...
+    // 0x00: color_description_present_flag = 0
+    // 0x00: color_range = 0 (LIMITED)
+    byte[] initializationData =
+        TestUtil.createByteArray(
+            0x81, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00);
+
+    Av1Config config = Av1Config.parse(initializationData);
+
+    assertThat(config.bitdepth).isEqualTo(8);
+    assertThat(config.codecs).isEqualTo("av01.0.00M.08");
+    assertThat(config.colorSpace).isEqualTo(Format.NO_VALUE);
+    assertThat(config.colorTransfer).isEqualTo(Format.NO_VALUE);
+    assertThat(config.colorRange).isEqualTo(C.COLOR_RANGE_LIMITED);
+  }
+
+  @Test
+  public void parse_withoutColorDescriptionTruncatedBeforeColorRange_throwsParserException() {
+    // 0x81: marker = 1, version = 1
+    // ...
+    // 0x00: color_description_present_flag = 0 (missing color_range bit)
+    byte[] initializationData =
+        TestUtil.createByteArray(
+            0x81, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00);
+
+    assertThrows(ParserException.class, () -> Av1Config.parse(initializationData));
+  }
+
+  @Test
   public void parse_withTruncatedInitializationData_throwsParserException() {
     // 0x81: marker = 1, version = 1
     // 0x00: seq_profile = 0, seq_level_idx_0 = 0
