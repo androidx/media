@@ -262,6 +262,7 @@ public final class H264Reader implements ElementaryStreamReader {
                           .setChromaBitdepth(spsData.bitDepthChromaMinus8 + 8)
                           .build())
                   .setPixelWidthHeightRatio(spsData.pixelWidthHeightRatio)
+                  .setFrameRate(spsData.frameRate)
                   .setInitializationData(initializationData)
                   .setMaxNumReorderSamples(spsData.maxNumReorderFrames)
                   .setStereoMode(stereoMode)

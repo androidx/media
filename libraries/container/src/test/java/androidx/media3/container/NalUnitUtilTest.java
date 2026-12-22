@@ -47,6 +47,12 @@ public final class NalUnitUtilTest {
           0x00, 0x00, 0x01, 0x67, 0x4D, 0x40, 0x16, 0xEC, 0xA0, 0x50, 0x17, 0xFC, 0xB8, 0x0A, 0x90,
           0x91, 0x00, 0x00, 0x7E, 0xA0);
   private static final int SPS_TEST_DATA_OFFSET = 3;
+  // 1080i50 field-coded (PAFF) H.264 SPS with VUI timing info: num_units_in_tick=1, time_scale=50,
+  // fixed_frame_rate_flag=1, as used by European DVB broadcasts.
+  private static final byte[] SPS_TEST_DATA_1080I50 =
+      createByteArray(
+          0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x28, 0xAC, 0xCC, 0x50, 0x1E, 0x01, 0x11, 0xF7, 0x08,
+          0x00, 0x00, 0x03, 0x00, 0x08, 0x00, 0x00, 0x03, 0x01, 0x94, 0x20);
 
   // Below are H.265 VPS and SPS samples obtained from the "24-bit big endian raw audio LPCM
   // (MP4,H265,raw)" clip in the ExoPlayer sample.
@@ -211,6 +217,19 @@ public final class NalUnitUtilTest {
     assertThat(data.colorRange).isEqualTo(2);
     assertThat(data.colorTransfer).isEqualTo(6);
     assertThat(data.maxNumReorderFrames).isEqualTo(1);
+    assertThat(data.frameRate).isEqualTo(Format.NO_VALUE);
+  }
+
+  @Test
+  public void parseSpsNalUnit_withVuiTimingInfo_setsFrameRate() {
+    NalUnitUtil.SpsData data =
+        NalUnitUtil.parseSpsNalUnit(
+            SPS_TEST_DATA_1080I50, SPS_TEST_DATA_OFFSET, SPS_TEST_DATA_1080I50.length);
+
+    assertThat(data.width).isEqualTo(1920);
+    assertThat(data.height).isEqualTo(1080);
+    assertThat(data.frameMbsOnlyFlag).isFalse();
+    assertThat(data.frameRate).isEqualTo(25f);
   }
 
   @Test
