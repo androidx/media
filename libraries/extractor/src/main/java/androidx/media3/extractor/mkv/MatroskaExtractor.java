@@ -56,6 +56,8 @@ import androidx.media3.extractor.Extractor;
 import androidx.media3.extractor.ExtractorInput;
 import androidx.media3.extractor.ExtractorOutput;
 import androidx.media3.extractor.ExtractorsFactory;
+import androidx.media3.extractor.FlacMetadataReader;
+import androidx.media3.extractor.FlacStreamMetadata;
 import androidx.media3.extractor.HevcConfig;
 import androidx.media3.extractor.MpegAudioUtil;
 import androidx.media3.extractor.PositionHolder;
@@ -2668,7 +2670,13 @@ public class MatroskaExtractor implements Extractor {
           break;
         case CODEC_ID_FLAC:
           mimeType = MimeTypes.AUDIO_FLAC;
-          initializationData = Collections.singletonList(getCodecPrivate(codecId));
+          byte[] flacCodecPrivate = getCodecPrivate(codecId);
+          @Nullable FlacStreamMetadata flacStreamMetadata =
+              FlacMetadataReader.parseStreamMarkerAndInfoBlock(flacCodecPrivate);
+          if (flacStreamMetadata != null && flacStreamMetadata.maxFrameSize > 0) {
+            maxInputSize = flacStreamMetadata.maxFrameSize;
+          }
+          initializationData = Collections.singletonList(flacCodecPrivate);
           pcmEncoding = Util.getPcmEncoding(audioBitDepth);
           if (pcmEncoding == C.ENCODING_INVALID) {
             pcmEncoding = Format.NO_VALUE;
