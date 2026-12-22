@@ -172,6 +172,9 @@
         complete audio frame at end of input so trailing metadata (such as APEv2
         tags) does not inflate reported duration or seek ranges
         ([#3571](https://github.com/androidx/media/issues/3571)).
+    *   MP4: Add support for QuickTime `in24`, `in32`, `fl32`, and `fl64` PCM
+        audio sample entries
+        ([#3599](https://github.com/androidx/media/issues/3599)).
     *   MP4: Fix `IllegalArgumentException` and prevent reading past box
         boundaries when parsing empty or truncated `chpl` chapter boxes
         ([#3632](https://github.com/androidx/media/issues/3632)).

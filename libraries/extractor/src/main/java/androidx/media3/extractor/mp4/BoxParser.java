@@ -1562,7 +1562,7 @@ public final class BoxParser {
             childAtomSize,
             tkhdData.id,
             language,
-            isQuickTime,
+            /* isQuickTime= */ isQuickTime || isQuickTimePcmAtom(childAtomType),
             drmInitData,
             out,
             i);
@@ -2540,25 +2540,10 @@ public final class BoxParser {
       if (pcmEncoding == Format.NO_VALUE) {
         pcmEncoding = C.ENCODING_PCM_16BIT;
       }
-    } else if (atomType == Mp4Box.TYPE_in24) {
+    } else if (isQuickTimePcmAtom(atomType)) {
       mimeType = MimeTypes.AUDIO_RAW;
       if (pcmEncoding == Format.NO_VALUE) {
-        pcmEncoding = C.ENCODING_PCM_24BIT_BIG_ENDIAN;
-      }
-    } else if (atomType == Mp4Box.TYPE_in32) {
-      mimeType = MimeTypes.AUDIO_RAW;
-      if (pcmEncoding == Format.NO_VALUE) {
-        pcmEncoding = C.ENCODING_PCM_32BIT_BIG_ENDIAN;
-      }
-    } else if (atomType == Mp4Box.TYPE_fl32) {
-      mimeType = MimeTypes.AUDIO_RAW;
-      if (pcmEncoding == Format.NO_VALUE) {
-        pcmEncoding = C.ENCODING_PCM_FLOAT_BIG_ENDIAN;
-      }
-    } else if (atomType == Mp4Box.TYPE_fl64) {
-      mimeType = MimeTypes.AUDIO_RAW;
-      if (pcmEncoding == Format.NO_VALUE) {
-        pcmEncoding = C.ENCODING_PCM_DOUBLE_BIG_ENDIAN;
+        pcmEncoding = getQuickTimePcmEncoding(atomType, BIG_ENDIAN);
       }
     } else if (atomType == Mp4Box.TYPE__mp2 || atomType == Mp4Box.TYPE__mp3) {
       mimeType = MimeTypes.AUDIO_MPEG;
@@ -2625,6 +2610,20 @@ public final class BoxParser {
           mpeghCompatibleProfileLevelSet = new byte[numCompatibleSets];
           parent.readBytes(mpeghCompatibleProfileLevelSet, 0, numCompatibleSets);
         }
+      } else if (childAtomType == Mp4Box.TYPE_wave && isQuickTimePcmAtom(atomType)) {
+        int endaAtomPosition =
+            findBoxPosition(parent, Mp4Box.TYPE_enda, childPosition, childAtomSize);
+        if (endaAtomPosition != C.INDEX_UNSET) {
+          @Nullable ByteOrder byteOrder = parseEndaByteOrder(parent, endaAtomPosition);
+          if (byteOrder != null) {
+            pcmEncoding = getQuickTimePcmEncoding(atomType, byteOrder);
+          }
+        }
+      } else if (childAtomType == Mp4Box.TYPE_enda && isQuickTimePcmAtom(atomType)) {
+        @Nullable ByteOrder byteOrder = parseEndaByteOrder(parent, childPosition);
+        if (byteOrder != null) {
+          pcmEncoding = getQuickTimePcmEncoding(atomType, byteOrder);
+        }
       } else if (childAtomType == Mp4Box.TYPE_esds
           || (isQuickTime && childAtomType == Mp4Box.TYPE_wave)) {
         int esdsAtomPosition =
@@ -2654,16 +2653,7 @@ public final class BoxParser {
               initializationData = ImmutableList.of(initializationDataBytes);
             }
           }
-        } else if (childAtomType == Mp4Box.TYPE_wave) {
-          parent.setPosition(childPosition + Mp4Box.HEADER_SIZE);
-          int endaAtomPosition =
-              findBoxPosition(parent, Mp4Box.TYPE_enda, childPosition, childAtomSize);
-          if (endaAtomPosition != C.INDEX_UNSET) {
-            pcmEncoding = parseEndaPcmEncoding(parent, endaAtomPosition, atomType, pcmEncoding);
-          }
         }
-      } else if (isQuickTime && childAtomType == Mp4Box.TYPE_enda) {
-        pcmEncoding = parseEndaPcmEncoding(parent, childPosition, atomType, pcmEncoding);
       } else if (childAtomType == Mp4Box.TYPE_btrt) {
         btrtData = parseBtrtFromParent(parent, childPosition);
       } else if (childAtomType == Mp4Box.TYPE_dac3) {
@@ -2837,28 +2827,39 @@ public final class BoxParser {
         || Objects.equals(mimeType, MimeTypes.AUDIO_MPEGH_MHM1);
   }
 
-  private static @C.PcmEncoding int parseEndaPcmEncoding(
-      ParsableByteArray parent,
-      int endaAtomPosition,
-      int atomType,
-      @C.PcmEncoding int currentPcmEncoding) {
+  private static boolean isQuickTimePcmAtom(int atomType) {
+    return atomType == Mp4Box.TYPE_in24
+        || atomType == Mp4Box.TYPE_in32
+        || atomType == Mp4Box.TYPE_fl32
+        || atomType == Mp4Box.TYPE_fl64;
+  }
+
+  private static @C.PcmEncoding int getQuickTimePcmEncoding(int atomType, ByteOrder byteOrder) {
+    switch (atomType) {
+      case Mp4Box.TYPE_in24:
+        return Util.getPcmEncoding(/* bitDepth= */ 24, byteOrder);
+      case Mp4Box.TYPE_in32:
+        return Util.getPcmEncoding(/* bitDepth= */ 32, byteOrder);
+      case Mp4Box.TYPE_fl32:
+        return Util.getFloatPcmEncoding(/* bitDepth= */ 32, byteOrder);
+      case Mp4Box.TYPE_fl64:
+        return Util.getFloatPcmEncoding(/* bitDepth= */ 64, byteOrder);
+      default:
+        throw new IllegalArgumentException("Unexpected atom type: " + atomType);
+    }
+  }
+
+  private static @Nullable ByteOrder parseEndaByteOrder(
+      ParsableByteArray parent, int endaAtomPosition) {
+    // See QuickTime File Format Specification, Audio Endian Atom ('enda'):
+    // size (4), box type 'enda' (4), littleEndian (2: 0 = big-endian, non-zero = little-endian).
     parent.setPosition(endaAtomPosition);
     int endaAtomSize = parent.readInt();
-    if (endaAtomSize < Mp4Box.HEADER_SIZE + 2 || endaAtomPosition + endaAtomSize > parent.limit()) {
-      return currentPcmEncoding;
+    if (endaAtomSize < Mp4Box.HEADER_SIZE + 2) {
+      return null;
     }
     parent.skipBytes(4); // box type ('enda')
-    ByteOrder byteOrder = parent.readUnsignedShort() != 0 ? LITTLE_ENDIAN : BIG_ENDIAN;
-    if (atomType == Mp4Box.TYPE_in24) {
-      return Util.getPcmEncoding(/* bitDepth= */ 24, byteOrder);
-    } else if (atomType == Mp4Box.TYPE_in32) {
-      return Util.getPcmEncoding(/* bitDepth= */ 32, byteOrder);
-    } else if (atomType == Mp4Box.TYPE_fl32) {
-      return Util.getFloatPcmEncoding(/* bitDepth= */ 32, byteOrder);
-    } else if (atomType == Mp4Box.TYPE_fl64) {
-      return Util.getFloatPcmEncoding(/* bitDepth= */ 64, byteOrder);
-    }
-    return currentPcmEncoding;
+    return parent.readUnsignedShort() != 0 ? LITTLE_ENDIAN : BIG_ENDIAN;
   }
 
   /**
