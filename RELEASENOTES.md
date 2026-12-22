@@ -525,6 +525,10 @@
         dropped packet `0` after `65535` and could corrupt fragmented H.265
         units across wrap-around
         ([#3621](https://github.com/androidx/media/issues/3621)).
+    *   Fix H.264/H.265 parameter set parsing and H.264 `codecs` derivation when
+        SDP `fmtp` parameter sets include leading Annex B start codes or an
+        invalid `profile-level-id`
+        ([#3639](https://github.com/androidx/media/issues/3639)).
 *   Decoder extensions (FFmpeg, VP9, AV1, etc.):
     *   AV1 extension: Fix a native memory leak of one decoded frame each time
         `Libdav1dVideoRenderer` releases its decoder in surface output mode.
