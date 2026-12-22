@@ -1154,6 +1154,26 @@ public class AdPlaybackStateTest {
   }
 
   @Test
+  public void adGroup_withAllAdsSkippedWhenCountUnset_clearsArrays() {
+    AdPlaybackState.AdGroup adGroup =
+        new AdPlaybackState.AdGroup(/* timeUs= */ 0)
+            .withAdSkipInfo(
+                new AdPlaybackState.SkipInfo(
+                    /* skipOffsetUs= */ 500, /* skipDurationUs= */ 5000, /* labelId= */ "skip"),
+                /* index= */ 0)
+            .withAdId("ad-0", /* index= */ 0);
+
+    AdPlaybackState.AdGroup skippedAdGroup = adGroup.withAllAdsSkipped();
+
+    assertThat(skippedAdGroup.count).isEqualTo(0);
+    assertThat(skippedAdGroup.states).isEmpty();
+    assertThat(skippedAdGroup.mediaItems).isEmpty();
+    assertThat(skippedAdGroup.durationsUs).isEmpty();
+    assertThat(skippedAdGroup.ids).isEmpty();
+    assertThat(skippedAdGroup.skipInfos).isEmpty();
+  }
+
+  @Test
   public void adPlaybackState_withAdSkipInfo_setsSkipInfoForCorrectAd() {
     AdPlaybackState adPlaybackState =
         new AdPlaybackState("testAdsId", /* adGroupTimesUs...= */ 0, 10_000)

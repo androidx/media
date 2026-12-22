@@ -620,8 +620,8 @@ public final class AdPlaybackState {
             /* durationsUs= */ new long[0],
             contentResumeOffsetUs,
             isServerSideInserted,
-            ids,
-            skipInfos,
+            /* ids= */ new String[0],
+            /* skipInfos= */ new SkipInfo[0],
             isPlaceholder);
       }
       int count = this.states.length;

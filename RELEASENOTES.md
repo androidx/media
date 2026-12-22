@@ -33,6 +33,10 @@
         from the pool if a suspended `acquire()` is cancelled before resuming.
         Also prevent `acquire()` from returning an already-released player if
         `release()` is called before it resumes.
+    *   Fix an `IllegalArgumentException` when skipping an ad group with an
+        unset ad count via `AdPlaybackState.withSkippedAdGroup()` or
+        `AdPlaybackState.AdGroup.withAllAdsSkipped()` after setting per-ad
+        metadata (such as `SkipInfo`, a `MediaItem`, or an ad state).
 *   ExoPlayer:
     *   Add support for dynamic scheduling in `TextRenderer` to better align
         scheduling work and CPU wake-cycles to when `CuesWithTiming` subtitle
