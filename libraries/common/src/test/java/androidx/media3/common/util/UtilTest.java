@@ -55,6 +55,7 @@ import android.util.SparseLongArray;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
+import androidx.media3.test.utils.ImmutableByteArray;
 import androidx.media3.test.utils.TestUtil;
 import com.google.common.io.ByteStreams;
 import com.google.common.primitives.Bytes;
@@ -64,6 +65,7 @@ import com.google.common.util.concurrent.SettableFuture;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
@@ -2264,6 +2266,84 @@ public class UtilTest {
     assertThat(Util.msToUs(Long.MAX_VALUE)).isEqualTo(Long.MAX_VALUE);
     assertThat(Util.msToUs(Long.MAX_VALUE / 1000 + 1)).isEqualTo(Long.MAX_VALUE);
     assertThat(Util.msToUs(Long.MIN_VALUE / 1000 - 1)).isEqualTo(Long.MIN_VALUE);
+  }
+
+  private enum ValidLeb128TestCase {
+    SINGLE_BYTE(
+        ImmutableByteArray.ofUnsigned(0x7F, 0x42),
+        /* maxBytes= */ 1,
+        /* expectedValue= */ 127,
+        /* expectedBytesRead= */ 1),
+    MAX_UINT32(
+        ImmutableByteArray.ofUnsigned(0xFF, 0xFF, 0xFF, 0xFF, 0x0F, 0x42),
+        /* maxBytes= */ 8,
+        /* expectedValue= */ 0xFFFF_FFFFL,
+        /* expectedBytesRead= */ 5),
+    MAX_LONG(
+        ImmutableByteArray.ofUnsigned(0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F),
+        /* maxBytes= */ 9,
+        /* expectedValue= */ Long.MAX_VALUE,
+        /* expectedBytesRead= */ 9),
+    PADDED_ZERO(
+        ImmutableByteArray.ofUnsigned(0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00, 0x42),
+        /* maxBytes= */ 8,
+        /* expectedValue= */ 0,
+        /* expectedBytesRead= */ 8);
+
+    private final ImmutableByteArray bytes;
+    private final int maxBytes;
+    private final long expectedValue;
+    private final int expectedBytesRead;
+
+    ValidLeb128TestCase(
+        ImmutableByteArray bytes, int maxBytes, long expectedValue, int expectedBytesRead) {
+      this.bytes = bytes;
+      this.maxBytes = maxBytes;
+      this.expectedValue = expectedValue;
+      this.expectedBytesRead = expectedBytesRead;
+    }
+  }
+
+  @Test
+  public void readUnsignedLeb128_validSequences_decodesValueAndStopsAtTerminator(
+      @TestParameter ValidLeb128TestCase testCase) {
+    ByteBuffer buffer = ByteBuffer.wrap(testCase.bytes.toArray());
+
+    long value = Util.readUnsignedLeb128(() -> buffer.get() & 0xFF, testCase.maxBytes);
+
+    assertThat(value).isEqualTo(testCase.expectedValue);
+    assertThat(buffer.position()).isEqualTo(testCase.expectedBytesRead);
+  }
+
+  @Test
+  public void readUnsignedLeb128_unterminated_throwsIllegalStateException(
+      @TestParameter({"1", "8", "9"}) int maxBytes) {
+    byte[] bytes = new byte[maxBytes + 1];
+    Arrays.fill(bytes, 0, maxBytes, (byte) 0x80);
+    ByteBuffer buffer = ByteBuffer.wrap(bytes);
+
+    assertThrows(
+        IllegalStateException.class,
+        () -> Util.readUnsignedLeb128(() -> buffer.get() & 0xFF, maxBytes));
+  }
+
+  @Test
+  public void readUnsignedLeb128_invalidMaxBytes_throwsIllegalArgumentException(
+      @TestParameter({"-1", "0", "10"}) int maxBytes) {
+    ByteBuffer buffer = ByteBuffer.wrap(createByteArray(0x01));
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> Util.readUnsignedLeb128(() -> buffer.get() & 0xFF, maxBytes));
+  }
+
+  @Test
+  public void readUnsignedLeb128_truncatedBuffer_propagatesUnderflowException() {
+    ByteBuffer buffer = ByteBuffer.wrap(createByteArray(0x80, 0x80));
+
+    assertThrows(
+        BufferUnderflowException.class,
+        () -> Util.readUnsignedLeb128(() -> buffer.get() & 0xFF, /* maxBytes= */ 8));
   }
 
   private static void assertEscapeUnescapeFileName(String fileName, String escapedFileName) {
