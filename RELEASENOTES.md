@@ -546,6 +546,10 @@
         SDP `fmtp` parameter sets include leading Annex B start codes or an
         invalid `profile-level-id`
         ([#3639](https://github.com/androidx/media/issues/3639)).
+    *   Fix `ParserException` (`Malformed SDP line: s=`) when the session
+        description has `s= ` (a single space) as the session name, which some
+        servers such as MediaMTX send for streams without a name
+        ([#3585](https://github.com/androidx/media/pull/3585)).
 *   Decoder extensions (FFmpeg, VP9, AV1, etc.):
     *   AV1 extension: Fix a native memory leak of one decoded frame each time
         `Libdav1dVideoRenderer` releases its decoder in surface output mode.
