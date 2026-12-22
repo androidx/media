@@ -344,6 +344,12 @@
         same `DataSource` instance reuse a previously resolved redirected URI,
         clearing the cached URI on failure so subsequent retries use the
         original URI.
+    *   Throw `HttpDataSourceException` with
+        `ERROR_CODE_IO_NETWORK_CONNECTION_FAILED` from `HttpDataSource`
+        implementations when a response ends before delivering the bytes
+        declared by its `Content-Length` header. This is guarded by
+        `Flags.FLAG_THROW_ON_UNEXPECTED_END_OF_INPUT_IN_HTTP_DATA_SOURCE`, which
+        is enabled in canary mode.
     *   Allow concurrent reads from the same or duplicated `FileDescriptor` in
         `FileDescriptorDataSource`, fixing data corruption when multiple
         `MediaExtractorCompat` instances read interleaved from a shared

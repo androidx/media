@@ -566,8 +566,9 @@ public final class HttpEngineDataSourceTest {
 
   @Test
   public void secondRequestNoContentLength() throws HttpDataSourceException {
-    mockResponseStartSuccess();
     testResponseHeader.put("Content-Length", Long.toString(1L));
+    testUrlResponseInfo = createUrlResponseInfo(/* statusCode= */ 200);
+    mockResponseStartSuccess();
     mockReadSuccess(0, 16);
 
     // First request.
@@ -577,6 +578,7 @@ public final class HttpEngineDataSourceTest {
     dataSourceUnderTest.close();
 
     testResponseHeader.remove("Content-Length");
+    testUrlResponseInfo = createUrlResponseInfo(/* statusCode= */ 200);
     mockReadSuccess(0, 16);
 
     // Second request.
@@ -844,8 +846,9 @@ public final class HttpEngineDataSourceTest {
   @Test
   @SuppressWarnings("deprecation") // Tests deprecated read(ByteBuffer) method.
   public void secondRequestNoContentLengthReadByteBuffer() throws HttpDataSourceException {
-    mockResponseStartSuccess();
     testResponseHeader.put("Content-Length", Long.toString(1L));
+    testUrlResponseInfo = createUrlResponseInfo(/* statusCode= */ 200);
+    mockResponseStartSuccess();
     mockReadSuccess(0, 16);
 
     // First request.
@@ -855,6 +858,7 @@ public final class HttpEngineDataSourceTest {
     dataSourceUnderTest.close();
 
     testResponseHeader.remove("Content-Length");
+    testUrlResponseInfo = createUrlResponseInfo(/* statusCode= */ 200);
     mockReadSuccess(0, 16);
 
     // Second request.

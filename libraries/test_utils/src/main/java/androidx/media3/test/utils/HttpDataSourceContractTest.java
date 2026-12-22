@@ -48,9 +48,11 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
+import okhttp3.mockwebserver.Dispatcher;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.RecordedRequest;
+import okhttp3.mockwebserver.SocketPolicy;
 import org.jspecify.annotations.Nullable;
 import org.junit.Ignore;
 import org.junit.Rule;
@@ -346,6 +348,62 @@ public abstract class HttpDataSourceContractTest extends DataSourceContractTest 
       assertThat(exception.dataSpec).isEqualTo(dataSpec);
       assertThat(responseCodeAfterFailure).isLessThan(0);
       assertThat(responseCodeAfterClose).isLessThan(0);
+    });
+  }
+
+  @Test
+  public void read_responseShorterThanContentLength_throwsHttpDataSourceException()
+      throws Exception {
+    Flags.enableFlag(Flags.FLAG_THROW_ON_UNEXPECTED_END_OF_INPUT_IN_HTTP_DATA_SOURCE);
+    forAllHttpDataSources((mockWebServer, dataSource) -> {
+      mockWebServer.setDispatcher(
+          new Dispatcher() {
+            @Override
+            public MockResponse dispatch(RecordedRequest request) {
+              return createTruncatedContentLengthResponse(request);
+            }
+          });
+      DataSpec dataSpec =
+          new DataSpec.Builder().setUri(mockWebServer.url("/test").toString()).build();
+
+      long openedLength = dataSource.open(dataSpec);
+      HttpDataSourceException exception =
+          assertThrows(HttpDataSourceException.class, () -> DataSourceUtil.readToEnd(dataSource));
+
+      assertThat(openedLength).isEqualTo(100);
+      assertThat(exception).isNotInstanceOf(InvalidResponseCodeException.class);
+      assertThat(exception.reason)
+          .isEqualTo(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED);
+      assertThat(exception.type).isEqualTo(HttpDataSourceException.TYPE_READ);
+      assertThat(exception.dataSpec).isEqualTo(dataSpec);
+    });
+  }
+
+  @Test
+  public void open_responseTruncatedDuringSkip_throwsHttpDataSourceException() throws Exception {
+    Flags.enableFlag(Flags.FLAG_THROW_ON_UNEXPECTED_END_OF_INPUT_IN_HTTP_DATA_SOURCE);
+    forAllHttpDataSources((mockWebServer, dataSource) -> {
+      mockWebServer.setDispatcher(
+          new Dispatcher() {
+            @Override
+            public MockResponse dispatch(RecordedRequest request) {
+              return createTruncatedContentLengthResponse(request);
+            }
+          });
+      DataSpec dataSpec =
+          new DataSpec.Builder()
+              .setUri(mockWebServer.url("/test").toString())
+              .setPosition(10)
+              .build();
+
+      HttpDataSourceException exception =
+          assertThrows(HttpDataSourceException.class, () -> dataSource.open(dataSpec));
+
+      assertThat(exception).isNotInstanceOf(InvalidResponseCodeException.class);
+      assertThat(exception.reason)
+          .isEqualTo(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED);
+      assertThat(exception.type).isEqualTo(HttpDataSourceException.TYPE_OPEN);
+      assertThat(exception.dataSpec).isEqualTo(dataSpec);
     });
   }
 
@@ -1105,6 +1163,17 @@ public abstract class HttpDataSourceContractTest extends DataSourceContractTest 
     assertThat(takeAllRequestPaths(mockWebServer))
         .containsExactly("/original", "/redirected", "/original", "/redirected")
         .inOrder();
+  }
+
+  private static MockResponse createTruncatedContentLengthResponse(RecordedRequest request) {
+    MockResponse response =
+        new MockResponse().setBody("hello").setHeader(HttpHeaders.CONTENT_LENGTH, "100");
+    if (!WebServerDispatcher.isHttp2Request(request)) {
+      // HTTP/1.1 clients wait for remaining Content-Length bytes unless the server closes the
+      // connection; HTTP/2 terminates cleanly with END_STREAM.
+      response.setSocketPolicy(SocketPolicy.DISCONNECT_AT_END);
+    }
+    return response;
   }
 
   private static MockResponse redirectResponse(int responseCode, String location) {
