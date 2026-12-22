@@ -812,7 +812,8 @@ public final class TsExtractor implements Extractor {
           streamType = TS_STREAM_TYPE_AC3;
         } else if (descriptorTag == TS_PMT_DESC_EAC3) { // enhanced_AC-3_descriptor
           streamType = TS_STREAM_TYPE_E_AC3;
-        } else if (descriptorTag == TS_PMT_DESC_DVB_EXT) {
+        } else if (descriptorTag == TS_PMT_DESC_DVB_EXT
+            && data.getPosition() < positionOfNextDescriptor) {
           // Extension descriptor in DVB (ETSI EN 300 468).
           int descriptorTagExt = data.readUnsignedByte();
           if (descriptorTagExt == TS_PMT_DESC_DVB_EXT_AC4) {
@@ -830,10 +831,17 @@ public final class TsExtractor implements Extractor {
             // mix_type (1), editorial_classification (5), reserved_future_use (1),
             // language_code_present (1)
             int flags = data.readUnsignedByte();
-            supplementaryAudioType = getAudioTypeFromEditorialClassification((flags >> 2) & 0x1F);
+            @EsInfo.AudioType
+            int parsedAudioType = getAudioTypeFromEditorialClassification((flags >> 2) & 0x1F);
+            if (parsedAudioType != AUDIO_TYPE_UNDEFINED) {
+              supplementaryAudioType = parsedAudioType;
+            }
             boolean languageCodePresent = (flags & 0x01) != 0;
             if (languageCodePresent && positionOfNextDescriptor - data.getPosition() >= 3) {
-              supplementaryAudioLanguage = data.readString(3).trim();
+              String parsedLanguage = data.readString(3).trim();
+              if (!parsedLanguage.isEmpty()) {
+                supplementaryAudioLanguage = parsedLanguage;
+              }
             }
           }
         } else if (descriptorTag == TS_PMT_DESC_DTS) { // DTS_descriptor
