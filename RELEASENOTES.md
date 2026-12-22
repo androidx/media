@@ -3,6 +3,14 @@
 ### Unreleased changes
 
 *   Common Library:
+    *   Add `CommandCheckingForwardingPlayer`, a `ForwardingPlayer` subclass
+        that throws `IllegalStateException` when a method is called without its
+        required `Player.Command` available (including `COMMAND_GET_*` getters
+        and distinguishing `COMMAND_SET_MEDIA_ITEM` from
+        `COMMAND_CHANGE_MEDIA_ITEMS`).
+    *   Remove `SimpleBasePlayer.setThrowWhenCommandUnavailable(boolean)`. Wrap
+        the `Player` in `CommandCheckingForwardingPlayer` instead to enforce
+        command availability for external callers.
     *   Validate RFC 3986 URI scheme syntax in `UriUtil.isAbsolute()` and
         `UriUtil.resolve()`, so relative references with colons that do not
         start with a valid scheme (such as `2026-12-02T15:35:47.ts`) are no
@@ -580,6 +588,9 @@
 *   Test Utilities:
     *   Add `HttpDataSourceContractTest` extending `DataSourceContractTest` with
         HTTP-specific contract tests for `HttpDataSource` implementations.
+    *   Update `FakePlayer` to extend `ForwardingPlayer` instead of
+        `SimpleBasePlayer`, delegating `throwWhenCommandUnavailable = true`
+        enforcement to `CommandCheckingForwardingPlayer`.
 *   Demo app:
 *   Remove deprecated symbols:
     *   Remove `AdPlaybackState.withAvailableAdUri(int, int, Uri)`. Use

@@ -17,6 +17,7 @@
 package androidx.media3.test.utils
 
 import androidx.media3.common.AdPlaybackState
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackParameters
@@ -25,6 +26,7 @@ import androidx.media3.common.SimpleBasePlayer.MediaItemData
 import androidx.media3.common.SimpleBasePlayer.PeriodData
 import androidx.media3.common.Timeline
 import androidx.media3.common.TrackSelectionParameters
+import androidx.media3.common.Tracks
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.common.truth.Truth.assertThat
 import java.util.concurrent.TimeUnit
@@ -225,9 +227,9 @@ class FakePlayerTest {
   }
 
   @Test
-  fun setMediaItem_withoutCommandSetMediaItemAndChangeMediaItemsAndThrowWhenCommandUnavailable_throwsIllegalStateException() {
+  fun setMediaItem_withoutCommandSetMediaItem_throwsIllegalStateException() {
     val player = FakePlayer(throwWhenCommandUnavailable = true)
-    player.removeCommands(Player.COMMAND_SET_MEDIA_ITEM, Player.COMMAND_CHANGE_MEDIA_ITEMS)
+    player.removeCommands(Player.COMMAND_SET_MEDIA_ITEM)
     val mediaItem = MediaItem.fromUri("https://example.com/video.mp4")
 
     assertThrows(IllegalStateException::class.java) { player.setMediaItem(mediaItem) }
@@ -245,16 +247,88 @@ class FakePlayerTest {
   }
 
   @Test
-  fun setMediaItems_multiItemWithoutCommandChangeMediaItemsAndThrowWhenCommandUnavailable_throwsIllegalStateException() {
+  fun setMediaItems_singleItemWithoutCommandChangeMediaItems_throwsIllegalStateException() {
     val player = FakePlayer(throwWhenCommandUnavailable = true)
     player.removeCommands(Player.COMMAND_CHANGE_MEDIA_ITEMS)
-    val mediaItems =
-      listOf(
-        MediaItem.Builder().setMediaId("1").setUri("https://example.com/video1.mp4").build(),
-        MediaItem.Builder().setMediaId("2").setUri("https://example.com/video2.mp4").build(),
-      )
+    val mediaItems = listOf(MediaItem.fromUri("https://example.com/video.mp4"))
 
     assertThrows(IllegalStateException::class.java) { player.setMediaItems(mediaItems) }
+  }
+
+  @Test
+  fun getter_withoutCommandAndThrowWhenCommandUnavailable_throwsIllegalStateException() {
+    val player = FakePlayer(playlist = seekablePlaylist, throwWhenCommandUnavailable = true)
+    player.removeCommands(Player.COMMAND_GET_VOLUME, Player.COMMAND_GET_TIMELINE)
+
+    assertThrows(IllegalStateException::class.java) { player.volume }
+    assertThrows(IllegalStateException::class.java) { player.currentTimeline }
+    assertThat(player.currentMediaItem).isNotNull()
+  }
+
+  @Test
+  fun internalHelpers_withoutGetCommandsAndThrowWhenCommandUnavailable_succeed() {
+    val adPlaybackState =
+      AdPlaybackState(/* adsId= */ "ads", /* ...adGroupTimesUs= */ 0L)
+        .withAdCount(/* adGroupIndex= */ 0, /* adCount= */ 1)
+        .withAdDurationsUs(/* adGroupIndex= */ 0, /* ...adDurationsUs= */ 5_000_000L)
+    val player =
+      FakePlayer(
+        playbackState = Player.STATE_READY,
+        playWhenReady = true,
+        playlist =
+          listOf(
+            MediaItemData.Builder("item")
+              .setIsSeekable(true)
+              .setPeriods(
+                listOf(
+                  PeriodData.Builder("period")
+                    .setDurationUs(10_000_000L)
+                    .setAdPlaybackState(adPlaybackState)
+                    .build()
+                )
+              )
+              .build()
+          ),
+        bufferingDelayMs = 0,
+        throwWhenCommandUnavailable = true,
+      )
+    player.removeCommands(Player.COMMAND_GET_TIMELINE, Player.COMMAND_GET_CURRENT_MEDIA_ITEM)
+
+    player.setTracks(Tracks.EMPTY)
+    player.setPositionSupplierDrivenBy(TestCoroutineScheduler())
+    player.setCurrentAd(adGroupIndex = 0, adIndexInAdGroup = 0, adPositionMs = 1_000L)
+    player.pause()
+
+    assertThat(player.playWhenReady).isFalse()
+    assertThrows(IllegalStateException::class.java) { player.currentTimeline }
+    assertThrows(IllegalStateException::class.java) { player.currentMediaItem }
+  }
+
+  @Test
+  fun release_withoutCommandRelease_throwsAndLeavesReleasedFalse() {
+    val player = FakePlayer(throwWhenCommandUnavailable = true)
+    player.removeCommands(Player.COMMAND_RELEASE)
+
+    assertThrows(IllegalStateException::class.java) { player.release() }
+    assertThat(player.released).isFalse()
+
+    player.addCommands(Player.COMMAND_RELEASE)
+    player.release()
+
+    assertThat(player.released).isTrue()
+  }
+
+  @Test
+  fun setAudioAttributes_updatesAudioAttributesAndNotifiesListener() {
+    val player = FakePlayer()
+    val listener = mock(Player.Listener::class.java)
+    player.addListener(listener)
+    val audioAttributes = AudioAttributes.Builder().setUsage(C.USAGE_ALARM).build()
+
+    player.setAudioAttributes(audioAttributes, /* handleAudioFocus= */ false)
+
+    assertThat(player.audioAttributes).isEqualTo(audioAttributes)
+    verify(listener).onAudioAttributesChanged(audioAttributes)
   }
 
   @Test
