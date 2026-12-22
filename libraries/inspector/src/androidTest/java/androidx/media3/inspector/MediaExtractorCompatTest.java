@@ -37,6 +37,7 @@ import android.media.metrics.MediaMetricsManager;
 import android.media.metrics.PlaybackSession;
 import android.net.Uri;
 import android.os.PersistableBundle;
+import android.os.SystemClock;
 import android.system.ErrnoException;
 import android.system.Os;
 import androidx.media3.common.C;
@@ -82,6 +83,7 @@ import java.io.File;
 import java.io.FileDescriptor;
 import java.io.FileInputStream;
 import java.io.IOException;
+import java.lang.ref.WeakReference;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -2204,6 +2206,75 @@ public class MediaExtractorCompatTest {
   }
 
   @Test
+  public void setDataSource_fdPrepareError_closesDuplicatedFd() throws IOException {
+    AssertionError expectedError = new AssertionError("Read failed");
+    fakeExtractor.addReadAction((input, seekPosition) -> {
+      throw expectedError;
+    });
+    File file = tempFolder.newFile();
+
+    try (FileInputStream inputStream = new FileInputStream(file)) {
+      FileDescriptor fd = inputStream.getFD();
+      AssertionError thrown =
+          assertThrows(AssertionError.class, () -> mediaExtractorCompat.setDataSource(fd));
+      assertThat(thrown).isSameInstanceAs(expectedError);
+    }
+
+    assertThat(getOpenFileDescriptorCount(file)).isEqualTo(0);
+  }
+
+  @Test
+  public void release_extractorReleaseThrows_closesDuplicatedFd() throws IOException {
+    FakeExtractor throwingExtractor =
+        new FakeExtractor() {
+          @Override
+          public void release() {
+            throw new IllegalStateException("Extractor release failed");
+          }
+        };
+    throwingExtractor.addReadAction((input, seekPosition) -> {
+      extractorOutput.endTracks();
+      return Extractor.RESULT_END_OF_INPUT;
+    });
+    MediaExtractorCompat extractor =
+        createMediaExtractorCompatWithFakeDataSource(
+            throwingExtractor, PLACEHOLDER_URI, /* isNetwork= */ false);
+    File file = tempFolder.newFile();
+    try (FileInputStream inputStream = new FileInputStream(file)) {
+      extractor.setDataSource(inputStream.getFD());
+    }
+    assertThat(getOpenFileDescriptorCount(file)).isEqualTo(1);
+
+    assertThrows(IllegalStateException.class, extractor::release);
+
+    assertThat(getOpenFileDescriptorCount(file)).isEqualTo(0);
+    assertThrows(IllegalStateException.class, extractor::getTrackCount);
+  }
+
+  @Test
+  public void setDataSource_unreleasedFd_closesDuplicatedFdOnGc() throws IOException {
+    File file = tempFolder.newFile();
+    Files.write(
+        TestUtil.getByteArray(ApplicationProvider.getApplicationContext(), "media/mp4/sample.mp4"),
+        file);
+
+    WeakReference<MediaExtractorCompat> extractorRef = createUnclosedExtractorForFile(file);
+    long deadlineMs = SystemClock.elapsedRealtime() + 10_000;
+    while (SystemClock.elapsedRealtime() < deadlineMs) {
+      if (extractorRef.get() != null) {
+        Runtime.getRuntime().gc();
+      }
+      if (extractorRef.get() == null && getOpenFileDescriptorCount(file) == 0) {
+        break;
+      }
+      SystemClock.sleep(50);
+    }
+
+    assertThat(extractorRef.get()).isNull();
+    assertThat(getOpenFileDescriptorCount(file)).isEqualTo(0);
+  }
+
+  @Test
   public void getTrackCount_afterSetDataSourceFailsWithTrack_returnsZero() {
     fakeExtractor.addReadAction((input, seekPosition) -> {
       TrackOutput output = extractorOutput.track(/* id= */ 0, C.TRACK_TYPE_VIDEO);
@@ -2316,6 +2387,18 @@ public class MediaExtractorCompatTest {
   }
 
   // Internal methods.
+
+  private static WeakReference<MediaExtractorCompat> createUnclosedExtractorForFile(File file)
+      throws IOException {
+    MediaExtractorCompat extractor = new MediaExtractorCompat();
+    try (FileInputStream inputStream = new FileInputStream(file)) {
+      extractor.setDataSource(inputStream.getFD());
+    }
+    assertThat(getOpenFileDescriptorCount(file)).isEqualTo(1);
+    // Keep extractor strongly reachable past the open-FD assertion.
+    assertThat(extractor.getTrackCount()).isGreaterThan(0);
+    return new WeakReference<>(extractor);
+  }
 
   private static int getOpenFileDescriptorCount(File file) {
     int count = 0;

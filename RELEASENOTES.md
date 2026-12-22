@@ -255,6 +255,8 @@
         `KEY_MPEGH_REFERENCE_CHANNEL_LAYOUT` for MPEG-H audio tracks, and to
         report compatible profile-level sets under `KEY_MPEGH_COMPATIBLE_SETS`
         instead of the `csd-1` key, matching the platform `MediaExtractor`.
+    *   Fix `MediaExtractorCompat` to avoid leaking duplicated `FileDescriptor`
+        instances when `release()` fails or is not called.
 *   Inspector Frame:
     *   Fix an issue where `FrameExtractor` stopped responding and blocked
         subsequent requests when no supported video track was selected or when a

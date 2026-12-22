@@ -201,6 +201,18 @@ public class MediaExtractorContractTest {
   }
 
   @Test
+  public void setDataSource_closedFileDescriptor_throwsIOException() throws IOException {
+    File file = tempFolder.newFile();
+    Files.write(TestUtil.getByteArray(context, /* fileName= */ "media/mp4/sample.mp4"), file);
+    FileDescriptor fileDescriptor;
+    try (FileInputStream inputStream = new FileInputStream(file)) {
+      fileDescriptor = inputStream.getFD();
+    }
+
+    assertThrows(IOException.class, () -> mediaExtractorProxy.setDataSource(fileDescriptor));
+  }
+
+  @Test
   public void setDataSource_withFileDescriptorOffsetAndLength_extractsSamplesAfterClosingFd()
       throws IOException {
     try (AssetFileDescriptor afd = context.getAssets().openFd("media/mp4/sample.mp4")) {
