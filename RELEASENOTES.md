@@ -236,6 +236,10 @@
     *   Matroska: Add support for WebVTT subtitle and caption tracks
         (`D_WEBVTT/SUBTITLES` and `D_WEBVTT/CAPTIONS`) in WebM files
         ([#3594](https://github.com/androidx/media/pull/3594)).
+    *   Matroska: Fix `MatroskaExtractor` requesting the same seek forever, or
+        failing to prepare, when the `Cues` position named by a `SeekHead`
+        holds another element or lies at or beyond the known end of the input.
+        Such files now play, and are reported as unseekable.
 *   Inspector:
     *   Fix `MediaExtractorCompat.setDataSource()` to throw `IOException`
         instead of `IllegalStateException` when a data source has already been
