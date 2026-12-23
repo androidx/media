@@ -16,6 +16,7 @@
 package androidx.media3.cast;
 
 import static com.google.common.truth.Truth.assertThat;
+import static org.junit.Assert.assertThrows;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -28,10 +29,12 @@ import androidx.media3.cast.QueuedOperation.RemoveMediaItemsOperation;
 import androidx.media3.cast.QueuedOperation.SeekOperation;
 import androidx.media3.cast.QueuedOperation.SetMediaItemsOperation;
 import androidx.media3.cast.QueuedOperation.SetPlayWhenReadyOperation;
+import androidx.media3.cast.QueuedOperation.SetRepeatModeOperation;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MediaMetadata;
 import androidx.media3.common.MimeTypes;
+import androidx.media3.common.Player;
 import androidx.media3.common.PlayerTransferState;
 import androidx.media3.common.Timeline;
 import androidx.media3.common.Timeline.Window;
@@ -907,12 +910,14 @@ public final class QueuedOperationTest {
             /* targetPeriodUid= */ ItemUid.of("uid-1"),
             /* isWindowChange= */ true);
     SetPlayWhenReadyOperation playOp = new SetPlayWhenReadyOperation(/* playWhenReady= */ true);
+    SetRepeatModeOperation repeatOp = new SetRepeatModeOperation(Player.REPEAT_MODE_ALL);
 
     assertThat(setOp.executesLoad(mockRemoteMediaClient)).isTrue();
     assertThat(moveOp.executesLoad(mockRemoteMediaClient)).isFalse();
     assertThat(removeOp.executesLoad(mockRemoteMediaClient)).isFalse();
     assertThat(seekOp.executesLoad(mockRemoteMediaClient)).isFalse();
     assertThat(playOp.executesLoad(mockRemoteMediaClient)).isFalse();
+    assertThat(repeatOp.executesLoad(mockRemoteMediaClient)).isFalse();
   }
 
   @Test
@@ -1000,6 +1005,85 @@ public final class QueuedOperationTest {
 
     verify(mockRemoteMediaClient).play();
     verify(mockRemoteMediaClient).pause();
+  }
+
+  @Test
+  public void setRepeatMode_metadataAndMasking_updatesRepeatMode() {
+    CastPlayerStateSnapshot initialSnapshot =
+        createSampleSnapshot(/* currentWindowIndex= */ 0, "A");
+    SetRepeatModeOperation repeatAllOp = new SetRepeatModeOperation(Player.REPEAT_MODE_ALL);
+    SetRepeatModeOperation repeatOffOp = new SetRepeatModeOperation(Player.REPEAT_MODE_OFF);
+
+    CastPlayerStateSnapshot repeatAllSnapshot =
+        repeatAllOp.createMaskedSnapshot(initialSnapshot, timelineTracker);
+    CastPlayerStateSnapshot repeatOffSnapshot =
+        repeatOffOp.createMaskedSnapshot(repeatAllSnapshot, timelineTracker);
+
+    assertThat(repeatAllOp.isPlaybackStateOperation()).isTrue();
+    assertThat(repeatAllOp.requiresCompleteTimeline()).isFalse();
+    assertThat(repeatAllSnapshot.repeatMode).isEqualTo(Player.REPEAT_MODE_ALL);
+    assertThat(repeatAllSnapshot.timeline).isSameInstanceAs(initialSnapshot.timeline);
+    assertThat(repeatOffSnapshot.repeatMode).isEqualTo(Player.REPEAT_MODE_OFF);
+  }
+
+  @Test
+  public void setRepeatMode_canExecute_nullMediaStatus_returnsFalse() {
+    RemoteMediaClient mockRemoteMediaClient = mock(RemoteMediaClient.class);
+    when(mockRemoteMediaClient.getMediaStatus()).thenReturn(null);
+    SetRepeatModeOperation repeatOp = new SetRepeatModeOperation(Player.REPEAT_MODE_ALL);
+
+    assertThat(repeatOp.canExecute(timelineTracker, mockRemoteMediaClient)).isFalse();
+  }
+
+  @Test
+  public void setRepeatMode_canExecute_activeMedia_returnsTrue() {
+    RemoteMediaClient mockRemoteMediaClient = mock(RemoteMediaClient.class);
+    when(mockRemoteMediaClient.getMediaStatus()).thenReturn(mock(MediaStatus.class));
+    when(mockRemoteMediaClient.getPlayerState()).thenReturn(MediaStatus.PLAYER_STATE_PAUSED);
+    SetRepeatModeOperation repeatOp = new SetRepeatModeOperation(Player.REPEAT_MODE_ALL);
+
+    assertThat(repeatOp.canExecute(timelineTracker, mockRemoteMediaClient)).isTrue();
+  }
+
+  @Test
+  public void setRepeatMode_canExecute_queueEnded_returnsFalse() {
+    RemoteMediaClient mockRemoteMediaClient = mock(RemoteMediaClient.class);
+    when(mockRemoteMediaClient.getMediaStatus()).thenReturn(mock(MediaStatus.class));
+    when(mockRemoteMediaClient.getPlayerState()).thenReturn(MediaStatus.PLAYER_STATE_IDLE);
+    when(mockRemoteMediaClient.getIdleReason()).thenReturn(MediaStatus.IDLE_REASON_FINISHED);
+    SetRepeatModeOperation repeatOp = new SetRepeatModeOperation(Player.REPEAT_MODE_ALL);
+
+    assertThat(repeatOp.canExecute(timelineTracker, mockRemoteMediaClient)).isFalse();
+  }
+
+  @Test
+  public void setRepeatMode_execute_callsQueueSetRepeatModeOnRemoteMediaClient() {
+    RemoteMediaClient mockRemoteMediaClient = mock(RemoteMediaClient.class);
+    PlayerTransferState transferState = new PlayerTransferState.Builder().build();
+    SetRepeatModeOperation repeatOneOp = new SetRepeatModeOperation(Player.REPEAT_MODE_ONE);
+    SetRepeatModeOperation repeatAllOp = new SetRepeatModeOperation(Player.REPEAT_MODE_ALL);
+    SetRepeatModeOperation repeatOffOp = new SetRepeatModeOperation(Player.REPEAT_MODE_OFF);
+
+    PendingResult<MediaChannelResult> unusedOne =
+        repeatOneOp.execute(mockRemoteMediaClient, timelineTracker, transferState);
+    PendingResult<MediaChannelResult> unusedAll =
+        repeatAllOp.execute(mockRemoteMediaClient, timelineTracker, transferState);
+    PendingResult<MediaChannelResult> unusedOff =
+        repeatOffOp.execute(mockRemoteMediaClient, timelineTracker, transferState);
+
+    verify(mockRemoteMediaClient)
+        .queueSetRepeatMode(MediaStatus.REPEAT_MODE_REPEAT_SINGLE, /* customData= */ null);
+    verify(mockRemoteMediaClient)
+        .queueSetRepeatMode(MediaStatus.REPEAT_MODE_REPEAT_ALL, /* customData= */ null);
+    verify(mockRemoteMediaClient)
+        .queueSetRepeatMode(MediaStatus.REPEAT_MODE_REPEAT_OFF, /* customData= */ null);
+  }
+
+  @Test
+  @SuppressWarnings("WrongConstant") // Deliberately passing an invalid repeat mode.
+  public void setRepeatMode_invalidRepeatMode_throwsIllegalArgumentException() {
+    assertThrows(
+        IllegalArgumentException.class, () -> new SetRepeatModeOperation(/* repeatMode= */ 99));
   }
 
   @Test

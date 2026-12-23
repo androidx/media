@@ -861,4 +861,51 @@ import org.jspecify.annotations.Nullable;
       return playWhenReady ? remoteMediaClient.play() : remoteMediaClient.pause();
     }
   }
+
+  /** Command for {@code setRepeatMode(...)}. */
+  public static final class SetRepeatModeOperation extends QueuedOperation {
+    private final @Player.RepeatMode int repeatMode;
+    private final int castRepeatMode;
+
+    public SetRepeatModeOperation(@Player.RepeatMode int repeatMode) {
+      this.repeatMode = repeatMode;
+      this.castRepeatMode = toCastRepeatMode(repeatMode);
+    }
+
+    @Override
+    public String getName() {
+      return "Set repeat mode";
+    }
+
+    @Override
+    public boolean isPlaybackStateOperation() {
+      return true;
+    }
+
+    @Override
+    public boolean requiresCompleteTimeline() {
+      return false;
+    }
+
+    @Override
+    public CastPlayerStateSnapshot createMaskedSnapshot(
+        CastPlayerStateSnapshot snapshot, CastTimelineTracker timelineTracker) {
+      return snapshot.buildUpon().setRepeatMode(repeatMode).build();
+    }
+
+    @Override
+    public boolean canExecute(
+        CastTimelineTracker timelineTracker, RemoteMediaClient remoteMediaClient) {
+      return remoteMediaClient.getMediaStatus() != null
+          && !CastUtils.hasQueueEnded(remoteMediaClient);
+    }
+
+    @Override
+    public PendingResult<MediaChannelResult> execute(
+        RemoteMediaClient remoteMediaClient,
+        CastTimelineTracker timelineTracker,
+        PlayerTransferState playerTransferState) {
+      return remoteMediaClient.queueSetRepeatMode(castRepeatMode, /* customData= */ null);
+    }
+  }
 }

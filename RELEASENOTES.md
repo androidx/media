@@ -596,9 +596,9 @@
         `onSessionResumeFailed()` was called for an active session, preventing
         `CastPlayer` from transferring playback back to the local player
         ([#3580](https://github.com/androidx/media/issues/3580)).
-    *   Fix an issue where calling `play()` or `pause()` immediately after
-        `setMediaItems()` could target the previous media session on the
-        receiver instead of the newly loaded item
+    *   Fix an issue where calling `play()`, `pause()`, or `setRepeatMode()`
+        immediately after `setMediaItems()` could target the previous media
+        session on the receiver or flicker during loads
         ([#3557](https://github.com/androidx/media/issues/3557)).
 *   Test Utilities:
     *   Add `HttpDataSourceContractTest` extending `DataSourceContractTest` with

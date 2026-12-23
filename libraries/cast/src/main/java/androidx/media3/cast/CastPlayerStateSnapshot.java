@@ -19,6 +19,7 @@ import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkState;
 
 import androidx.media3.common.C;
+import androidx.media3.common.Player;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import org.jspecify.annotations.Nullable;
 
@@ -33,12 +34,14 @@ import org.jspecify.annotations.Nullable;
     private int currentWindowIndex;
     private long maskedPositionMs;
     private boolean playWhenReady;
+    private @Player.RepeatMode int repeatMode;
 
     public Builder() {
       this.timeline = CastTimeline.EMPTY_CAST_TIMELINE;
       this.currentWindowIndex = 0;
       this.maskedPositionMs = C.TIME_UNSET;
       this.playWhenReady = false;
+      this.repeatMode = Player.REPEAT_MODE_OFF;
     }
 
     private Builder(CastPlayerStateSnapshot snapshot) {
@@ -46,6 +49,7 @@ import org.jspecify.annotations.Nullable;
       this.currentWindowIndex = snapshot.currentWindowIndex;
       this.maskedPositionMs = snapshot.maskedPositionMs;
       this.playWhenReady = snapshot.playWhenReady;
+      this.repeatMode = snapshot.repeatMode;
     }
 
     @CanIgnoreReturnValue
@@ -78,6 +82,12 @@ import org.jspecify.annotations.Nullable;
       return this;
     }
 
+    @CanIgnoreReturnValue
+    public Builder setRepeatMode(@Player.RepeatMode int repeatMode) {
+      this.repeatMode = repeatMode;
+      return this;
+    }
+
     /**
      * Builds a {@link CastPlayerStateSnapshot}.
      *
@@ -105,6 +115,7 @@ import org.jspecify.annotations.Nullable;
   public final long maskedPositionMs;
 
   public final boolean playWhenReady;
+  public final @Player.RepeatMode int repeatMode;
 
   private CastPlayerStateSnapshot(Builder builder) {
     checkState(
@@ -115,6 +126,7 @@ import org.jspecify.annotations.Nullable;
     this.currentWindowIndex = builder.currentWindowIndex;
     this.maskedPositionMs = builder.maskedPositionMs;
     this.playWhenReady = builder.playWhenReady;
+    this.repeatMode = builder.repeatMode;
   }
 
   /** Returns a {@link Builder} pre-populated with the fields of this snapshot. */
@@ -134,7 +146,8 @@ import org.jspecify.annotations.Nullable;
     return timeline.equals(other.timeline)
         && currentWindowIndex == other.currentWindowIndex
         && maskedPositionMs == other.maskedPositionMs
-        && playWhenReady == other.playWhenReady;
+        && playWhenReady == other.playWhenReady
+        && repeatMode == other.repeatMode;
   }
 
   @Override
@@ -143,6 +156,7 @@ import org.jspecify.annotations.Nullable;
     result = 31 * result + currentWindowIndex;
     result = 31 * result + Long.hashCode(maskedPositionMs);
     result = 31 * result + Boolean.hashCode(playWhenReady);
+    result = 31 * result + repeatMode;
     return result;
   }
 }

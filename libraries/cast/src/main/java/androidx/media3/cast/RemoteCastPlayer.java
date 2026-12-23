@@ -364,7 +364,6 @@ public final class RemoteCastPlayer extends BasePlayer {
   private boolean suppressSnapshotEventFlush;
 
   // Internal state.
-  private final StateHolder<Integer> repeatMode;
   private boolean isMuted;
   private boolean isSessionEnding;
   private int deviceVolume;
@@ -440,7 +439,6 @@ public final class RemoteCastPlayer extends BasePlayer {
             Clock.DEFAULT,
             (listener, flags) -> listener.onEvents(/* player= */ this, new Events(flags)));
     this.listeners = listeners;
-    repeatMode = new StateHolder<>(REPEAT_MODE_OFF);
     deviceVolume = MAX_VOLUME;
     volume = new StateHolder<>(1f);
     unmuteVolume = 1f;
@@ -863,36 +861,14 @@ public final class RemoteCastPlayer extends BasePlayer {
     if (!isCastSessionActive()) {
       return;
     }
-    // We update the local state and send the message to the receiver app, which will cause the
-    // operation to be perceived as synchronous by the user. When the operation reports a result,
-    // the local state will be updated to reflect the state reported by the Cast SDK.
-    setRepeatModeAndNotifyIfChanged(repeatMode);
-    listeners.flushEvents();
-    // Re-check session state in case a listener ended or released the session during flushEvents().
-    if (!isCastSessionActive()) {
-      return;
-    }
     RemoteMediaClient remoteMediaClient = this.remoteMediaClient;
-    if (getMediaStatus() == null || CastUtils.hasQueueEnded(remoteMediaClient)) {
-      return;
-    }
-    PendingResult<MediaChannelResult> pendingResult =
-        remoteMediaClient.queueSetRepeatMode(getCastRepeatMode(repeatMode), /* customData= */ null);
-    this.repeatMode.pendingResultCallback =
-        new ResultCallback<MediaChannelResult>() {
-          @Override
-          public void onResult(MediaChannelResult mediaChannelResult) {
-            logOperationFailedIfStatusError("Set repeat mode", mediaChannelResult);
-            updateRepeatModeAndNotifyIfChanged(this);
-            listeners.flushEvents();
-          }
-        };
-    pendingResult.setResultCallback(this.repeatMode.pendingResultCallback);
+    operationOrchestrator.enqueue(
+        new QueuedOperation.SetRepeatModeOperation(repeatMode), remoteMediaClient);
   }
 
   @Override
   public @RepeatMode int getRepeatMode() {
-    return repeatMode.value;
+    return currentStateSnapshot.repeatMode;
   }
 
   @Override
@@ -1294,21 +1270,31 @@ public final class RemoteCastPlayer extends BasePlayer {
       return;
     }
     boolean oldPlayWhenReady = currentStateSnapshot.playWhenReady;
+    @RepeatMode int oldRepeatMode = currentStateSnapshot.repeatMode;
     if (reason == STATE_CHANGE_REASON_APP_OPERATION
         && currentStateSnapshot.timeline.equals(newSnapshot.timeline)) {
-      // Operations that do not modify the timeline (such as seekTo or setPlayWhenReady) skip
-      // timeline diffing. seekTo handles its own position discontinuity and transition
-      // notifications, while playWhenReady changes notify player state listeners directly.
+      // Operations that do not modify the timeline (such as seekTo, setPlayWhenReady, or
+      // setRepeatMode) skip timeline diffing. seekTo handles its own position discontinuity and
+      // transition notifications, while playback-state changes notify listeners directly.
       currentStateSnapshot = newSnapshot;
+      boolean stateChanged = false;
       if (oldPlayWhenReady != newSnapshot.playWhenReady) {
         setPlayerStateAndNotifyIfChanged(
             oldPlayWhenReady,
             newSnapshot.playWhenReady,
             PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST,
             playbackState);
-        if (!suppressSnapshotEventFlush) {
-          listeners.flushEvents();
-        }
+        stateChanged = true;
+      }
+      if (oldRepeatMode != newSnapshot.repeatMode) {
+        listeners.queueEvent(
+            Player.EVENT_REPEAT_MODE_CHANGED,
+            listener -> listener.onRepeatModeChanged(newSnapshot.repeatMode));
+        updateAvailableCommandsAndNotifyIfChanged();
+        stateChanged = true;
+      }
+      if (stateChanged && !suppressSnapshotEventFlush) {
+        listeners.flushEvents();
       }
       return;
     }
@@ -1332,7 +1318,6 @@ public final class RemoteCastPlayer extends BasePlayer {
     }
     updatePlayerStateAndNotifyIfChanged();
     updateDeviceVolumeAndNotifyIfChanged();
-    updateRepeatModeAndNotifyIfChanged(/* resultCallback= */ null);
     updateVolumeAndNotifyIfChanged(/* resultCallback= */ null);
     updatePlaybackRateAndNotifyIfChanged(/* resultCallback= */ null);
     updateTracksAndNotifyIfChanged(
@@ -1347,9 +1332,9 @@ public final class RemoteCastPlayer extends BasePlayer {
   }
 
   /**
-   * Updates the timeline, {@code playWhenReady}, and {@link #playbackState} to match the Cast
-   * {@code remoteMediaClient} state, and notifies {@link Player.Listener event listeners} if
-   * required.
+   * Updates the timeline, {@code playWhenReady}, {@code repeatMode}, and {@link #playbackState} to
+   * match the Cast {@code remoteMediaClient} state, and notifies {@link Player.Listener event
+   * listeners} if required.
    */
   private void updatePlayerStateAndNotifyIfChanged() {
     if (!isCastSessionActive()) {
@@ -1406,19 +1391,6 @@ public final class RemoteCastPlayer extends BasePlayer {
     }
   }
 
-  private void updateRepeatModeAndNotifyIfChanged(@Nullable ResultCallback<?> resultCallback) {
-    @Nullable RemoteMediaClient remoteMediaClient = this.remoteMediaClient;
-    if (remoteMediaClient == null) {
-      return;
-    }
-    if (repeatMode.acceptsUpdate(resultCallback)) {
-      if (!CastUtils.hasQueueEnded(remoteMediaClient) && getMediaStatus() != null) {
-        setRepeatModeAndNotifyIfChanged(fetchRepeatMode(remoteMediaClient));
-      }
-      repeatMode.clearPendingResultCallback();
-    }
-  }
-
   /**
    * Diffs {@code newSnapshot} against {@link #currentStateSnapshot}, updates {@link
    * #currentStateSnapshot}, and queues timeline, playback-state, discontinuity, and transition
@@ -1430,6 +1402,7 @@ public final class RemoteCastPlayer extends BasePlayer {
     Timeline oldTimeline = currentStateSnapshot.timeline;
     int oldWindowIndex = currentStateSnapshot.currentWindowIndex;
     boolean oldPlayWhenReady = currentStateSnapshot.playWhenReady;
+    @RepeatMode int oldRepeatMode = currentStateSnapshot.repeatMode;
     @Nullable Object oldPeriodUid =
         !oldTimeline.isEmpty()
             ? oldTimeline.getPeriod(oldWindowIndex, period, /* setIds= */ true).uid
@@ -1500,6 +1473,12 @@ public final class RemoteCastPlayer extends BasePlayer {
             : PLAY_WHEN_READY_CHANGE_REASON_REMOTE;
     setPlayerStateAndNotifyIfChanged(
         oldPlayWhenReady, newSnapshot.playWhenReady, playWhenReadyChangeReason, newPlaybackState);
+    if (oldRepeatMode != newSnapshot.repeatMode) {
+      listeners.queueEvent(
+          Player.EVENT_REPEAT_MODE_CHANGED,
+          listener -> listener.onRepeatModeChanged(newSnapshot.repeatMode));
+      updateAvailableCommands = true;
+    }
     if (updateAvailableCommands && !suppressSnapshotEventFlush) {
       updateAvailableCommandsAndNotifyIfChanged();
     }
@@ -1740,15 +1719,6 @@ public final class RemoteCastPlayer extends BasePlayer {
     }
   }
 
-  private void setRepeatModeAndNotifyIfChanged(@Player.RepeatMode int repeatMode) {
-    if (this.repeatMode.value != repeatMode) {
-      this.repeatMode.value = repeatMode;
-      listeners.queueEvent(
-          Player.EVENT_REPEAT_MODE_CHANGED, listener -> listener.onRepeatModeChanged(repeatMode));
-      updateAvailableCommandsAndNotifyIfChanged();
-    }
-  }
-
   private void setVolumeAndNotifyIfChanged(float volume) {
     if (this.volume.value != volume) {
       unmuteVolume = volume != 0 ? volume : this.unmuteVolume;
@@ -1935,7 +1905,6 @@ public final class RemoteCastPlayer extends BasePlayer {
    */
   private void resetMaskingAndCacheState() {
     lastSelectionRequest = null;
-    repeatMode.clearPendingResultCallback();
     volume.clearPendingResultCallback();
     playbackParameters.clearPendingResultCallback();
     currentTracks.clearPendingResultCallback();
@@ -1981,30 +1950,6 @@ public final class RemoteCastPlayer extends BasePlayer {
     }
   }
 
-  /**
-   * Retrieves the repeat mode from {@code remoteMediaClient} and maps it into a {@link
-   * Player.RepeatMode}.
-   */
-  private static @RepeatMode int fetchRepeatMode(RemoteMediaClient remoteMediaClient) {
-    MediaStatus mediaStatus = remoteMediaClient.getMediaStatus();
-    if (mediaStatus == null) {
-      // No media session active, yet.
-      return REPEAT_MODE_OFF;
-    }
-    int castRepeatMode = mediaStatus.getQueueRepeatMode();
-    switch (castRepeatMode) {
-      case MediaStatus.REPEAT_MODE_REPEAT_SINGLE:
-        return REPEAT_MODE_ONE;
-      case MediaStatus.REPEAT_MODE_REPEAT_ALL:
-      case MediaStatus.REPEAT_MODE_REPEAT_ALL_AND_SHUFFLE:
-        return REPEAT_MODE_ALL;
-      case MediaStatus.REPEAT_MODE_REPEAT_OFF:
-        return REPEAT_MODE_OFF;
-      default:
-        throw new IllegalStateException();
-    }
-  }
-
   private static float fetchVolume(RemoteMediaClient remoteMediaClient) {
     MediaStatus mediaStatus = remoteMediaClient.getMediaStatus();
     if (mediaStatus == null) {
@@ -2015,20 +1960,6 @@ public final class RemoteCastPlayer extends BasePlayer {
       return 0f;
     }
     return (float) mediaStatus.getStreamVolume();
-  }
-
-  @SuppressWarnings("VisibleForTests")
-  private static int getCastRepeatMode(@RepeatMode int repeatMode) {
-    switch (repeatMode) {
-      case REPEAT_MODE_ONE:
-        return MediaStatus.REPEAT_MODE_REPEAT_SINGLE;
-      case REPEAT_MODE_ALL:
-        return MediaStatus.REPEAT_MODE_REPEAT_ALL;
-      case REPEAT_MODE_OFF:
-        return MediaStatus.REPEAT_MODE_REPEAT_OFF;
-      default:
-        throw new IllegalArgumentException();
-    }
   }
 
   private static void logOperationFailedIfStatusError(String operation, MediaChannelResult result) {

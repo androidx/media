@@ -172,18 +172,20 @@ public final class CastPlayerTest {
 
     castSessionListener.onSessionStarted(mockCastSession, /* sessionId= */ "ignored");
 
-    verify(mockRemoteMediaClient)
-        .queueSetRepeatMode(MediaStatus.REPEAT_MODE_REPEAT_SINGLE, /* customData= */ null);
+    // setRepeatMode is queued behind in-flight play() and folded into load() by setMediaItems().
+    verify(mockRemoteMediaClient, never()).queueSetRepeatMode(anyInt(), any());
     verify(mockRemoteMediaClient).play();
     verify(mockRemoteMediaClient).setPlaybackRate(2.0, /* customData= */ null);
     verify(mockRemoteMediaClient).load(loadArgumentCaptor.capture());
     MediaLoadRequestData mediaLoadRequestData = loadArgumentCaptor.getValue();
     MediaQueueData queueData = mediaLoadRequestData.getQueueData();
+    assertThat(mediaLoadRequestData.getAutoplay()).isTrue();
     assertThat(mediaLoadRequestData.getCurrentTime()).isEqualTo(1234L);
     assertThat(mediaLoadRequestData.getPlaybackRate()).isEqualTo(2.0);
     assertThat(queueData.getStartIndex()).isEqualTo(0);
     assertThat(queueData.getStartTime()).isEqualTo(1234L);
     assertThat(queueData.getRepeatMode()).isEqualTo(MediaStatus.REPEAT_MODE_REPEAT_SINGLE);
+    assertThat(castPlayer.getRepeatMode()).isEqualTo(Player.REPEAT_MODE_ONE);
     List<MediaQueueItem> mediaQueueItems = queueData.getItems();
     assertThat(mediaLoadRequestData.getMediaInfo()).isEqualTo(mediaQueueItems.get(0).getMedia());
     assertThat(mediaQueueItems.get(0).getMedia().getContentId()).isEqualTo(sampleUrl);

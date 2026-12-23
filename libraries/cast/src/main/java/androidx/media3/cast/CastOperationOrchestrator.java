@@ -20,6 +20,7 @@ import static java.lang.annotation.ElementType.TYPE_USE;
 import androidx.annotation.IntDef;
 import androidx.media3.cast.CastTimeline.ItemUid;
 import androidx.media3.common.C;
+import androidx.media3.common.Player;
 import androidx.media3.common.PlayerTransferState;
 import androidx.media3.common.util.Log;
 import com.google.android.gms.cast.CastStatusCodes;
@@ -143,11 +144,12 @@ import org.jspecify.annotations.Nullable;
    * Clears all pending and active operations and resets the orchestrator state.
    *
    * @param clearSnapshots {@code true} to clear the timeline, window index, and masked position to
-   *     empty defaults while preserving playback-state fields such as {@code playWhenReady} (for
-   *     example, when connecting to a new Cast session so media from a previous session is not
-   *     carried over, while subsequent receiver updates still diff against the prior player state),
-   *     or {@code false} to retain the last known {@link CastPlayerStateSnapshot} (for example,
-   *     when a Cast session ends and the player preserves its final timeline and playback state).
+   *     empty defaults while preserving playback-state fields such as {@code playWhenReady} and
+   *     {@code repeatMode} (for example, when connecting to a new Cast session so media from a
+   *     previous session is not carried over, while subsequent receiver updates still diff against
+   *     the prior player state), or {@code false} to retain the last known {@link
+   *     CastPlayerStateSnapshot} (for example, when a Cast session ends and the player preserves
+   *     its final timeline and playback state).
    */
   public void reset(boolean clearSnapshots) {
     clearPendingOperations();
@@ -157,6 +159,7 @@ import org.jspecify.annotations.Nullable;
           CastPlayerStateSnapshot.EMPTY
               .buildUpon()
               .setPlayWhenReady(maskedSnapshot.playWhenReady)
+              .setRepeatMode(maskedSnapshot.repeatMode)
               .build();
       maskedSnapshot = baseSnapshot;
     } else {
@@ -259,11 +262,18 @@ import org.jspecify.annotations.Nullable;
                       getCurrentPeriodUid(receiverTimeline, receiverWindowIndex)));
       boolean clearMaskedPosition =
           baseSnapshot.maskedPositionMs != C.TIME_UNSET && (!isLoading || playingItemChanged);
-      // Ignore old-session playWhenReady during an in-flight load, and ignore null values when no
-      // media session is active or the receiver is in PLAYER_STATE_LOADING (isPaused() is false).
+      // Ignore old-session playback state during an in-flight load, and ignore null values when no
+      // media session is active or the receiver is in PLAYER_STATE_LOADING (where isPaused() and
+      // default MediaStatus fields are unreliable).
       @Nullable Boolean receiverPlayWhenReady =
           activeLoadTransferState == null ? receiverState.playWhenReady : null;
-      if (updateBaseTimeline || clearMaskedPosition || receiverPlayWhenReady != null) {
+      @Player.RepeatMode
+      @Nullable Integer receiverRepeatMode =
+          activeLoadTransferState == null ? receiverState.repeatMode : null;
+      if (updateBaseTimeline
+          || clearMaskedPosition
+          || receiverPlayWhenReady != null
+          || receiverRepeatMode != null) {
         CastPlayerStateSnapshot.Builder baseBuilder = baseSnapshot.buildUpon();
         if (updateBaseTimeline) {
           baseBuilder.setTimeline(receiverTimeline).setCurrentWindowIndex(receiverWindowIndex);
@@ -273,6 +283,9 @@ import org.jspecify.annotations.Nullable;
         }
         if (receiverPlayWhenReady != null) {
           baseBuilder.setPlayWhenReady(receiverPlayWhenReady);
+        }
+        if (receiverRepeatMode != null) {
+          baseBuilder.setRepeatMode(receiverRepeatMode);
         }
         baseSnapshot = baseBuilder.build();
       }
@@ -421,7 +434,7 @@ import org.jspecify.annotations.Nullable;
       queuedOperations.removeFirstOccurrence(operation);
       if (status != null && status.isSuccess()) {
         // Commit succeeded playback-state operations onto baseSnapshot so that while the receiver
-        // is still in PLAYER_STATE_LOADING (where receiver-reported playWhenReady is unavailable),
+        // is still in PLAYER_STATE_LOADING (where receiver-reported playback state is unavailable),
         // recomputeMaskedSnapshot() preserves the completed operation instead of reverting.
         baseSnapshot = operation.createMaskedSnapshot(baseSnapshot, timelineTracker);
       } else {
@@ -440,6 +453,10 @@ import org.jspecify.annotations.Nullable;
       boolean baseUpdated = false;
       if (receiverState.playWhenReady != null) {
         baseBuilder.setPlayWhenReady(receiverState.playWhenReady);
+        baseUpdated = true;
+      }
+      if (receiverState.repeatMode != null) {
+        baseBuilder.setRepeatMode(receiverState.repeatMode);
         baseUpdated = true;
       }
       if (baseSnapshot.maskedPositionMs != C.TIME_UNSET
@@ -502,6 +519,7 @@ import org.jspecify.annotations.Nullable;
         .get()
         .buildUpon()
         .setPlayWhenReady(snapshot.playWhenReady)
+        .setRepeatMode(snapshot.repeatMode)
         .build();
   }
 
@@ -518,22 +536,50 @@ import org.jspecify.annotations.Nullable;
 
   private static CastPlayerStateSnapshot applyLoadTransferState(
       CastPlayerStateSnapshot snapshot, PlayerTransferState loadTransferState) {
-    return snapshot.buildUpon().setPlayWhenReady(loadTransferState.getPlayWhenReady()).build();
+    return snapshot
+        .buildUpon()
+        .setPlayWhenReady(loadTransferState.getPlayWhenReady())
+        .setRepeatMode(loadTransferState.getRepeatMode())
+        .build();
   }
 
   private static ReceiverPlaybackState readReceiverPlaybackState(
       @Nullable RemoteMediaClient remoteMediaClient) {
     if (remoteMediaClient == null) {
       return new ReceiverPlaybackState(
-          /* hasActiveMedia= */ false, /* hasQueueEnded= */ false, /* playWhenReady= */ null);
+          /* hasActiveMedia= */ false,
+          /* hasQueueEnded= */ false,
+          /* playWhenReady= */ null,
+          /* repeatMode= */ null);
     }
     boolean hasQueueEnded = CastUtils.hasQueueEnded(remoteMediaClient);
-    boolean hasActiveMedia = !hasQueueEnded && remoteMediaClient.getMediaStatus() != null;
+    @Nullable MediaStatus mediaStatus = remoteMediaClient.getMediaStatus();
+    boolean hasActiveMedia = !hasQueueEnded && mediaStatus != null;
     @Nullable Boolean playWhenReady = null;
-    if (hasActiveMedia && remoteMediaClient.getPlayerState() != MediaStatus.PLAYER_STATE_LOADING) {
+    @Player.RepeatMode
+    @Nullable Integer repeatMode = null;
+    if (!hasQueueEnded
+        && mediaStatus != null
+        && remoteMediaClient.getPlayerState() != MediaStatus.PLAYER_STATE_LOADING) {
       playWhenReady = !remoteMediaClient.isPaused();
+      repeatMode = fetchReceiverRepeatMode(mediaStatus);
     }
-    return new ReceiverPlaybackState(hasActiveMedia, hasQueueEnded, playWhenReady);
+    return new ReceiverPlaybackState(hasActiveMedia, hasQueueEnded, playWhenReady, repeatMode);
+  }
+
+  private static @Player.RepeatMode int fetchReceiverRepeatMode(MediaStatus mediaStatus) {
+    int queueRepeatMode = mediaStatus.getQueueRepeatMode();
+    switch (queueRepeatMode) {
+      case MediaStatus.REPEAT_MODE_REPEAT_SINGLE:
+        return Player.REPEAT_MODE_ONE;
+      case MediaStatus.REPEAT_MODE_REPEAT_ALL:
+      case MediaStatus.REPEAT_MODE_REPEAT_ALL_AND_SHUFFLE:
+        return Player.REPEAT_MODE_ALL;
+      case MediaStatus.REPEAT_MODE_REPEAT_OFF:
+        return Player.REPEAT_MODE_OFF;
+      default:
+        throw new IllegalStateException("Unexpected Cast queue repeat mode: " + queueRepeatMode);
+    }
   }
 
   private static int fetchReceiverWindowIndex(
@@ -572,11 +618,22 @@ import org.jspecify.annotations.Nullable;
      */
     public final @Nullable Boolean playWhenReady;
 
+    /**
+     * Receiver-reported {@link Player.RepeatMode}, or {@code null} when unavailable or unreliable
+     * (for example, when there is no active media session or while the receiver is in {@link
+     * MediaStatus#PLAYER_STATE_LOADING}).
+     */
+    public final @Player.RepeatMode @Nullable Integer repeatMode;
+
     private ReceiverPlaybackState(
-        boolean hasActiveMedia, boolean hasQueueEnded, @Nullable Boolean playWhenReady) {
+        boolean hasActiveMedia,
+        boolean hasQueueEnded,
+        @Nullable Boolean playWhenReady,
+        @Player.RepeatMode @Nullable Integer repeatMode) {
       this.hasActiveMedia = hasActiveMedia;
       this.hasQueueEnded = hasQueueEnded;
       this.playWhenReady = playWhenReady;
+      this.repeatMode = repeatMode;
     }
   }
 }

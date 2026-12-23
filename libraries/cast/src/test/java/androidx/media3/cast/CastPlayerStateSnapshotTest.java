@@ -23,6 +23,7 @@ import androidx.media3.cast.CastTimeline.ItemData;
 import androidx.media3.cast.CastTimeline.ItemUid;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
+import androidx.media3.common.Player;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
@@ -42,6 +43,7 @@ public final class CastPlayerStateSnapshotTest {
     assertThat(defaultSnapshot.currentWindowIndex).isEqualTo(0);
     assertThat(defaultSnapshot.maskedPositionMs).isEqualTo(C.TIME_UNSET);
     assertThat(defaultSnapshot.playWhenReady).isFalse();
+    assertThat(defaultSnapshot.repeatMode).isEqualTo(Player.REPEAT_MODE_OFF);
   }
 
   @Test
@@ -53,6 +55,7 @@ public final class CastPlayerStateSnapshotTest {
             .setCurrentWindowIndex(1)
             .setMaskedPositionMs(5_000L)
             .setPlayWhenReady(true)
+            .setRepeatMode(Player.REPEAT_MODE_ALL)
             .build();
 
     CastPlayerStateSnapshot updated = original.buildUpon().setMaskedPositionMs(10_000L).build();
@@ -61,6 +64,7 @@ public final class CastPlayerStateSnapshotTest {
     assertThat(updated.currentWindowIndex).isEqualTo(1);
     assertThat(updated.maskedPositionMs).isEqualTo(10_000L);
     assertThat(updated.playWhenReady).isTrue();
+    assertThat(updated.repeatMode).isEqualTo(Player.REPEAT_MODE_ALL);
     assertThat(original.maskedPositionMs).isEqualTo(5_000L);
   }
 
@@ -102,6 +106,7 @@ public final class CastPlayerStateSnapshotTest {
             .setCurrentWindowIndex(1)
             .setMaskedPositionMs(5_000L)
             .setPlayWhenReady(true)
+            .setRepeatMode(Player.REPEAT_MODE_ALL)
             .build();
     CastPlayerStateSnapshot copy = base.buildUpon().build();
     CastPlayerStateSnapshot differentTimeline = base.buildUpon().setTimeline(timeline2).build();
@@ -110,6 +115,8 @@ public final class CastPlayerStateSnapshotTest {
         base.buildUpon().setMaskedPositionMs(9_000L).build();
     CastPlayerStateSnapshot differentPlayWhenReady =
         base.buildUpon().setPlayWhenReady(false).build();
+    CastPlayerStateSnapshot differentRepeatMode =
+        base.buildUpon().setRepeatMode(Player.REPEAT_MODE_ONE).build();
 
     assertThat(base).isEqualTo(copy);
     assertThat(base.hashCode()).isEqualTo(copy.hashCode());
@@ -117,6 +124,7 @@ public final class CastPlayerStateSnapshotTest {
     assertThat(base).isNotEqualTo(differentWindow);
     assertThat(base).isNotEqualTo(differentPosition);
     assertThat(base).isNotEqualTo(differentPlayWhenReady);
+    assertThat(base).isNotEqualTo(differentRepeatMode);
   }
 
   private static CastTimeline createTimeline(String... mediaIds) {
