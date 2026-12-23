@@ -117,12 +117,19 @@ internal abstract class DackkaDocsTask : DefaultTask() {
     configFile.writeText(JsonOutput.toJson(dokkaConfig))
 
     val rawLogFile = File(temporaryDir, "dackka-raw.log")
+    // TODO(b/599852730): Remove once dokka-devsite-plugin resolves the Kotlin version skew.
+    // dokka-cli and analysis-kotlin-symbols bundle an older unshaded kotlin-stdlib that would
+    // shadow dokka-devsite-plugin's newer kotlin-stdlib/kotlin-reflect if placed earlier.
+    val (kotlinRuntimeJars, otherDackkaJars) =
+      dackkaClasspath.files.partition {
+        it.name.startsWith("kotlin-stdlib") || it.name.startsWith("kotlin-reflect")
+      }
     val exitValue =
       rawLogFile.outputStream().use { fileOut ->
         execOperations
           .javaexec {
             mainClass.set("org.jetbrains.dokka.MainKt")
-            classpath(dackkaClasspath)
+            classpath(kotlinRuntimeJars, otherDackkaJars)
             args(configFile.absolutePath, "-loggingLevel", "WARN")
             jvmArgs("-Xmx4g")
             standardOutput = fileOut
