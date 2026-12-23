@@ -239,6 +239,9 @@
     *   Matroska: Add support for WebVTT subtitle and caption tracks
         (`D_WEBVTT/SUBTITLES` and `D_WEBVTT/CAPTIONS`) in WebM files
         ([#3594](https://github.com/androidx/media/pull/3594)).
+    *   MPEG-TS: Read the DVB supplementary audio descriptor, so audio
+        description and clean audio tracks get the right role flags and language
+        ([#3574](https://github.com/androidx/media/issues/3574)).
 *   Inspector:
     *   Fix `MediaExtractorCompat.setDataSource()` to throw `IOException`
         instead of `IllegalStateException` when a data source has already been
