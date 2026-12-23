@@ -20,6 +20,7 @@ import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.primitives.Ints.max;
 
 import androidx.media3.common.C;
+import androidx.media3.common.ColorInfo;
 import androidx.media3.common.Format;
 import androidx.media3.transformer.VideoEncoderSettings;
 import com.google.common.base.MoreObjects;
@@ -108,6 +109,7 @@ import org.jspecify.annotations.Nullable;
             .setHeight(constraints.height)
             .setFrameRate((float) constraints.frameRate)
             .setAverageBitrate(averageBitrate)
+            .setColorInfo(constraints.colorInfo)
             .build();
     // Carry over every setting of the matched configuration, overriding only those that the
     // caller's constraints dictate.
@@ -141,7 +143,9 @@ import org.jspecify.annotations.Nullable;
 
   /**
    * Calculates "match" scores for each of the dataset's known configurations from the provided
-   * configuration. Scores start at 0 and are decremented for every field that does not match.
+   * configuration. Configurations with incompatible {@link Format#colorInfo} receive {@link
+   * #NO_MATCH}; otherwise, scores start at 0 and are decremented for every field that does not
+   * match.
    *
    * <p>Thus, a score of 0 indicates a perfect match, -1 an off-by-one match, etc.
    *
@@ -151,6 +155,11 @@ import org.jspecify.annotations.Nullable;
     int[] matchScores = new int[configModels.size()];
     for (int i = 0; i < configModels.size(); i++) {
       EncoderConfigModel currentConfig = cfgModel(i);
+
+      if (!matchesColorInfo(currentConfig.config.format.colorInfo, searchConfig.format.colorInfo)) {
+        matchScores[i] = NO_MATCH;
+        continue;
+      }
 
       // Match codec based on MIME
       if (!Objects.equals(
@@ -309,22 +318,11 @@ import org.jspecify.annotations.Nullable;
   private int[] calculateMatchScoresForConstraints(VideoEncoderConstraints constraints) {
     int[] matchScores = new int[this.configModels.size()];
 
-    // Filter codecs first -- looking by MIME type.
     for (int i = 0; i < this.configModels.size(); i++) {
-      @C.VideoCodecFlags int identifiedCodec = cfgModel(i).videoCodec();
-      if ((constraints.allowedCodecs & identifiedCodec) == 0) {
-        matchScores[i] = NO_MATCH;
-      }
-    }
-
-    // Filter based on b-frame options.
-    for (int i = 0; i < this.configModels.size(); i++) {
-      if (matchScores[i] == NO_MATCH) {
-        continue;
-      }
-
-      int currNumBFrames = cfgModel(i).maxBFrames();
-      if (currNumBFrames > 0 && !constraints.bFramesAllowed) {
+      EncoderConfigModel model = cfgModel(i);
+      if ((constraints.allowedCodecs & model.videoCodec()) == 0
+          || (model.maxBFrames() > 0 && !constraints.bFramesAllowed)
+          || !matchesColorInfo(model.config.format.colorInfo, constraints.colorInfo)) {
         matchScores[i] = NO_MATCH;
       }
     }
@@ -351,6 +349,25 @@ import org.jspecify.annotations.Nullable;
   private int cfgModelPrecedence(int index) {
     return 4 * this.configModels.asList().get(index).videoCodec()
         + this.configModels.asList().get(index).maxBFrames();
+  }
+
+  private static boolean matchesColorInfo(
+      @Nullable ColorInfo modelColorInfo, @Nullable ColorInfo requestedColorInfo) {
+    ColorInfo model = MoreObjects.firstNonNull(modelColorInfo, ColorInfo.SDR_BT709_LIMITED);
+    ColorInfo requested = MoreObjects.firstNonNull(requestedColorInfo, ColorInfo.SDR_BT709_LIMITED);
+    if (resolveOrDefault(model.colorTransfer, C.COLOR_TRANSFER_SDR)
+        != resolveOrDefault(requested.colorTransfer, C.COLOR_TRANSFER_SDR)) {
+      return false;
+    }
+    int defaultBitdepth = ColorInfo.isTransferHdr(model) ? 10 : 8;
+    return resolveOrDefault(model.lumaBitdepth, defaultBitdepth)
+            == resolveOrDefault(requested.lumaBitdepth, defaultBitdepth)
+        && resolveOrDefault(model.chromaBitdepth, defaultBitdepth)
+            == resolveOrDefault(requested.chromaBitdepth, defaultBitdepth);
+  }
+
+  private static int resolveOrDefault(int value, int defaultValue) {
+    return value != Format.NO_VALUE ? value : defaultValue;
   }
 
   @Override
