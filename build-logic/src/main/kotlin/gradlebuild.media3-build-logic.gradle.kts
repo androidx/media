@@ -16,6 +16,7 @@ import androidx.media3.buildlogic.DackkaDocsTask
 import androidx.media3.buildlogic.Media3Modules
 import androidx.media3.buildlogic.ValidateDocsWarningsTask
 import com.android.build.api.variant.LibraryAndroidComponentsExtension
+import java.util.concurrent.Callable
 import org.gradle.api.artifacts.VersionCatalog
 import org.gradle.api.artifacts.VersionCatalogsExtension
 import org.gradle.api.artifacts.component.ModuleComponentIdentifier
@@ -90,12 +91,29 @@ subprojects {
   }
 }
 
-tasks.register<ValidateDocsWarningsTask>("validateDocsWarnings") {
+private val validateDocsWarningsTask =
+  tasks.register<ValidateDocsWarningsTask>("validateDocsWarnings") {
+    group = "verification"
+    description = "Validates that Dackka emitted no unexpected warnings."
+    logFile.set(docsTask.flatMap { it.logFile })
+    baselineFile.set(mediaRoot.resolve("gradle/dackka-warnings-baseline.txt"))
+    stampFile.set(layout.buildDirectory.file("docs/validate-warnings.stamp"))
+  }
+
+tasks.register("staticChecks") {
   group = "verification"
-  description = "Validates that Dackka emitted no unexpected warnings."
-  logFile.set(docsTask.flatMap { it.logFile })
-  baselineFile.set(mediaRoot.resolve("gradle/dackka-warnings-baseline.txt"))
-  stampFile.set(layout.buildDirectory.file("docs/validate-warnings.stamp"))
+  description =
+    "Runs all repository static verification checks (lint, nullnessCheck, validateDocsWarnings)."
+  dependsOn(validateDocsWarningsTask)
+  dependsOn(
+    Callable {
+      subprojects.flatMap { subproject ->
+        subproject.tasks.names
+          .filter { it == "lint" || it.startsWith("nullnessCheck") }
+          .map { subproject.tasks.named(it) }
+      }
+    }
+  )
 }
 
 dependencies { dackkaClasspathConfig(libs.findLibrary("dokka-devsite-plugin").get()) }
