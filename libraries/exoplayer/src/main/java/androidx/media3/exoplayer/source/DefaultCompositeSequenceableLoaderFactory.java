@@ -30,13 +30,6 @@ public final class DefaultCompositeSequenceableLoaderFactory
     return new CompositeSequenceableLoader(ImmutableList.of(), ImmutableList.of());
   }
 
-  @Deprecated
-  @Override
-  @SuppressWarnings("deprecation") // Calling deprecated constructor
-  public SequenceableLoader createCompositeSequenceableLoader(SequenceableLoader... loaders) {
-    return new CompositeSequenceableLoader(loaders);
-  }
-
   @Override
   public SequenceableLoader create(
       List<? extends SequenceableLoader> loaders,
