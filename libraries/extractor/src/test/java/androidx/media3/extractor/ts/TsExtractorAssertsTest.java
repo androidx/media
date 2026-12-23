@@ -53,9 +53,9 @@ import org.robolectric.ParameterizedRobolectricTestRunner;
 import org.robolectric.ParameterizedRobolectricTestRunner.Parameter;
 import org.robolectric.ParameterizedRobolectricTestRunner.Parameters;
 
-/** Unit test for {@link TsExtractor}. */
+/** Tests for {@link TsExtractor} using {@link ExtractorAsserts}. */
 @RunWith(ParameterizedRobolectricTestRunner.class)
-public final class TsExtractorTest {
+public final class TsExtractorAssertsTest {
 
   @Parameters(name = "{0},subtitlesParsedDuringExtraction={1}")
   public static List<Object[]> params() {
