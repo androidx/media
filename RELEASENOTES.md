@@ -3,6 +3,14 @@
 ### Unreleased changes
 
 *   Common Library:
+    *   Add `CommandCheckingForwardingPlayer`, a `ForwardingPlayer` subclass
+        that throws `IllegalStateException` when a method is called without its
+        required `Player.Command` available (including `COMMAND_GET_*` getters
+        and distinguishing `COMMAND_SET_MEDIA_ITEM` from
+        `COMMAND_CHANGE_MEDIA_ITEMS`).
+    *   Remove `SimpleBasePlayer.setThrowWhenCommandUnavailable(boolean)`. Wrap
+        the `Player` in `CommandCheckingForwardingPlayer` instead to enforce
+        command availability for external callers.
     *   Validate RFC 3986 URI scheme syntax in `UriUtil.isAbsolute()` and
         `UriUtil.resolve()`, so relative references with colons that do not
         start with a valid scheme (such as `2026-12-02T15:35:47.ts`) are no
@@ -25,6 +33,12 @@
         from the pool if a suspended `acquire()` is cancelled before resuming.
         Also prevent `acquire()` from returning an already-released player if
         `release()` is called before it resumes.
+    *   Fix `IllegalArgumentException`s in `AdPlaybackState` and
+        `AdPlaybackState.AdGroup` when skipping an ad group with an unset ad
+        count via `withSkippedAdGroup()` or `withAllAdsSkipped()` after setting
+        per-ad metadata (such as `SkipInfo`, a `MediaItem`, or an ad state), or
+        when setting an ad ID via `withAdId()` at an index beyond the current ad
+        count (for example, before calling `withAdCount()`).
 *   ExoPlayer:
     *   Add support for dynamic scheduling in `TextRenderer` to better align
         scheduling work and CPU wake-cycles to when `CuesWithTiming` subtitle
@@ -163,6 +177,9 @@
         ([#3571](https://github.com/androidx/media/issues/3571)).
     *   Add `Mp3Extractor.FLAG_READ_TRAILING_METADATA` to exclude ID3v1 and
         APEv2 tags from the initial duration estimate.
+    *   MP4: Add support for QuickTime `in24`, `in32`, `fl32`, and `fl64` PCM
+        audio sample entries
+        ([#3599](https://github.com/androidx/media/issues/3599)).
     *   MP4: Fix `IllegalArgumentException` and prevent reading past box
         boundaries when parsing empty or truncated `chpl` chapter boxes
         ([#3632](https://github.com/androidx/media/issues/3632)).
@@ -174,6 +191,12 @@
         `FragmentedMp4Extractor` against the enclosing container (and for `long`
         overflow) before allocating box buffers, throwing a `ParserException` on
         malformed containers.
+    *   MP4: Validate entry counts, child box sizes, and inner variable-length
+        fields (`mdta`, `stsd`, `elst`, `iacb`, `esds`, and child box loops)
+        before allocating in `BoxParser` and `MetadataUtil`, and guard `elst`
+        edited sample count accumulation against negative spans and integer
+        overflow. Malformed `mdta` metadata boxes are skipped rather than
+        failing playback.
     *   MP4: Fix gapless audio playback for tracks whose `elst` edit list
         duration rounds slightly past the track duration due to a coarser `mvhd`
         movie timescale (for example, 1000 Hz), which previously caused leading
@@ -349,6 +372,12 @@
         same `DataSource` instance reuse a previously resolved redirected URI,
         clearing the cached URI on failure so subsequent retries use the
         original URI.
+    *   Throw `HttpDataSourceException` with
+        `ERROR_CODE_IO_NETWORK_CONNECTION_FAILED` from `HttpDataSource`
+        implementations when a response ends before delivering the bytes
+        declared by its `Content-Length` header. This is guarded by
+        `Flags.FLAG_THROW_ON_UNEXPECTED_END_OF_INPUT_IN_HTTP_DATA_SOURCE`, which
+        is enabled in canary mode.
     *   Allow concurrent reads from the same or duplicated `FileDescriptor` in
         `FileDescriptorDataSource`, fixing data corruption when multiple
         `MediaExtractorCompat` instances read interleaved from a shared
@@ -545,6 +574,10 @@
         SDP `fmtp` parameter sets include leading Annex B start codes or an
         invalid `profile-level-id`
         ([#3639](https://github.com/androidx/media/issues/3639)).
+    *   Fix `ParserException` (`Malformed SDP line: s=`) when the session
+        description has `s= ` (a single space) as the session name, which some
+        servers such as MediaMTX send for streams without a name
+        ([#3585](https://github.com/androidx/media/pull/3585)).
 *   Decoder extensions (FFmpeg, VP9, AV1, etc.):
     *   AV1 extension: Fix a native memory leak of one decoded frame each time
         `Libdav1dVideoRenderer` releases its decoder in surface output mode.
@@ -575,6 +608,9 @@
 *   Test Utilities:
     *   Add `HttpDataSourceContractTest` extending `DataSourceContractTest` with
         HTTP-specific contract tests for `HttpDataSource` implementations.
+    *   Update `FakePlayer` to extend `ForwardingPlayer` instead of
+        `SimpleBasePlayer`, delegating `throwWhenCommandUnavailable = true`
+        enforcement to `CommandCheckingForwardingPlayer`.
 *   Demo app:
 *   Remove deprecated symbols:
     *   Remove `AdPlaybackState.withAvailableAdUri(int, int, Uri)`. Use

@@ -36,6 +36,7 @@ import static androidx.media3.test.utils.robolectric.TestPlayerRunHelper.advance
 import static androidx.media3.test.utils.robolectric.TestPlayerRunHelper.play;
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
+import static com.google.common.base.Preconditions.checkState;
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
@@ -111,6 +112,7 @@ import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.collect.ImmutableList;
 import com.google.common.util.concurrent.ListenableFuture;
+import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -6625,6 +6627,399 @@ public class HlsInterstitialsAdsLoaderTest {
   }
 
   @Test
+  public void setWithSkippedAdGroup_invalidAdGroupIndex_throwsIllegalArgumentException()
+      throws Exception {
+    // Use a resumption state to exercise a non-zero removedAdGroupCount.
+    AdPlaybackState resumptionState =
+        new AdPlaybackState("adsId", /* adGroupTimesUs...= */ 2_000_000L, 10_000_000L)
+            .withRemovedAdGroupCount(1);
+    adsLoader.addAdResumptionState("adsId", resumptionState);
+    preparePlayer(createVodContentTimeline(contentMediaItem, midrollPlaylist()));
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> adsLoader.setWithSkippedAdGroup(/* adGroupIndex= */ -1));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> adsLoader.setWithSkippedAdGroup(/* adGroupIndex= */ 0));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> adsLoader.setWithSkippedAdGroup(/* adGroupIndex= */ 2));
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            adsLoader.setWithSkippedAdGroup(
+                /* adGroupIndex= */ -1, /* contentResumeOffsetUs= */ 0));
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            adsLoader.setWithSkippedAdGroup(/* adGroupIndex= */ 0, /* contentResumeOffsetUs= */ 0));
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            adsLoader.setWithSkippedAdGroup(/* adGroupIndex= */ 2, /* contentResumeOffsetUs= */ 0));
+  }
+
+  @Test
+  public void setWithSkippedAdGroup_livePostrollPlaceholder_throwsIllegalArgumentException()
+      throws Exception {
+    // Include one interstitial at index 0 so the live postroll placeholder is at non-zero index 1.
+    String livePlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:6\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2020-01-02T21:55:40.000Z\n"
+            + "#EXT-X-DATERANGE:ID=\"ad\",CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2020-01-02T21:55:46.000Z\","
+            + "X-ASSET-URI=\"http://example.com/ad.m3u8\"\n"
+            + "#EXTINF:6,\nmain1.ts\n"
+            + "#EXTINF:6,\nmain2.ts\n";
+    prepareLivePlayer(livePlaylist);
+    checkState(
+        getAdPlaybackState(player, /* periodIndex= */ 0)
+            .isLivePostrollPlaceholder(/* adGroupIndex= */ 1));
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> adsLoader.setWithSkippedAdGroup(/* adGroupIndex= */ 1));
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            adsLoader.setWithSkippedAdGroup(/* adGroupIndex= */ 1, /* contentResumeOffsetUs= */ 0));
+    assertThat(getAdPlaybackState(player, /* periodIndex= */ 0).endsWithLivePostrollPlaceHolder())
+        .isTrue();
+  }
+
+  @Test
+  public void setWithSkippedAd_invalidAdGroupOrAdIndex_throwsIllegalArgumentException()
+      throws Exception {
+    // Use a resumption state to exercise a non-zero removedAdGroupCount.
+    AdPlaybackState resumptionState =
+        new AdPlaybackState("adsId", /* adGroupTimesUs...= */ 2_000_000L, 10_000_000L)
+            .withRemovedAdGroupCount(1)
+            .withAdCount(/* adGroupIndex= */ 1, /* adCount= */ 1)
+            .withAvailableAdMediaItem(
+                /* adGroupIndex= */ 1,
+                /* adIndexInAdGroup= */ 0,
+                MediaItem.fromUri("http://example.com/ad1.m3u8"));
+    adsLoader.addAdResumptionState("adsId", resumptionState);
+    preparePlayer(createVodContentTimeline(contentMediaItem, midrollPlaylist()));
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> adsLoader.setWithSkippedAd(/* adGroupIndex= */ -1, /* adIndexInAdGroup= */ 0));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> adsLoader.setWithSkippedAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> adsLoader.setWithSkippedAd(/* adGroupIndex= */ 2, /* adIndexInAdGroup= */ 0));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> adsLoader.setWithSkippedAd(/* adGroupIndex= */ 1, /* adIndexInAdGroup= */ -1));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> adsLoader.setWithSkippedAd(/* adGroupIndex= */ 1, /* adIndexInAdGroup= */ 1));
+  }
+
+  @Test
+  public void setWithSkippedAd_livePostrollPlaceholder_throwsIllegalArgumentException()
+      throws Exception {
+    // Include one interstitial at index 0 so the live postroll placeholder is at non-zero index 1.
+    String livePlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:6\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2020-01-02T21:55:40.000Z\n"
+            + "#EXT-X-DATERANGE:ID=\"ad\",CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2020-01-02T21:55:46.000Z\","
+            + "X-ASSET-URI=\"http://example.com/ad.m3u8\"\n"
+            + "#EXTINF:6,\nmain1.ts\n"
+            + "#EXTINF:6,\nmain2.ts\n";
+    prepareLivePlayer(livePlaylist);
+    checkState(
+        getAdPlaybackState(player, /* periodIndex= */ 0)
+            .isLivePostrollPlaceholder(/* adGroupIndex= */ 1));
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> adsLoader.setWithSkippedAd(/* adGroupIndex= */ 1, /* adIndexInAdGroup= */ 0));
+    // Placeholder count is C.LENGTH_UNSET (-1), so -2 tests an ad index strictly below count.
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> adsLoader.setWithSkippedAd(/* adGroupIndex= */ 1, /* adIndexInAdGroup= */ -2));
+  }
+
+  @Test
+  public void setWithAvailableAdMediaItem_invalidAdGroupOrAdIndex_throwsIllegalArgumentException()
+      throws Exception {
+    // Use a resumption state to exercise a non-zero removedAdGroupCount.
+    AdPlaybackState resumptionState =
+        new AdPlaybackState("adsId", /* adGroupTimesUs...= */ 2_000_000L, 10_000_000L)
+            .withRemovedAdGroupCount(1)
+            .withAdCount(/* adGroupIndex= */ 1, /* adCount= */ 1)
+            .withAvailableAdMediaItem(
+                /* adGroupIndex= */ 1,
+                /* adIndexInAdGroup= */ 0,
+                MediaItem.fromUri("http://example.com/ad1.m3u8"));
+    adsLoader.addAdResumptionState("adsId", resumptionState);
+    preparePlayer(createVodContentTimeline(contentMediaItem, midrollPlaylist()));
+    MediaItem adMediaItem = MediaItem.fromUri("http://example.com/ad2.m3u8");
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            adsLoader.setWithAvailableAdMediaItem(
+                /* adGroupIndex= */ -1, /* adIndexInAdGroup= */ 0, adMediaItem));
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            adsLoader.setWithAvailableAdMediaItem(
+                /* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0, adMediaItem));
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            adsLoader.setWithAvailableAdMediaItem(
+                /* adGroupIndex= */ 2, /* adIndexInAdGroup= */ 0, adMediaItem));
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            adsLoader.setWithAvailableAdMediaItem(
+                /* adGroupIndex= */ 1, /* adIndexInAdGroup= */ -1, adMediaItem));
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            adsLoader.setWithAvailableAdMediaItem(
+                /* adGroupIndex= */ 1, /* adIndexInAdGroup= */ 1, adMediaItem));
+  }
+
+  @Test
+  public void setWithAvailableAdMediaItem_livePostrollPlaceholder_throwsIllegalArgumentException()
+      throws Exception {
+    // Include one interstitial at index 0 so the live postroll placeholder is at non-zero index 1.
+    String livePlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:6\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2020-01-02T21:55:40.000Z\n"
+            + "#EXT-X-DATERANGE:ID=\"ad\",CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2020-01-02T21:55:46.000Z\","
+            + "X-ASSET-URI=\"http://example.com/ad.m3u8\"\n"
+            + "#EXTINF:6,\nmain1.ts\n"
+            + "#EXTINF:6,\nmain2.ts\n";
+    prepareLivePlayer(livePlaylist);
+    MediaItem adMediaItem = MediaItem.fromUri("http://example.com/ad2.m3u8");
+    checkState(
+        getAdPlaybackState(player, /* periodIndex= */ 0)
+            .isLivePostrollPlaceholder(/* adGroupIndex= */ 1));
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            adsLoader.setWithAvailableAdMediaItem(
+                /* adGroupIndex= */ 1, /* adIndexInAdGroup= */ 0, adMediaItem));
+    // Placeholder count is C.LENGTH_UNSET (-1), so -2 tests an ad index strictly below count.
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            adsLoader.setWithAvailableAdMediaItem(
+                /* adGroupIndex= */ 1, /* adIndexInAdGroup= */ -2, adMediaItem));
+  }
+
+  @Test
+  public void setWithAvailableAdGroup_invalidAdGroupIndex_throwsIllegalArgumentException()
+      throws Exception {
+    // Use a resumption state to exercise a non-zero removedAdGroupCount.
+    AdPlaybackState resumptionState =
+        new AdPlaybackState("adsId", /* adGroupTimesUs...= */ 2_000_000L, 10_000_000L)
+            .withRemovedAdGroupCount(1);
+    adsLoader.addAdResumptionState("adsId", resumptionState);
+    preparePlayer(createVodContentTimeline(contentMediaItem, midrollPlaylist()));
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> adsLoader.setWithAvailableAdGroup(/* adGroupIndex= */ -1));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> adsLoader.setWithAvailableAdGroup(/* adGroupIndex= */ 0));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> adsLoader.setWithAvailableAdGroup(/* adGroupIndex= */ 2));
+  }
+
+  @Test
+  public void setWithAvailableAdGroup_livePostrollPlaceholder_throwsIllegalArgumentException()
+      throws Exception {
+    // Include one interstitial at index 0 so the live postroll placeholder is at non-zero index 1.
+    String livePlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:6\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2020-01-02T21:55:40.000Z\n"
+            + "#EXT-X-DATERANGE:ID=\"ad\",CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2020-01-02T21:55:46.000Z\","
+            + "X-ASSET-URI=\"http://example.com/ad.m3u8\"\n"
+            + "#EXTINF:6,\nmain1.ts\n"
+            + "#EXTINF:6,\nmain2.ts\n";
+    prepareLivePlayer(livePlaylist);
+    checkState(
+        getAdPlaybackState(player, /* periodIndex= */ 0)
+            .isLivePostrollPlaceholder(/* adGroupIndex= */ 1));
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> adsLoader.setWithAvailableAdGroup(/* adGroupIndex= */ 1));
+  }
+
+  @Test
+  public void setWithAssetListReset_invalidAdGroupIndex_returnsFalse() throws Exception {
+    // Use a resumption state to exercise a non-zero removedAdGroupCount.
+    AdPlaybackState resumptionState =
+        new AdPlaybackState("adsId", /* adGroupTimesUs...= */ 2_000_000L, 10_000_000L)
+            .withRemovedAdGroupCount(1);
+    adsLoader.addAdResumptionState("adsId", resumptionState);
+    preparePlayer(createVodContentTimeline(contentMediaItem, midrollPlaylist()));
+
+    boolean negativeResult = adsLoader.setWithAssetListReset("adsId", /* adGroupIndex= */ -1);
+    boolean removedResult = adsLoader.setWithAssetListReset("adsId", /* adGroupIndex= */ 0);
+    boolean outOfBoundsResult = adsLoader.setWithAssetListReset("adsId", /* adGroupIndex= */ 2);
+    ListenableFuture<Boolean> asyncRemovedResult =
+        adsLoader.setWithAssetListResetAsync("adsId", /* adGroupIndex= */ 0);
+    runMainLooperUntil(asyncRemovedResult::isDone, TIMEOUT_MS, Clock.DEFAULT);
+
+    assertThat(negativeResult).isFalse();
+    assertThat(removedResult).isFalse();
+    assertThat(outOfBoundsResult).isFalse();
+    assertThat(asyncRemovedResult.get()).isFalse();
+  }
+
+  @Test
+  public void setWithAssetListReset_livePostrollPlaceholder_returnsFalse() throws Exception {
+    // Include one interstitial at index 0 so the live postroll placeholder is at non-zero index 1.
+    String livePlaylist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:6\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2020-01-02T21:55:40.000Z\n"
+            + "#EXT-X-DATERANGE:ID=\"ad\",CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2020-01-02T21:55:46.000Z\","
+            + "X-ASSET-URI=\"http://example.com/ad.m3u8\"\n"
+            + "#EXTINF:6,\nmain1.ts\n"
+            + "#EXTINF:6,\nmain2.ts\n";
+    prepareLivePlayer(livePlaylist);
+    checkState(
+        getAdPlaybackState(player, /* periodIndex= */ 0)
+            .isLivePostrollPlaceholder(/* adGroupIndex= */ 1));
+
+    boolean syncResult = adsLoader.setWithAssetListReset("adsId", /* adGroupIndex= */ 1);
+    ListenableFuture<Boolean> asyncResult =
+        adsLoader.setWithAssetListResetAsync("adsId", /* adGroupIndex= */ 1);
+    runMainLooperUntil(asyncResult::isDone, TIMEOUT_MS, Clock.DEFAULT);
+
+    assertThat(syncResult).isFalse();
+    assertThat(asyncResult.get()).isFalse();
+    assertThat(getAdPlaybackState(player, /* periodIndex= */ 0).endsWithLivePostrollPlaceHolder())
+        .isTrue();
+  }
+
+  @Test
+  public void setWithSkippedAdGroup_timeUnset_preservesResumeOffsetAndPendingSnapIn()
+      throws Exception {
+    String playlist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:6\n"
+            + "#EXT-X-DATERANGE:ID=\"ad\",CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2020-01-02T21:55:46.000Z\",DURATION=10,X-SNAP=\"IN\","
+            + "X-ASSET-URI=\"http://example.com/ad.m3u8\"\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2020-01-02T21:55:40.000Z\n"
+            + "#EXTINF:6,\nmain1.ts\n"
+            + "#EXTINF:6,\nmain2.ts\n";
+    FakeHlsMediaSource contentMediaSource = prepareLivePlayer(playlist);
+    checkState(
+        getAdPlaybackState(player, /* periodIndex= */ 0).getAdGroup(0).contentResumeOffsetUs
+            == 10_000_000);
+
+    adsLoader.setWithSkippedAdGroup(
+        /* adGroupIndex= */ 0, /* contentResumeOffsetUs= */ C.TIME_UNSET);
+    advance(player).untilTimelineChanges();
+    AdPlaybackState.AdGroup adGroupAfterSkip =
+        getAdPlaybackState(player, /* periodIndex= */ 0).getAdGroup(0);
+    // Appending main3.ts extends the playlist to 18s, resolving the pending snap-in from 16s
+    // (6s + 10s) to the 18s segment boundary and updating the resume offset to 12s (18s - 6s).
+    contentMediaSource.setNewSourceInfo(
+        createLiveContentTimeline(
+            contentMediaItem,
+            playlist + "#EXTINF:6,\nmain3.ts\n",
+            /* windowPositionInPeriodUs= */ 0L,
+            /* defaultPositionUs= */ 0L));
+    advance(player).untilTimelineChanges();
+
+    assertThat(adGroupAfterSkip.states).asList().containsExactly(AD_STATE_SKIPPED);
+    assertThat(adGroupAfterSkip.contentResumeOffsetUs).isEqualTo(10_000_000);
+    AdPlaybackState.AdGroup adGroupAfterUpdate =
+        getAdPlaybackState(player, /* periodIndex= */ 0).getAdGroup(0);
+    assertThat(adGroupAfterUpdate.states).asList().containsExactly(AD_STATE_SKIPPED);
+    assertThat(adGroupAfterUpdate.contentResumeOffsetUs).isEqualTo(12_000_000);
+  }
+
+  @Test
+  public void setWithSkippedAdGroup_withoutOffset_preservesResumeOffsetAndPendingSnapIn()
+      throws Exception {
+    String playlist =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:6\n"
+            + "#EXT-X-DATERANGE:ID=\"ad\",CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2020-01-02T21:55:46.000Z\",DURATION=10,X-SNAP=\"IN\","
+            + "X-ASSET-URI=\"http://example.com/ad.m3u8\"\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2020-01-02T21:55:40.000Z\n"
+            + "#EXTINF:6,\nmain1.ts\n"
+            + "#EXTINF:6,\nmain2.ts\n";
+    FakeHlsMediaSource contentMediaSource = prepareLivePlayer(playlist);
+    checkState(
+        getAdPlaybackState(player, /* periodIndex= */ 0).getAdGroup(0).contentResumeOffsetUs
+            == 10_000_000);
+
+    adsLoader.setWithSkippedAdGroup(/* adGroupIndex= */ 0);
+    advance(player).untilTimelineChanges();
+    AdPlaybackState.AdGroup adGroupAfterSkip =
+        getAdPlaybackState(player, /* periodIndex= */ 0).getAdGroup(0);
+    // Appending main3.ts extends the playlist to 18s, resolving the pending snap-in from 16s
+    // (6s + 10s) to the 18s segment boundary and updating the resume offset to 12s (18s - 6s).
+    contentMediaSource.setNewSourceInfo(
+        createLiveContentTimeline(
+            contentMediaItem,
+            playlist + "#EXTINF:6,\nmain3.ts\n",
+            /* windowPositionInPeriodUs= */ 0L,
+            /* defaultPositionUs= */ 0L));
+    advance(player).untilTimelineChanges();
+
+    assertThat(adGroupAfterSkip.states).asList().containsExactly(AD_STATE_SKIPPED);
+    assertThat(adGroupAfterSkip.contentResumeOffsetUs).isEqualTo(10_000_000);
+    AdPlaybackState.AdGroup adGroupAfterUpdate =
+        getAdPlaybackState(player, /* periodIndex= */ 0).getAdGroup(0);
+    assertThat(adGroupAfterUpdate.states).asList().containsExactly(AD_STATE_SKIPPED);
+    assertThat(adGroupAfterUpdate.contentResumeOffsetUs).isEqualTo(12_000_000);
+  }
+
+  @Test
+  public void setWithSkippedAdGroup_allAdsInErrorState_updatesResumeOffsetAndNotifiesListener()
+      throws Exception {
+    preparePlayerWithMidroll();
+    adsLoader.handlePrepareError(
+        adsMediaSource, /* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0, new IOException());
+    adsLoader.handlePrepareError(
+        adsMediaSource, /* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 1, new IOException());
+    advance(player).untilPendingCommandsAreFullyHandled();
+    checkState(
+        Arrays.equals(
+            getAdPlaybackState(player, /* periodIndex= */ 0).getAdGroup(0).states,
+            new int[] {AD_STATE_ERROR, AD_STATE_ERROR}));
+
+    adsLoader.setWithSkippedAdGroup(/* adGroupIndex= */ 0, /* contentResumeOffsetUs= */ 0);
+    advance(player).untilTimelineChanges();
+
+    AdPlaybackState.AdGroup adGroup =
+        getAdPlaybackState(player, /* periodIndex= */ 0).getAdGroup(0);
+    assertThat(adGroup.states).asList().containsExactly(AD_STATE_ERROR, AD_STATE_ERROR).inOrder();
+    assertThat(adGroup.contentResumeOffsetUs).isEqualTo(0);
+  }
+
+  @Test
   public void setWithSkippedAdGroup_whenContentIsPlaying_adGroupSkippedAndEventListenerNotified()
       throws IOException {
     String playlistString =
@@ -11166,6 +11561,28 @@ public class HlsInterstitialsAdsLoaderTest {
     advance(player).untilState(STATE_READY);
     assertThat(getAdPlaybackState(player, /* periodIndex= */ 0).getAdGroup(0).contentResumeOffsetUs)
         .isEqualTo(26_000_000);
+  }
+
+  @CanIgnoreReturnValue
+  private FakeHlsMediaSource prepareLivePlayer(String playlist) throws Exception {
+    return preparePlayer(
+        createLiveContentTimeline(
+            contentMediaItem,
+            playlist,
+            /* windowPositionInPeriodUs= */ 0L,
+            /* defaultPositionUs= */ 0L));
+  }
+
+  @CanIgnoreReturnValue
+  private FakeHlsMediaSource preparePlayer(Timeline initialTimeline) throws Exception {
+    FakeHlsMediaSource.Factory mediaSourceFactory = new FakeHlsMediaSource.Factory();
+    mediaSourceFactory.setInitialTimeline(contentMediaItem, initialTimeline);
+    player = createPlayer(mediaSourceFactory);
+    adsLoader.setPlayer(player);
+    player.setMediaItem(contentMediaItem);
+    player.prepare();
+    advance(player).untilState(STATE_READY);
+    return mediaSourceFactory.getCreatedSource(contentMediaItem);
   }
 
   private AdPlaybackState callHandleContentTimelineChangedAndCaptureAdPlaybackState(

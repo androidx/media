@@ -791,9 +791,9 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
     checkState(this.player != null);
     AdPlaybackState adPlaybackState = getAdPlaybackState();
     if (adPlaybackState != null) {
-      checkArgument(adGroupIndex < adPlaybackState.adGroupCount);
+      checkArgument(isValidAdGroupIndex(adPlaybackState, adGroupIndex));
       AdGroup adGroup = adPlaybackState.getAdGroup(adGroupIndex);
-      checkArgument(adIndexInAdGroup < adGroup.count);
+      checkArgument(adIndexInAdGroup >= 0 && adIndexInAdGroup < adGroup.count);
       if (adGroup.states[adIndexInAdGroup] == AD_STATE_PLAYED
           || adGroup.states[adIndexInAdGroup] == AD_STATE_ERROR) {
         Log.w(
@@ -847,9 +847,7 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
     checkState(this.player != null);
     AdPlaybackState adPlaybackState = getAdPlaybackState();
     if (adPlaybackState != null) {
-      checkArgument(
-          adGroupIndex >= adPlaybackState.removedAdGroupCount
-              && adGroupIndex < adPlaybackState.adGroupCount);
+      checkArgument(isValidAdGroupIndex(adPlaybackState, adGroupIndex));
       adPlaybackState = adPlaybackState.withSkippedAdGroup(adGroupIndex);
       if (contentResumeOffsetUs != C.TIME_UNSET) {
         HlsAdSession session =
@@ -887,9 +885,9 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
     }
     AdPlaybackState adPlaybackState = getAdPlaybackState();
     if (adPlaybackState != null) {
-      checkArgument(adGroupIndex < adPlaybackState.adGroupCount);
+      checkArgument(isValidAdGroupIndex(adPlaybackState, adGroupIndex));
       AdGroup adGroup = adPlaybackState.getAdGroup(adGroupIndex);
-      checkArgument(adIndexInAdGroup < adGroup.count);
+      checkArgument(adIndexInAdGroup >= 0 && adIndexInAdGroup < adGroup.count);
       if (mediaItem == null) {
         mediaItem = adGroup.mediaItems[adIndexInAdGroup];
         checkState(mediaItem != null);
@@ -917,7 +915,7 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
     checkState(this.player != null);
     AdPlaybackState adPlaybackState = getAdPlaybackState();
     if (adPlaybackState != null) {
-      checkArgument(adGroupIndex < adPlaybackState.adGroupCount);
+      checkArgument(isValidAdGroupIndex(adPlaybackState, adGroupIndex));
       AdGroup adGroup = adPlaybackState.getAdGroup(adGroupIndex);
       for (int adIndexInAdGroup = 0; adIndexInAdGroup < adGroup.states.length; adIndexInAdGroup++) {
         if ((adGroup.states[adIndexInAdGroup] == AD_STATE_PLAYED
@@ -963,8 +961,7 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
     HlsAdSession session = adsMediaSourceSessionManager.getSession(adsId);
     if (session == null
         || session.adPlaybackState.equals(AdPlaybackState.NONE)
-        || adGroupIndex < 0
-        || adGroupIndex >= session.adPlaybackState.adGroupCount) {
+        || !isValidAdGroupIndex(session.adPlaybackState, adGroupIndex)) {
       Log.w(
           TAG,
           "no ad playback state or ad group found for ads ID "
@@ -1159,6 +1156,12 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
       }
     }
     return true;
+  }
+
+  private static boolean isValidAdGroupIndex(AdPlaybackState adPlaybackState, int adGroupIndex) {
+    return adGroupIndex >= adPlaybackState.removedAdGroupCount
+        && adGroupIndex < adPlaybackState.adGroupCount
+        && !adPlaybackState.isLivePostrollPlaceholder(adGroupIndex);
   }
 
   private void removeUnresolvedAssetListOfAdGroup(

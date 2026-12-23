@@ -255,11 +255,22 @@ import org.jspecify.annotations.Nullable;
    */
   public static @Nullable MdtaMetadataEntry parseMdtaMetadataEntryFromIlst(
       ParsableByteArray ilst, int endPosition, String key) {
-    int atomPosition;
-    while ((atomPosition = ilst.getPosition()) < endPosition) {
+    int limit = min(endPosition, ilst.limit());
+    if (limit < ilst.getPosition()) {
+      return null;
+    }
+    while (limit - ilst.getPosition() >= Mp4Box.HEADER_SIZE) {
+      int atomPosition = ilst.getPosition();
       int atomSize = ilst.readInt();
       int atomType = ilst.readInt();
+      if (atomSize < Mp4Box.HEADER_SIZE
+          || atomSize - Mp4Box.HEADER_SIZE > limit - ilst.getPosition()) {
+        return null;
+      }
       if (atomType == Mp4Box.TYPE_data) {
+        if (atomSize < 16) {
+          return null;
+        }
         int typeIndicator = ilst.readInt();
         int localeIndicator = ilst.readInt();
         int dataSize = atomSize - 16;

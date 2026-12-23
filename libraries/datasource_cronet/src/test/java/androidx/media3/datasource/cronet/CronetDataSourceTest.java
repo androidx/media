@@ -37,6 +37,7 @@ import android.net.Uri;
 import android.os.ConditionVariable;
 import android.os.SystemClock;
 import androidx.media3.common.C;
+import androidx.media3.common.Flags;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.util.Util;
 import androidx.media3.datasource.DataSpec;
@@ -46,10 +47,12 @@ import androidx.media3.datasource.HttpDataSource.HttpDataSourceException;
 import androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException;
 import androidx.media3.datasource.TransferListener;
 import androidx.media3.datasource.cronet.CronetDataSource.UrlRequestCallback;
+import androidx.media3.test.utils.Media3FlagsRule;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.net.CookieHandler;
+import java.net.ProtocolException;
 import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
 import java.nio.ByteBuffer;
@@ -101,6 +104,7 @@ public final class CronetDataSourceTest {
   private static final int TEST_INVALID_CONNECTION_STATUS = -1;
 
   @Rule public final MockitoRule mockito = MockitoJUnit.rule();
+  @Rule public final Media3FlagsRule flagsRule = new Media3FlagsRule(this);
 
   private DataSpec testDataSpec;
   private DataSpec testPostDataSpec;
@@ -585,8 +589,9 @@ public final class CronetDataSourceTest {
 
   @Test
   public void secondRequestNoContentLength() throws HttpDataSourceException {
-    mockResponseStartSuccess();
     testResponseHeader.put("Content-Length", Long.toString(1L));
+    testUrlResponseInfo = createUrlResponseInfo(/* statusCode= */ 200);
+    mockResponseStartSuccess();
     mockReadSuccess(0, 16);
 
     // First request.
@@ -596,6 +601,7 @@ public final class CronetDataSourceTest {
     dataSourceUnderTest.close();
 
     testResponseHeader.remove("Content-Length");
+    testUrlResponseInfo = createUrlResponseInfo(/* statusCode= */ 200);
     mockReadSuccess(0, 16);
 
     // Second request.
@@ -860,8 +866,9 @@ public final class CronetDataSourceTest {
 
   @Test
   public void secondRequestNoContentLengthReadByteBuffer() throws HttpDataSourceException {
-    mockResponseStartSuccess();
     testResponseHeader.put("Content-Length", Long.toString(1L));
+    testUrlResponseInfo = createUrlResponseInfo(/* statusCode= */ 200);
+    mockResponseStartSuccess();
     mockReadSuccess(0, 16);
 
     // First request.
@@ -871,6 +878,7 @@ public final class CronetDataSourceTest {
     dataSourceUnderTest.close();
 
     testResponseHeader.remove("Content-Length");
+    testUrlResponseInfo = createUrlResponseInfo(/* statusCode= */ 200);
     mockReadSuccess(0, 16);
 
     // Second request.
@@ -2144,6 +2152,30 @@ public final class CronetDataSourceTest {
     assertThat(exception.reason).isEqualTo(PlaybackException.ERROR_CODE_FAILED_RUNTIME_CHECK);
     assertThat(exception.cronetConnectionStatus).isEqualTo(UrlRequest.Status.READING_RESPONSE);
     assertThat(exception).hasCauseThat().isInstanceOf(InterruptedIOException.class);
+  }
+
+  @Test
+  public void readByteBuffer_shorterThanContentLength_throws() throws Exception {
+    Flags.enableFlag(Flags.FLAG_THROW_ON_UNEXPECTED_END_OF_INPUT_IN_HTTP_DATA_SOURCE);
+    testResponseHeader.put("Content-Length", "100");
+    testUrlResponseInfo = createUrlResponseInfo(/* statusCode= */ 200);
+    mockResponseStartSuccess();
+    mockReadSuccess(/* position= */ 0, /* length= */ 5);
+    dataSourceUnderTest.open(testDataSpec);
+    ByteBuffer buffer = ByteBuffer.allocateDirect(16);
+
+    int firstRead = dataSourceUnderTest.read(buffer);
+    buffer.clear();
+    HttpDataSourceException exception =
+        assertThrows(HttpDataSourceException.class, () -> dataSourceUnderTest.read(buffer));
+
+    assertThat(firstRead).isEqualTo(5);
+    assertThat(exception.reason)
+        .isEqualTo(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED);
+    assertThat(exception.type).isEqualTo(HttpDataSourceException.TYPE_READ);
+    assertThat(exception).hasCauseThat().isInstanceOf(ProtocolException.class);
+    assertThat(exception).hasCauseThat().hasMessageThat().contains("expectedBytes=100");
+    assertThat(exception).hasCauseThat().hasMessageThat().contains("bytesRead=5");
   }
 
   private List<Map<String, String>> mockCapturingUrlRequestBuilder() {

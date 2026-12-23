@@ -323,4 +323,58 @@ public final class MetadataUtilTest {
     assertThat(entry).isNull();
     assertThat(ilst.getPosition()).isEqualTo(internalBox.length);
   }
+
+  @Test
+  public void parseMdtaMetadataEntryFromIlst_invalidDataSize_returnsNull(
+      @TestParameter({"-2147483648", "0", "4", "12", "100", "2147483647"}) int dataAtomSize) {
+    byte[] payload =
+        ByteBuffer.allocate(20)
+            .putInt(dataAtomSize)
+            .putInt(Mp4Box.TYPE_data)
+            .putInt(1) // typeIndicator
+            .putInt(0) // localeIndicator
+            .putInt(0)
+            .array();
+    ParsableByteArray ilst = new ParsableByteArray(payload);
+
+    Metadata.Entry entry =
+        MetadataUtil.parseMdtaMetadataEntryFromIlst(ilst, ilst.limit(), /* key= */ "test.key");
+
+    assertThat(entry).isNull();
+  }
+
+  @Test
+  public void parseMdtaMetadataEntryFromIlst_invalidSiblingSize_returnsNull(
+      @TestParameter({"-2147483648", "0", "4", "100", "2147483647"}) int siblingAtomSize) {
+    byte[] payload =
+        ByteBuffer.allocate(16).putInt(siblingAtomSize).putInt(Mp4Box.TYPE_free).putLong(0).array();
+    ParsableByteArray ilst = new ParsableByteArray(payload);
+
+    Metadata.Entry entry =
+        MetadataUtil.parseMdtaMetadataEntryFromIlst(ilst, ilst.limit(), /* key= */ "test.key");
+
+    assertThat(entry).isNull();
+  }
+
+  @Test
+  public void parseMdtaMetadataEntryFromIlst_endBeforePosition_returnsNull(
+      @TestParameter({"2", "-2147483648"}) int endPosition) {
+    byte[] payload =
+        ByteBuffer.allocate(24)
+            .putInt(0) // leading padding before position 4
+            .putInt(20) // valid data atom size
+            .putInt(Mp4Box.TYPE_data)
+            .putInt(1) // typeIndicator
+            .putInt(0) // localeIndicator
+            .putInt(42)
+            .array();
+    ParsableByteArray ilst = new ParsableByteArray(payload);
+    ilst.setPosition(4);
+
+    Metadata.Entry entry =
+        MetadataUtil.parseMdtaMetadataEntryFromIlst(ilst, endPosition, /* key= */ "test.key");
+
+    assertThat(entry).isNull();
+    assertThat(ilst.getPosition()).isEqualTo(4);
+  }
 }

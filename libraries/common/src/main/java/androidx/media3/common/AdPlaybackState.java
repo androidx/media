@@ -481,6 +481,10 @@ public final class AdPlaybackState {
               : Arrays.copyOf(this.mediaItems, states.length);
       @Nullable String[] ids = Arrays.copyOf(this.ids, states.length);
       ids[index] = adId;
+      @Nullable SkipInfo[] skipInfos =
+          this.skipInfos.length == states.length
+              ? this.skipInfos
+              : copySkipInfosWithSpaceForAdCount(this.skipInfos, states.length);
       return new AdGroup(
           timeUs,
           count,
@@ -620,8 +624,8 @@ public final class AdPlaybackState {
             /* durationsUs= */ new long[0],
             contentResumeOffsetUs,
             isServerSideInserted,
-            ids,
-            skipInfos,
+            /* ids= */ new String[0],
+            /* skipInfos= */ new SkipInfo[0],
             isPlaceholder);
       }
       int count = this.states.length;

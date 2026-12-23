@@ -53,6 +53,7 @@ import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.net.CookieHandler;
 import java.net.CookieManager;
+import java.net.ProtocolException;
 import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
 import java.nio.ByteBuffer;
@@ -821,10 +822,11 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
 
     // Calculate the content length.
     if (!isCompressed(responseInfo)) {
+      @Nullable String contentLengthHeader =
+          getFirstHeader(responseHeaders, HttpHeaders.CONTENT_LENGTH);
       long contentLength =
           HttpUtil.getContentLength(
-              getFirstHeader(responseHeaders, HttpHeaders.CONTENT_LENGTH),
-              getFirstHeader(responseHeaders, HttpHeaders.CONTENT_RANGE));
+              contentLengthHeader, getFirstHeader(responseHeaders, HttpHeaders.CONTENT_RANGE));
       if (dataSpec.length != C.LENGTH_UNSET) {
         bytesRemaining = dataSpec.length;
       } else {
@@ -834,7 +836,7 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
       unexpectedEndOfInputTracker.onOpen(
           dataSpec,
           responseCode,
-          contentLength,
+          contentLengthHeader,
           bytesToSkip,
           /* hasTransferEncoding= */ getFirstHeader(responseHeaders, HttpHeaders.TRANSFER_ENCODING)
               != null);
@@ -877,8 +879,6 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
       }
 
       if (finished) {
-        unexpectedEndOfInputTracker.onEndOfInput(totalBytesRead);
-        bytesRemaining = 0;
         return C.RESULT_END_OF_INPUT;
       }
 
@@ -902,6 +902,7 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
       bytesRemaining -= bytesRead;
     }
     totalBytesRead += bytesRead;
+    unexpectedEndOfInputTracker.onBytesRead(bytesRead);
     bytesTransferred(bytesRead);
     return bytesRead;
   }
@@ -953,6 +954,7 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
           bytesRemaining -= copyBytes;
         }
         totalBytesRead += copyBytes;
+        unexpectedEndOfInputTracker.onBytesRead(copyBytes);
         bytesTransferred(copyBytes);
         return copyBytes;
       }
@@ -968,8 +970,6 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
     }
 
     if (finished) {
-      unexpectedEndOfInputTracker.onEndOfInput(totalBytesRead);
-      bytesRemaining = 0;
       return C.RESULT_END_OF_INPUT;
     }
 
@@ -980,6 +980,7 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
       bytesRemaining -= bytesRead;
     }
     totalBytesRead += bytesRead;
+    unexpectedEndOfInputTracker.onBytesRead(bytesRead);
     bytesTransferred(bytesRead);
     return bytesRead;
   }
@@ -1123,9 +1124,12 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
   /**
    * Attempts to skip the specified number of bytes in full.
    *
-   * <p>The methods throws an {@link OpenException} with {@link OpenException#reason} set to {@link
-   * PlaybackException#ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE} when the data ended before the
-   * specified number of bytes were skipped.
+   * <p>The method throws an {@link OpenException} with {@link OpenException#reason} set to {@link
+   * PlaybackException#ERROR_CODE_IO_NETWORK_CONNECTION_FAILED} if the response is truncated within
+   * its {@code Content-Length} header while {@link
+   * Flags#FLAG_THROW_ON_UNEXPECTED_END_OF_INPUT_IN_HTTP_DATA_SOURCE} is enabled, or {@link
+   * PlaybackException#ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE} otherwise when the data ended
+   * before the specified number of bytes were skipped.
    *
    * @param bytesToSkip The number of bytes to skip.
    * @param dataSpec The {@link DataSpec}.
@@ -1172,6 +1176,7 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
         int bytesSkipped = (int) Math.min(readBuffer.remaining(), bytesToSkip);
         readBuffer.position(readBuffer.position() + bytesSkipped);
         bytesToSkip -= bytesSkipped;
+        unexpectedEndOfInputTracker.onBytesRead(bytesSkipped);
       }
     }
   }
@@ -1233,6 +1238,10 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
       if (!operation.block(readTimeoutMs)) {
         throw new SocketTimeoutException();
       }
+      if (exception == null && finished) {
+        bytesRemaining = 0;
+        unexpectedEndOfInputTracker.onEndOfInput();
+      }
     } catch (InterruptedException e) {
       // The operation is ongoing so replace buffer to avoid it being written to by this
       // operation during a subsequent request.
@@ -1253,6 +1262,8 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
               dataSpec,
               PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
               HttpDataSourceException.TYPE_READ);
+    } catch (ProtocolException e) {
+      exception = e;
     }
 
     if (exception != null) {

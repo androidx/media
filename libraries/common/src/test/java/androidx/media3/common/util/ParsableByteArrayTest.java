@@ -1842,4 +1842,73 @@ public final class ParsableByteArrayTest {
 
     assertThrows(IllegalArgumentException.class, testArray::readUnsignedLeb128ToInt);
   }
+
+  @Test
+  public void readUnsignedLeb128ToLong_singleByteAtMaxBytesOne_returnsValue() {
+    ParsableByteArray testArray = new ParsableByteArray(createByteArray(0x7F, 0x42));
+
+    long readValue = testArray.readUnsignedLeb128ToLong(/* maxBytes= */ 1);
+
+    assertThat(readValue).isEqualTo(127);
+    assertThat(testArray.getPosition()).isEqualTo(1);
+  }
+
+  @Test
+  public void readUnsignedLeb128ToLong_paddedAtMaxBytes_returnsValue() {
+    ParsableByteArray testArray =
+        new ParsableByteArray(
+            createByteArray(0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00, 0x42));
+
+    long readValue = testArray.readUnsignedLeb128ToLong(/* maxBytes= */ 8);
+
+    assertThat(readValue).isEqualTo(0);
+    assertThat(testArray.getPosition()).isEqualTo(8);
+  }
+
+  @Test
+  public void readUnsignedLeb128ToLong_unterminated_throwsIllegalStateException(
+      @TestParameter({"1", "8", "9"}) int maxBytes) {
+    byte[] bytes = new byte[maxBytes + 1];
+    Arrays.fill(bytes, 0, maxBytes, (byte) 0x80);
+    ParsableByteArray testArray = new ParsableByteArray(bytes);
+
+    assertThrows(IllegalStateException.class, () -> testArray.readUnsignedLeb128ToLong(maxBytes));
+  }
+
+  @Test
+  public void readUnsignedLeb128ToLong_defaultMaxBytesUnterminated_throwsIllegalStateException() {
+    ParsableByteArray testArray =
+        new ParsableByteArray(
+            createByteArray(0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00));
+
+    assertThrows(IllegalStateException.class, testArray::readUnsignedLeb128ToLong);
+  }
+
+  @Test
+  public void readUnsignedLeb128ToLong_truncated_throwsIllegalStateException() {
+    ParsableByteArray testArray =
+        new ParsableByteArray(createByteArray(0x80, 0x80, 0x01), /* limit= */ 2);
+
+    assertThrows(
+        IllegalStateException.class, () -> testArray.readUnsignedLeb128ToLong(/* maxBytes= */ 8));
+  }
+
+  @Test
+  public void readUnsignedLeb128ToLong_positionPastLimit_throwsIllegalStateException() {
+    ParsableByteArray testArray = new ParsableByteArray(createByteArray(0x01, 0x02, 0x03));
+    testArray.setPosition(2);
+    testArray.setLimit(1);
+
+    assertThrows(
+        IllegalStateException.class, () -> testArray.readUnsignedLeb128ToLong(/* maxBytes= */ 8));
+  }
+
+  @Test
+  public void readUnsignedLeb128ToLong_invalidMaxBytes_throwsIllegalArgumentException(
+      @TestParameter({"-1", "0", "10"}) int maxBytes) {
+    ParsableByteArray testArray = new ParsableByteArray(createByteArray(0x01));
+
+    assertThrows(
+        IllegalArgumentException.class, () -> testArray.readUnsignedLeb128ToLong(maxBytes));
+  }
 }

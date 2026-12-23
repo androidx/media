@@ -290,6 +290,7 @@ public final class BoxParser {
     if (hdlrAtom == null
         || keysAtom == null
         || ilstAtom == null
+        || hdlrAtom.data.limit() < Mp4Box.FULL_HEADER_SIZE + 8
         || parseHdlr(hdlrAtom.data) != TYPE_mdta) {
       // There isn't enough information to parse the metadata, or the handler type is unexpected.
       return null;
@@ -297,24 +298,43 @@ public final class BoxParser {
 
     // Parse metadata keys.
     ParsableByteArray keys = keysAtom.data;
+    if (keys.limit() < Mp4Box.FULL_HEADER_SIZE + 4) {
+      return null;
+    }
     keys.setPosition(Mp4Box.FULL_HEADER_SIZE);
     int entryCount = keys.readInt();
+    // Each key entry starts with 4-byte entrySize and 4-byte keyNamespace.
+    if (entryCount < 0 || entryCount > keys.bytesLeft() / Mp4Box.HEADER_SIZE) {
+      return null;
+    }
     String[] keyNames = new String[entryCount];
     for (int i = 0; i < entryCount; i++) {
+      if (keys.bytesLeft() < Mp4Box.HEADER_SIZE) {
+        return null;
+      }
       int entrySize = keys.readInt();
       keys.skipBytes(4); // keyNamespace
-      int keySize = entrySize - 8;
+      if (entrySize < Mp4Box.HEADER_SIZE || entrySize - Mp4Box.HEADER_SIZE > keys.bytesLeft()) {
+        return null;
+      }
+      int keySize = entrySize - Mp4Box.HEADER_SIZE;
       keyNames[i] = keys.readString(keySize);
     }
 
     // Parse metadata items.
     ParsableByteArray ilst = ilstAtom.data;
+    if (ilst.limit() < Mp4Box.HEADER_SIZE) {
+      return null;
+    }
     ilst.setPosition(Mp4Box.HEADER_SIZE);
     ArrayList<Metadata.Entry> entries = new ArrayList<>();
     while (ilst.bytesLeft() > Mp4Box.HEADER_SIZE) {
       int atomPosition = ilst.getPosition();
       int atomSize = ilst.readInt();
       int keyIndex = ilst.readInt() - 1;
+      if (atomSize < Mp4Box.HEADER_SIZE || atomSize - Mp4Box.HEADER_SIZE > ilst.bytesLeft()) {
+        break;
+      }
       if (keyIndex >= 0 && keyIndex < keyNames.length) {
         String key = keyNames[keyIndex];
         Metadata.@Nullable Entry entry =
@@ -918,7 +938,7 @@ public final class BoxParser {
     boolean omitZeroDurationClippedSample = track.type == C.TRACK_TYPE_AUDIO;
 
     // Count the number of samples after applying edits.
-    int editedSampleCount = 0;
+    long editedSampleCountLong = 0;
     int nextSampleIndex = 0;
     boolean copyMetadata = false;
     int[] startIndices = new int[track.editListDurations.length()];
@@ -988,11 +1008,18 @@ public final class BoxParser {
           }
         }
 
-        editedSampleCount += endIndices[i] - startIndices[i];
+        int editSampleCount = endIndices[i] - startIndices[i];
+        ExtractorUtil.checkContainerInput(
+            editSampleCount >= 0, "Invalid edit sample count: " + editSampleCount);
+        editedSampleCountLong += editSampleCount;
+        ExtractorUtil.checkContainerInput(
+            editedSampleCountLong <= Integer.MAX_VALUE,
+            "Edited sample count exceeds Integer.MAX_VALUE: " + editedSampleCountLong);
         copyMetadata |= nextSampleIndex != startIndices[i];
         nextSampleIndex = endIndices[i];
       }
     }
+    int editedSampleCount = (int) editedSampleCountLong;
     copyMetadata |= editedSampleCount != sampleCount;
 
     // Calculate edited sample timestamps and update the corresponding metadata arrays.
@@ -1452,13 +1479,18 @@ public final class BoxParser {
       @Nullable DrmInitData drmInitData,
       boolean isQuickTime)
       throws ParserException {
+    ExtractorUtil.checkContainerInput(
+        stsd.limit() >= Mp4Box.FULL_HEADER_SIZE + Integer.BYTES,
+        "stsd box is too short: " + stsd.limit());
     stsd.setPosition(Mp4Box.FULL_HEADER_SIZE);
     int numberOfEntries = stsd.readInt();
+    ExtractorUtil.checkContainerInput(
+        numberOfEntries >= 0 && numberOfEntries <= stsd.bytesLeft() / Mp4Box.HEADER_SIZE,
+        "Invalid stsd entryCount: " + numberOfEntries);
     StsdData out = new StsdData(numberOfEntries);
     for (int i = 0; i < numberOfEntries; i++) {
       int childStartPosition = stsd.getPosition();
-      int childAtomSize = stsd.readInt();
-      ExtractorUtil.checkContainerInput(childAtomSize > 0, "childAtomSize must be positive");
+      int childAtomSize = readChildAtomSize(stsd, stsd.limit());
       int childAtomType = stsd.readInt();
       if (childAtomType == Mp4Box.TYPE_avc1
           || childAtomType == Mp4Box.TYPE_avc3
@@ -1507,6 +1539,10 @@ public final class BoxParser {
           || childAtomType == Mp4Box.TYPE_lpcm
           || childAtomType == Mp4Box.TYPE_sowt
           || childAtomType == Mp4Box.TYPE_twos
+          || childAtomType == Mp4Box.TYPE_in24
+          || childAtomType == Mp4Box.TYPE_in32
+          || childAtomType == Mp4Box.TYPE_fl32
+          || childAtomType == Mp4Box.TYPE_fl64
           || childAtomType == Mp4Box.TYPE__mp2
           || childAtomType == Mp4Box.TYPE__mp3
           || childAtomType == Mp4Box.TYPE_mha1
@@ -1526,7 +1562,7 @@ public final class BoxParser {
             childAtomSize,
             tkhdData.id,
             language,
-            isQuickTime,
+            /* isQuickTime= */ isQuickTime || isQuickTimePcmAtom(childAtomType),
             drmInitData,
             out,
             i);
@@ -1563,7 +1599,11 @@ public final class BoxParser {
       int atomSize,
       TkhdData tkhdData,
       @Nullable String language,
-      StsdData out) {
+      StsdData out)
+      throws ParserException {
+    int sampleDescriptionLength = atomSize - Mp4Box.HEADER_SIZE - StsdData.STSD_HEADER_SIZE;
+    ExtractorUtil.checkContainerInput(
+        sampleDescriptionLength >= 0, "Text sample entry atom is too short: " + atomSize);
     parent.setPosition(position + Mp4Box.HEADER_SIZE + StsdData.STSD_HEADER_SIZE);
 
     // Default values.
@@ -1575,7 +1615,6 @@ public final class BoxParser {
       mimeType = MimeTypes.APPLICATION_TTML;
     } else if (atomType == Mp4Box.TYPE_tx3g) {
       mimeType = MimeTypes.APPLICATION_TX3G;
-      int sampleDescriptionLength = atomSize - Mp4Box.HEADER_SIZE - 8;
       byte[] sampleDescriptionData = new byte[sampleDescriptionLength];
       parent.readBytes(sampleDescriptionData, 0, sampleDescriptionLength);
       initializationData = ImmutableList.of(sampleDescriptionData);
@@ -1590,10 +1629,10 @@ public final class BoxParser {
       out.requiredSampleTransformation = Track.TRANSFORMATION_CEA608_CDAT;
     } else if (atomType == Mp4Box.TYPE_mp4s) {
       int pos = parent.getPosition();
-      parent.skipBytes(4); // child atom size
+      int childAtomSize = readChildAtomSize(parent, position + atomSize);
       int childAtomType = parent.readInt();
       if (childAtomType == Mp4Box.TYPE_esds) {
-        EsdsData esds = parseEsdsFromParent(parent, pos);
+        EsdsData esds = parseEsdsFromParent(parent, pos, childAtomSize);
         if (esds.initializationData == null || esds.initializationData.length != 64) {
           return;
         }
@@ -1731,12 +1770,16 @@ public final class BoxParser {
     while (childPosition - position < size) {
       parent.setPosition(childPosition);
       int childStartPosition = parent.getPosition();
+      int remainingBytes = position + size - childStartPosition;
+      ExtractorUtil.checkContainerInput(
+          remainingBytes >= Integer.BYTES,
+          "Truncated child atom header (remaining bytes: " + remainingBytes + ")");
       int childAtomSize = parent.readInt();
       if (childAtomSize == 0 && parent.getPosition() - position == size) {
         // Handle optional terminating four zero bytes in MOV files.
         break;
       }
-      ExtractorUtil.checkContainerInput(childAtomSize > 0, "childAtomSize must be positive");
+      validateChildAtomSize(childAtomSize, childStartPosition, position + size);
       int childAtomType = parent.readInt();
       if (childAtomType == Mp4Box.TYPE_avcC) {
         ExtractorUtil.checkContainerInput(mimeType == null, /* message= */ null);
@@ -1949,7 +1992,7 @@ public final class BoxParser {
         mimeType = MimeTypes.VIDEO_H263;
       } else if (childAtomType == Mp4Box.TYPE_esds) {
         ExtractorUtil.checkContainerInput(mimeType == null, /* message= */ null);
-        esdsData = parseEsdsFromParent(parent, childStartPosition);
+        esdsData = parseEsdsFromParent(parent, childStartPosition, childAtomSize);
         mimeType = esdsData.mimeType;
         byte @Nullable [] initializationDataBytes = esdsData.initializationData;
         if (initializationDataBytes != null) {
@@ -1988,6 +2031,8 @@ public final class BoxParser {
         mimeType = MimeTypes.VIDEO_APV;
 
         int childAtomBodySize = childAtomSize - Mp4Box.FULL_HEADER_SIZE;
+        ExtractorUtil.checkContainerInput(
+            childAtomBodySize >= 0, "apvC box is too short: " + childAtomSize);
         byte[] initializationDataChunk = new byte[childAtomBodySize];
         parent.setPosition(childStartPosition + Mp4Box.FULL_HEADER_SIZE); // Skip version and flags.
         parent.readBytes(initializationDataChunk, /* offset= */ 0, childAtomBodySize);
@@ -2174,9 +2219,6 @@ public final class BoxParser {
         parent.setPosition(keysPosition);
         int keysAtomSize = parent.readInt();
         int keysAtomBodySize = keysAtomSize - Mp4Box.HEADER_SIZE;
-        ExtractorUtil.checkContainerInput(
-            keysAtomBodySize >= 0 && keysPosition + keysAtomSize <= position + size,
-            /* message= */ null);
         parent.skipBytes(4); // Skip "keys" box type.
         if (keysAtomBodySize > 0) {
           byte[] keysPayload = new byte[keysAtomBodySize];
@@ -2325,16 +2367,24 @@ public final class BoxParser {
    *     present.
    */
   private static @Nullable Pair<ImmutableLongArray, ImmutableLongArray> parseEdts(
-      Mp4Box.ContainerBox edtsAtom) {
+      Mp4Box.ContainerBox edtsAtom) throws ParserException {
     @Nullable LeafBox elstAtom = edtsAtom.getLeafBoxOfType(Mp4Box.TYPE_elst);
     if (elstAtom == null) {
       return null;
     }
     ParsableByteArray elstData = elstAtom.data;
+    ExtractorUtil.checkContainerInput(
+        elstData.limit() >= Mp4Box.FULL_HEADER_SIZE + Integer.BYTES,
+        "elst box is too short: " + elstData.limit());
     elstData.setPosition(Mp4Box.HEADER_SIZE);
     int fullAtom = elstData.readInt();
     int version = parseFullBoxVersion(fullAtom);
-    int entryCount = elstData.readUnsignedIntToInt();
+    int entryCount = elstData.readInt();
+    // Version 1: duration (8) + mediaTime (8) + rate (4). Version 0: 4 + 4 + 4.
+    int entrySize = version == 1 ? 20 : 12;
+    ExtractorUtil.checkContainerInput(
+        entryCount >= 0 && entryCount <= elstData.bytesLeft() / entrySize,
+        "Invalid elst entryCount: " + entryCount);
     ImmutableLongArray.Builder editListDurations = ImmutableLongArray.builder(entryCount);
     ImmutableLongArray.Builder editListMediaTimes = ImmutableLongArray.builder(entryCount);
     for (int i = 0; i < entryCount; i++) {
@@ -2490,6 +2540,11 @@ public final class BoxParser {
       if (pcmEncoding == Format.NO_VALUE) {
         pcmEncoding = C.ENCODING_PCM_16BIT;
       }
+    } else if (isQuickTimePcmAtom(atomType)) {
+      mimeType = MimeTypes.AUDIO_RAW;
+      if (pcmEncoding == Format.NO_VALUE) {
+        pcmEncoding = getQuickTimePcmEncoding(atomType, BIG_ENDIAN);
+      }
     } else if (atomType == Mp4Box.TYPE__mp2 || atomType == Mp4Box.TYPE__mp3) {
       mimeType = MimeTypes.AUDIO_MPEG;
     } else if (atomType == Mp4Box.TYPE_mha1) {
@@ -2517,19 +2572,15 @@ public final class BoxParser {
     byte @Nullable [] mpeghCompatibleProfileLevelSet = null;
     while (childPosition - position < size) {
       parent.setPosition(childPosition);
-      int childAtomSize = parent.readInt();
-      ExtractorUtil.checkContainerInput(childAtomSize > 0, "childAtomSize must be positive");
+      int childAtomSize = readChildAtomSize(parent, position + size);
       int childAtomType = parent.readInt();
       if (childAtomType == Mp4Box.TYPE_mhaC && isMpeghMimeType(mimeType)) {
         // See ISO_IEC_23008-3;2022 MHADecoderConfigurationRecord
         // The header consists of: size (4), boxtype 'mhaC' (4), configurationVersion (1),
         // mpegh3daProfileLevelIndication (1), referenceChannelLayout (1), mpegh3daConfigLength (2).
-        int maxChildAtomSize =
-            min(size - (childPosition - position), parent.limit() - childPosition);
         int childAtomBodySize = childAtomSize - Mp4Box.HEADER_SIZE;
         ExtractorUtil.checkContainerInput(
-            childAtomSize <= maxChildAtomSize && childAtomBodySize >= 5,
-            "mhaC box is truncated: " + childAtomSize);
+            childAtomBodySize >= 5, "mhaC box is truncated: " + childAtomSize);
         parent.setPosition(childPosition + Mp4Box.HEADER_SIZE);
         parent.skipBytes(1); // configurationVersion
         int mpeghProfileLevelIndication = parent.readUnsignedByte();
@@ -2547,12 +2598,9 @@ public final class BoxParser {
       } else if (childAtomType == Mp4Box.TYPE_mhaP && isMpeghMimeType(mimeType)) {
         // See ISO_IEC_23008-3;2022 MHAProfileAndLevelCompatibilitySetBox
         // The header consists of: size (4), boxtype 'mhaP' (4), numCompatibleSets (1).
-        int maxChildAtomSize =
-            min(size - (childPosition - position), parent.limit() - childPosition);
         int childAtomBodySize = childAtomSize - Mp4Box.HEADER_SIZE;
         ExtractorUtil.checkContainerInput(
-            childAtomSize <= maxChildAtomSize && childAtomBodySize >= 1,
-            "mhaP box is truncated: " + childAtomSize);
+            childAtomBodySize >= 1, "mhaP box is truncated: " + childAtomSize);
         parent.setPosition(childPosition + Mp4Box.HEADER_SIZE);
         int numCompatibleSets = parent.readUnsignedByte();
         ExtractorUtil.checkContainerInput(
@@ -2562,6 +2610,20 @@ public final class BoxParser {
           mpeghCompatibleProfileLevelSet = new byte[numCompatibleSets];
           parent.readBytes(mpeghCompatibleProfileLevelSet, 0, numCompatibleSets);
         }
+      } else if (childAtomType == Mp4Box.TYPE_wave && isQuickTimePcmAtom(atomType)) {
+        int endaAtomPosition =
+            findBoxPosition(parent, Mp4Box.TYPE_enda, childPosition, childAtomSize);
+        if (endaAtomPosition != C.INDEX_UNSET) {
+          @Nullable ByteOrder byteOrder = parseEndaByteOrder(parent, endaAtomPosition);
+          if (byteOrder != null) {
+            pcmEncoding = getQuickTimePcmEncoding(atomType, byteOrder);
+          }
+        }
+      } else if (childAtomType == Mp4Box.TYPE_enda && isQuickTimePcmAtom(atomType)) {
+        @Nullable ByteOrder byteOrder = parseEndaByteOrder(parent, childPosition);
+        if (byteOrder != null) {
+          pcmEncoding = getQuickTimePcmEncoding(atomType, byteOrder);
+        }
       } else if (childAtomType == Mp4Box.TYPE_esds
           || (isQuickTime && childAtomType == Mp4Box.TYPE_wave)) {
         int esdsAtomPosition =
@@ -2569,7 +2631,9 @@ public final class BoxParser {
                 ? childPosition
                 : findBoxPosition(parent, Mp4Box.TYPE_esds, childPosition, childAtomSize);
         if (esdsAtomPosition != C.INDEX_UNSET) {
-          esdsData = parseEsdsFromParent(parent, esdsAtomPosition);
+          parent.setPosition(esdsAtomPosition);
+          int esdsAtomSize = parent.readInt();
+          esdsData = parseEsdsFromParent(parent, esdsAtomPosition, esdsAtomSize);
           mimeType = esdsData.mimeType;
           byte @Nullable [] initializationDataBytes = esdsData.initializationData;
           if (initializationDataBytes != null) {
@@ -2655,6 +2719,8 @@ public final class BoxParser {
         initializationData = OpusUtil.buildInitializationData(headerBytes.array());
       } else if (childAtomType == Mp4Box.TYPE_dfLa) {
         int childAtomBodySize = childAtomSize - Mp4Box.FULL_HEADER_SIZE;
+        ExtractorUtil.checkContainerInput(
+            childAtomBodySize >= 0, "dfLa box is too short: " + childAtomSize);
         byte[] initializationDataBytes = new byte[4 + childAtomBodySize];
         initializationDataBytes[0] = 0x66; // f
         initializationDataBytes[1] = 0x4C; // L
@@ -2665,6 +2731,8 @@ public final class BoxParser {
         initializationData = ImmutableList.of(initializationDataBytes);
       } else if (childAtomType == Mp4Box.TYPE_alac) {
         int childAtomBodySize = childAtomSize - Mp4Box.FULL_HEADER_SIZE;
+        ExtractorUtil.checkContainerInput(
+            childAtomBodySize >= 0, "alac box is too short: " + childAtomSize);
         byte[] initializationDataBytes = new byte[childAtomBodySize];
         parent.setPosition(childPosition + Mp4Box.FULL_HEADER_SIZE);
         parent.readBytes(initializationDataBytes, /* offset= */ 0, childAtomBodySize);
@@ -2681,9 +2749,13 @@ public final class BoxParser {
         }
         initializationData = ImmutableList.of(initializationDataBytes);
       } else if (childAtomType == Mp4Box.TYPE_iacb) {
-        parent.setPosition(
-            childPosition + Mp4Box.HEADER_SIZE + 1); // header and configuration version
-        int configObusSize = parent.readUnsignedLeb128ToInt();
+        int iacbEndPosition = childPosition + childAtomSize;
+        int configObusSizePosition =
+            childPosition + Mp4Box.HEADER_SIZE + 1; // header and configuration version
+        ExtractorUtil.checkContainerInput(
+            configObusSizePosition < iacbEndPosition, "iacb box is too short: " + childAtomSize);
+        parent.setPosition(configObusSizePosition);
+        int configObusSize = readBoundedLeb128Size(parent, iacbEndPosition);
         byte[] initializationDataBytes = new byte[configObusSize];
         parent.readBytes(initializationDataBytes, /* offset= */ 0, configObusSize);
         codecs = CodecSpecificDataUtil.buildIamfCodecString(initializationDataBytes);
@@ -2755,9 +2827,45 @@ public final class BoxParser {
         || Objects.equals(mimeType, MimeTypes.AUDIO_MPEGH_MHM1);
   }
 
+  private static boolean isQuickTimePcmAtom(int atomType) {
+    return atomType == Mp4Box.TYPE_in24
+        || atomType == Mp4Box.TYPE_in32
+        || atomType == Mp4Box.TYPE_fl32
+        || atomType == Mp4Box.TYPE_fl64;
+  }
+
+  private static @C.PcmEncoding int getQuickTimePcmEncoding(int atomType, ByteOrder byteOrder) {
+    switch (atomType) {
+      case Mp4Box.TYPE_in24:
+        return Util.getPcmEncoding(/* bitDepth= */ 24, byteOrder);
+      case Mp4Box.TYPE_in32:
+        return Util.getPcmEncoding(/* bitDepth= */ 32, byteOrder);
+      case Mp4Box.TYPE_fl32:
+        return Util.getFloatPcmEncoding(/* bitDepth= */ 32, byteOrder);
+      case Mp4Box.TYPE_fl64:
+        return Util.getFloatPcmEncoding(/* bitDepth= */ 64, byteOrder);
+      default:
+        throw new IllegalArgumentException("Unexpected atom type: " + atomType);
+    }
+  }
+
+  private static @Nullable ByteOrder parseEndaByteOrder(
+      ParsableByteArray parent, int endaAtomPosition) {
+    // See QuickTime File Format Specification, Audio Endian Atom ('enda'):
+    // size (4), box type 'enda' (4), littleEndian (2: 0 = big-endian, non-zero = little-endian).
+    parent.setPosition(endaAtomPosition);
+    int endaAtomSize = parent.readInt();
+    if (endaAtomSize < Mp4Box.HEADER_SIZE + 2) {
+      return null;
+    }
+    parent.skipBytes(4); // box type ('enda')
+    return parent.readUnsignedShort() != 0 ? LITTLE_ENDIAN : BIG_ENDIAN;
+  }
+
   /**
    * Returns the position of the first box with the given {@code boxType} within {@code parent}, or
-   * {@link C#INDEX_UNSET} if no such box is found.
+   * {@link C#INDEX_UNSET} if no such box is found. Validates that each inspected child box
+   * (including any matched box) has a header and size fitting within the parent box.
    *
    * @param parent The {@link ParsableByteArray} to search. The search will start from the {@link
    *     ParsableByteArray#getPosition() current position}.
@@ -2774,8 +2882,7 @@ public final class BoxParser {
     ExtractorUtil.checkContainerInput(childAtomPosition >= parentBoxPosition, /* message= */ null);
     while (childAtomPosition - parentBoxPosition < parentBoxSize) {
       parent.setPosition(childAtomPosition);
-      int childAtomSize = parent.readInt();
-      ExtractorUtil.checkContainerInput(childAtomSize > 0, "childAtomSize must be positive");
+      int childAtomSize = readChildAtomSize(parent, parentBoxPosition + parentBoxSize);
       int childType = parent.readInt();
       if (childType == boxType) {
         return childAtomPosition;
@@ -2786,11 +2893,13 @@ public final class BoxParser {
   }
 
   /** Returns codec-specific initialization data contained in an esds box. */
-  private static EsdsData parseEsdsFromParent(ParsableByteArray parent, int position) {
+  private static EsdsData parseEsdsFromParent(ParsableByteArray parent, int position, int size)
+      throws ParserException {
+    int endPosition = position + size;
     parent.setPosition(position + Mp4Box.HEADER_SIZE + 4);
     // Start of the ES_Descriptor (defined in ISO/IEC 14496-1)
     parent.skipBytes(1); // ES_Descriptor tag
-    parseExpandableClassSize(parent);
+    parseExpandableClassSize(parent, endPosition);
     parent.skipBytes(2); // ES_ID
 
     int flags = parent.readUnsignedByte();
@@ -2806,7 +2915,7 @@ public final class BoxParser {
 
     // Start of the DecoderConfigDescriptor (defined in ISO/IEC 14496-1)
     parent.skipBytes(1); // DecoderConfigDescriptor tag
-    parseExpandableClassSize(parent);
+    parseExpandableClassSize(parent, endPosition);
 
     // Set the MIME type based on the object type indication (ISO/IEC 14496-1 table 5).
     int objectTypeIndication = parent.readUnsignedByte();
@@ -2827,7 +2936,15 @@ public final class BoxParser {
 
     // Start of the DecoderSpecificInfo.
     parent.skipBytes(1); // DecoderSpecificInfo tag
-    int initializationDataSize = parseExpandableClassSize(parent);
+    int initializationDataSize = parseExpandableClassSize(parent, endPosition);
+    int remainingBytes = endPosition - parent.getPosition();
+    ExtractorUtil.checkContainerInput(
+        initializationDataSize <= remainingBytes,
+        "esds initializationDataSize ("
+            + initializationDataSize
+            + ") exceeds remaining box bytes ("
+            + remainingBytes
+            + ")");
     byte[] initializationData = new byte[initializationDataSize];
     parent.readBytes(initializationData, 0, initializationDataSize);
 
@@ -2864,8 +2981,7 @@ public final class BoxParser {
     @Nullable EyesData eyesData = null;
     while (childPosition - position < size) {
       parent.setPosition(childPosition);
-      int childAtomSize = parent.readInt();
-      ExtractorUtil.checkContainerInput(childAtomSize > 0, "childAtomSize must be positive");
+      int childAtomSize = readChildAtomSize(parent, position + size);
       int childAtomType = parent.readInt();
       if (childAtomType == Mp4Box.TYPE_eyes) {
         eyesData = parseStereoViewBox(parent, childPosition, childAtomSize);
@@ -2881,8 +2997,7 @@ public final class BoxParser {
     int childPosition = parent.getPosition();
     while (childPosition - position < size) {
       parent.setPosition(childPosition);
-      int childAtomSize = parent.readInt();
-      ExtractorUtil.checkContainerInput(childAtomSize > 0, "childAtomSize must be positive");
+      int childAtomSize = readChildAtomSize(parent, position + size);
       if (parent.readInt() == Mp4Box.TYPE_stri) {
         // The stri box extends FullBox that includes version (8 bits) and flags (24 bits).
         parent.skipBytes(4);
@@ -2908,8 +3023,7 @@ public final class BoxParser {
     int childPosition = parent.getPosition();
     while (childPosition - position < size) {
       parent.setPosition(childPosition);
-      int childAtomSize = parent.readInt();
-      ExtractorUtil.checkContainerInput(childAtomSize > 0, "childAtomSize must be positive");
+      int childAtomSize = readChildAtomSize(parent, position + size);
       int childAtomType = parent.readInt();
       if (childAtomType == Mp4Box.TYPE_sinf) {
         @Nullable Pair<Integer, TrackEncryptionBox> result =
@@ -2933,7 +3047,7 @@ public final class BoxParser {
     @Nullable Integer dataFormat = null;
     while (childPosition - position < size) {
       parent.setPosition(childPosition);
-      int childAtomSize = parent.readInt();
+      int childAtomSize = readChildAtomSize(parent, position + size);
       int childAtomType = parent.readInt();
       if (childAtomType == Mp4Box.TYPE_frma) {
         dataFormat = parent.readInt();
@@ -2966,11 +3080,11 @@ public final class BoxParser {
   }
 
   private static @Nullable TrackEncryptionBox parseSchiFromParent(
-      ParsableByteArray parent, int position, int size, String schemeType) {
+      ParsableByteArray parent, int position, int size, String schemeType) throws ParserException {
     int childPosition = position + Mp4Box.HEADER_SIZE;
     while (childPosition - position < size) {
       parent.setPosition(childPosition);
-      int childAtomSize = parent.readInt();
+      int childAtomSize = readChildAtomSize(parent, position + size);
       int childAtomType = parent.readInt();
       if (childAtomType == Mp4Box.TYPE_tenc) {
         int fullAtom = parent.readInt();
@@ -3011,11 +3125,11 @@ public final class BoxParser {
 
   /** Parses the proj box from sv3d box, as specified by https://github.com/google/spatial-media. */
   private static byte @Nullable [] parseProjFromParent(
-      ParsableByteArray parent, int position, int size) {
+      ParsableByteArray parent, int position, int size) throws ParserException {
     int childPosition = position + Mp4Box.HEADER_SIZE;
     while (childPosition - position < size) {
       parent.setPosition(childPosition);
-      int childAtomSize = parent.readInt();
+      int childAtomSize = readChildAtomSize(parent, position + size);
       int childAtomType = parent.readInt();
       if (childAtomType == Mp4Box.TYPE_proj) {
         return Arrays.copyOfRange(parent.getData(), childPosition, childPosition + childAtomSize);
@@ -3025,11 +3139,57 @@ public final class BoxParser {
     return null;
   }
 
+  private static int readChildAtomSize(ParsableByteArray parent, int parentEndPosition)
+      throws ParserException {
+    int childStartPosition = parent.getPosition();
+    int remainingBytes = parentEndPosition - childStartPosition;
+    ExtractorUtil.checkContainerInput(
+        remainingBytes >= Mp4Box.HEADER_SIZE,
+        "Truncated child atom header (remaining bytes: " + remainingBytes + ")");
+    int childAtomSize = parent.readInt();
+    validateChildAtomSize(childAtomSize, childStartPosition, parentEndPosition);
+    return childAtomSize;
+  }
+
+  private static void validateChildAtomSize(
+      int childAtomSize, int childStartPosition, int parentEndPosition) throws ParserException {
+    int remainingBytes = parentEndPosition - childStartPosition;
+    ExtractorUtil.checkContainerInput(
+        childAtomSize >= Mp4Box.HEADER_SIZE && childAtomSize <= remainingBytes,
+        "Invalid childAtomSize: " + childAtomSize + " (remaining bytes: " + remainingBytes + ")");
+  }
+
+  private static int readBoundedLeb128Size(ParsableByteArray data, int endPosition)
+      throws ParserException {
+    int previousLimit = data.limit();
+    data.setLimit(endPosition);
+    try {
+      // IAMF leb128() uses at most 8 bytes (IAMF v1.0.0 section 3.7).
+      long value = data.readUnsignedLeb128ToLong(/* maxBytes= */ 8);
+      ExtractorUtil.checkContainerInput(
+          value <= data.bytesLeft(),
+          "LEB128 size (" + value + ") exceeds remaining box bytes (" + data.bytesLeft() + ")");
+      return (int) value;
+    } catch (IllegalStateException e) {
+      throw ParserException.createForMalformedContainer("Invalid LEB128 value", e);
+    } finally {
+      data.setLimit(previousLimit);
+    }
+  }
+
   /** Parses the size of an expandable class, as specified by ISO/IEC 14496-1 subsection 8.3.3. */
-  private static int parseExpandableClassSize(ParsableByteArray data) {
+  @CanIgnoreReturnValue
+  private static int parseExpandableClassSize(ParsableByteArray data, int endPosition)
+      throws ParserException {
+    ExtractorUtil.checkContainerInput(
+        data.getPosition() < endPosition, "Truncated expandable class size");
     int currentByte = data.readUnsignedByte();
     int size = currentByte & 0x7F;
     while ((currentByte & 0x80) == 0x80) {
+      ExtractorUtil.checkContainerInput(
+          data.getPosition() < endPosition, "Truncated expandable class size");
+      ExtractorUtil.checkContainerInput(
+          size <= (Integer.MAX_VALUE >> 7), "Expandable class size overflows int");
       currentByte = data.readUnsignedByte();
       size = (size << 7) | (currentByte & 0x7F);
     }

@@ -303,9 +303,10 @@ private constructor(
 
     val bytesToSkip = if (responseCode != 206 && dataSpec.position != 0L) dataSpec.position else 0L
 
+    val contentLengthHeader = httpResponse.headers[HttpHeaders.CONTENT_LENGTH]
     val contentLength =
       HttpUtil.getContentLength(
-        httpResponse.headers[HttpHeaders.CONTENT_LENGTH],
+        contentLengthHeader,
         httpResponse.headers[HttpHeaders.CONTENT_RANGE],
       )
     if (dataSpec.length != C.LENGTH_UNSET.toLong()) {
@@ -318,7 +319,7 @@ private constructor(
     unexpectedEndOfInputTracker.onOpen(
       dataSpec,
       responseCode,
-      contentLength,
+      contentLengthHeader,
       bytesToSkip,
       /* hasTransferEncoding= */ HttpHeaders.TRANSFER_ENCODING in httpResponse.headers,
     )
@@ -406,6 +407,7 @@ private constructor(
           // connection was lost before the end of the response body), so rethrow the cause if
           // present.
           channel.closedCause?.let { throw it }
+          unexpectedEndOfInputTracker.onEndOfInput()
           throw HttpDataSource.HttpDataSourceException(
             dataSpec,
             PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE,
@@ -414,6 +416,7 @@ private constructor(
         }
 
         remaining -= read
+        unexpectedEndOfInputTracker.onBytesRead(read.toLong())
         bytesTransferred(read)
       }
     } catch (e: IOException) {
@@ -484,11 +487,12 @@ private constructor(
       // readAvailable also returns -1 if the channel was closed because of an error (e.g. the
       // connection was lost before the end of the response body), so rethrow the cause if present.
       channel.closedCause?.let { throw it }
-      unexpectedEndOfInputTracker.onEndOfInput(bytesRead)
+      unexpectedEndOfInputTracker.onEndOfInput()
       return C.RESULT_END_OF_INPUT
     }
 
     bytesRead += read
+    unexpectedEndOfInputTracker.onBytesRead(read.toLong())
     bytesTransferred(read)
     return read
   }

@@ -416,10 +416,9 @@ public class OkHttpDataSource extends BaseDataSource implements HttpDataSource {
     long bytesToSkip = responseCode != 206 && dataSpec.position != 0 ? dataSpec.position : 0;
 
     // Determine the length of the data to be read, after skipping.
+    @Nullable String contentLengthHeader = response.header(HttpHeaders.CONTENT_LENGTH);
     long contentLength =
-        HttpUtil.getContentLength(
-            response.header(HttpHeaders.CONTENT_LENGTH),
-            response.header(HttpHeaders.CONTENT_RANGE));
+        HttpUtil.getContentLength(contentLengthHeader, response.header(HttpHeaders.CONTENT_RANGE));
     if (dataSpec.length != C.LENGTH_UNSET) {
       bytesToRead = dataSpec.length;
     } else {
@@ -428,7 +427,7 @@ public class OkHttpDataSource extends BaseDataSource implements HttpDataSource {
     unexpectedEndOfInputTracker.onOpen(
         dataSpec,
         responseCode,
-        contentLength,
+        contentLengthHeader,
         bytesToSkip,
         /* hasTransferEncoding= */ response.header(HttpHeaders.TRANSFER_ENCODING) != null);
 
@@ -607,12 +606,14 @@ public class OkHttpDataSource extends BaseDataSource implements HttpDataSource {
           throw new InterruptedIOException();
         }
         if (read == -1) {
+          unexpectedEndOfInputTracker.onEndOfInput();
           throw new HttpDataSourceException(
               dataSpec,
               PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE,
               HttpDataSourceException.TYPE_OPEN);
         }
         bytesToSkip -= read;
+        unexpectedEndOfInputTracker.onBytesRead(read);
         bytesTransferred(read);
       }
       return;
@@ -657,11 +658,12 @@ public class OkHttpDataSource extends BaseDataSource implements HttpDataSource {
 
     int read = castNonNull(responseByteStream).read(buffer, offset, readLength);
     if (read == -1) {
-      unexpectedEndOfInputTracker.onEndOfInput(bytesRead);
+      unexpectedEndOfInputTracker.onEndOfInput();
       return C.RESULT_END_OF_INPUT;
     }
 
     bytesRead += read;
+    unexpectedEndOfInputTracker.onBytesRead(read);
     bytesTransferred(read);
     return read;
   }

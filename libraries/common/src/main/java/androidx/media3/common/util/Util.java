@@ -159,6 +159,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.function.IntSupplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.zip.DataFormatException;
@@ -2387,6 +2388,35 @@ public final class Util {
   @UnstableApi
   public static long toLong(int mostSignificantBits, int leastSignificantBits) {
     return (toUnsignedLong(mostSignificantBits) << 32) | toUnsignedLong(leastSignificantBits);
+  }
+
+  /**
+   * Reads an unsigned variable-length <a href="https://en.wikipedia.org/wiki/LEB128">LEB128</a>
+   * value of at most {@code maxBytes} bytes into a {@code long}.
+   *
+   * @param readUnsignedByte A supplier returning the next unsigned byte value (in {@code [0, 255]}
+   *     or with the relevant low 8 bits), throwing if the underlying source has no more bytes.
+   * @param maxBytes The maximum number of encoded bytes to read, between 1 and 9 inclusive (at most
+   *     63 bits of unsigned data fit in a non-negative {@code long}).
+   * @return The decoded non-negative {@code long} value.
+   * @throws IllegalArgumentException If {@code maxBytes} is outside {@code [1, 9]}.
+   * @throws IllegalStateException If the LEB128 sequence has not terminated after {@code maxBytes}
+   *     bytes.
+   */
+  @RestrictTo(LIBRARY_GROUP)
+  public static long readUnsignedLeb128(
+      IntSupplier readUnsignedByte, @IntRange(from = 1, to = 9) int maxBytes) {
+    checkArgument(maxBytes >= 1 && maxBytes <= 9);
+    long value = 0;
+    for (int i = 0; i < maxBytes; i++) {
+      int currentByte = readUnsignedByte.getAsInt();
+      value |= (currentByte & 0x7FL) << (i * 7);
+      if ((currentByte & 0x80) == 0) {
+        return value;
+      }
+    }
+    throw new IllegalStateException(
+        "Unterminated LEB128 sequence exceeding " + maxBytes + " bytes.");
   }
 
   /**

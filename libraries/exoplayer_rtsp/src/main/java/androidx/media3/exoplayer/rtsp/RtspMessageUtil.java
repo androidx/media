@@ -110,7 +110,6 @@ import org.jspecify.annotations.Nullable;
       Pattern.compile("Basic realm=\"([^\"\\x00-\\x08\\x0A-\\x1f\\x7f]+)\"");
 
   private static final String RTSP_VERSION = "RTSP/1.0";
-  private static final String LF = new String(new byte[] {Ascii.LF});
   private static final String CRLF = new String(new byte[] {Ascii.CR, Ascii.LF});
 
   /**
@@ -348,9 +347,9 @@ import org.jspecify.annotations.Nullable;
     return STATUS_LINE_PATTERN.matcher(lines.get(0)).matches();
   }
 
-  /** Returns the lines in an RTSP message body split by the line terminator used in body. */
+  /** Returns the lines in an RTSP message body, split at any CRLF, CR or LF line terminator. */
   public static String[] splitRtspMessageBody(String body) {
-    return Util.split(body, body.contains(CRLF) ? CRLF : LF);
+    return Util.split(body, "\r\n|\r|\n");
   }
 
   /**

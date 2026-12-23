@@ -53,6 +53,7 @@ import androidx.media3.extractor.mp4.FragmentedMp4Extractor;
 import androidx.media3.extractor.mp4.Track;
 import androidx.media3.extractor.mp4.TrackEncryptionBox;
 import androidx.media3.extractor.text.DefaultSubtitleParserFactory;
+import androidx.media3.extractor.text.SubtitleFormatUtil;
 import androidx.media3.extractor.text.SubtitleParser;
 import com.google.common.collect.ImmutableList;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
@@ -98,20 +99,9 @@ public class DefaultSsChunkSource implements SsChunkSource {
      */
     @Override
     public Format getOutputTextFormat(Format sourceFormat) {
-      if (parseSubtitlesDuringExtraction && subtitleParserFactory.supportsFormat(sourceFormat)) {
-        return sourceFormat
-            .buildUpon()
-            .setSampleMimeType(MimeTypes.APPLICATION_MEDIA3_CUES)
-            .setCueReplacementBehavior(
-                subtitleParserFactory.getCueReplacementBehavior(sourceFormat))
-            .setCodecs(
-                sourceFormat.sampleMimeType
-                    + (sourceFormat.codecs != null ? " " + sourceFormat.codecs : ""))
-            .setSubsampleOffsetUs(Format.OFFSET_SAMPLE_RELATIVE)
-            .build();
-      } else {
-        return sourceFormat;
-      }
+      return parseSubtitlesDuringExtraction
+          ? SubtitleFormatUtil.getOutputFormat(sourceFormat, subtitleParserFactory)
+          : sourceFormat;
     }
 
     @Override

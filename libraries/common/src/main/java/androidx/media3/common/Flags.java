@@ -157,6 +157,7 @@ public final class Flags {
    *   <li>{@link #FLAG_USE_SURFACE_CONTROL_IN_COMPOSITION_PLAYER}
    *   <li>{@link #FLAG_REUSE_PERMANENT_REDIRECTED_URI}
    *   <li>{@link #FLAG_REMOVE_DISCONNECTED_LEGACY_BROWSER_CONTROLLERS}
+   *   <li>{@link #FLAG_THROW_ON_UNEXPECTED_END_OF_INPUT_IN_HTTP_DATA_SOURCE}
    * </ul>
    */
   @Documented
@@ -205,6 +206,7 @@ public final class Flags {
         FLAG_USE_SURFACE_CONTROL_IN_COMPOSITION_PLAYER,
         FLAG_REUSE_PERMANENT_REDIRECTED_URI,
         FLAG_REMOVE_DISCONNECTED_LEGACY_BROWSER_CONTROLLERS,
+        FLAG_THROW_ON_UNEXPECTED_END_OF_INPUT_IN_HTTP_DATA_SOURCE,
       })
   public @interface Flag {}
 
@@ -687,7 +689,28 @@ public final class Flags {
   @ExperimentalApi // TODO(b/597717570): Remove this flag (earliest cleanup: 2027-04-07).
   public static final int FLAG_REMOVE_DISCONNECTED_LEGACY_BROWSER_CONTROLLERS = 40;
 
-  @VisibleForTesting /* package */ static final int NEXT_FLAG_ID = 41;
+  /**
+   * Flag to throw an {@code HttpDataSourceException} in {@code HttpDataSource} implementations when
+   * a response ends cleanly before reading all bytes declared by its {@code Content-Length} header.
+   *
+   * <p>When enabled, {@code HttpEngineDataSource}, {@code CronetDataSource}, {@code
+   * OkHttpDataSource}, and {@code KtorDataSource} throw an {@code HttpDataSourceException} with
+   * {@link PlaybackException#ERROR_CODE_IO_NETWORK_CONNECTION_FAILED} wrapping a {@link
+   * java.net.ProtocolException} instead of returning {@link C#RESULT_END_OF_INPUT} on truncated
+   * reads (for example, HTTP/2 responses that terminate with {@code END_STREAM} before delivering
+   * all {@code Content-Length} bytes, or HTTP/1 streaming engines such as Ktor CIO that ignore
+   * premature EOF). On premature end-of-input while skipping to a requested position within {@code
+   * Content-Length} during {@code open()}, they likewise throw an {@code HttpDataSourceException}
+   * with {@link PlaybackException#ERROR_CODE_IO_NETWORK_CONNECTION_FAILED} wrapping a {@link
+   * java.net.ProtocolException} instead of {@link
+   * PlaybackException#ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE}. When disabled, truncated reads log
+   * a warning and return {@link C#RESULT_END_OF_INPUT}, and truncated skips throw {@link
+   * PlaybackException#ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE}.
+   */
+  @ExperimentalApi // TODO(b/599666226): Remove this flag (earliest cleanup: 2027-04-07).
+  public static final int FLAG_THROW_ON_UNEXPECTED_END_OF_INPUT_IN_HTTP_DATA_SOURCE = 41;
+
+  @VisibleForTesting /* package */ static final int NEXT_FLAG_ID = 42;
 
   private static final SparseBooleanArray STATIC_FLAG_STATES = new SparseBooleanArray();
 
