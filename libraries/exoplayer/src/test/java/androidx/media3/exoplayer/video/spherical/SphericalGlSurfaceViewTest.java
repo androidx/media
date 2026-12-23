@@ -35,7 +35,6 @@ import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestParameterInjector;
-import org.robolectric.util.ReflectionHelpers;
 
 /** Tests for {@link SphericalGLSurfaceView}. */
 @RunWith(RobolectricTestParameterInjector.class)
@@ -115,11 +114,10 @@ public final class SphericalGlSurfaceViewTest {
     // (0.1f), simulating a small cube mesh near the edge of the frustum.
     float[] point = {0.25f, 0, -0.05f, 1};
     float[] clipPoint = new float[4];
-    float[] viewProjectionMatrix = ReflectionHelpers.getField(renderer, "viewProjectionMatrix");
     Matrix.multiplyMV(
         clipPoint,
         /* resultVecOffset= */ 0,
-        viewProjectionMatrix,
+        renderer.viewProjectionMatrix,
         /* lhsMatOffset= */ 0,
         point,
         /* rhsVecOffset= */ 0);
@@ -143,9 +141,8 @@ public final class SphericalGlSurfaceViewTest {
 
   private void assertFrameScale(float horizontalScale, float verticalScale) {
     renderer.onDrawFrame(/* gl= */ null);
-    float[] viewProjectionMatrix = ReflectionHelpers.getField(renderer, "viewProjectionMatrix");
-    assertThat(viewProjectionMatrix[0]).isWithin(EPSILON).of(horizontalScale);
-    assertThat(viewProjectionMatrix[5]).isWithin(EPSILON).of(verticalScale);
+    assertThat(renderer.viewProjectionMatrix[0]).isWithin(EPSILON).of(horizontalScale);
+    assertThat(renderer.viewProjectionMatrix[5]).isWithin(EPSILON).of(verticalScale);
   }
 
   private static final class InvalidFieldOfViewDegreesProvider extends TestParameterValuesProvider {
