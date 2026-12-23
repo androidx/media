@@ -205,9 +205,11 @@ public final class SphericalGLSurfaceView extends GLSurfaceView {
     checkArgument(
         fieldOfViewDegrees >= MIN_FIELD_OF_VIEW_DEGREES
             && fieldOfViewDegrees <= MAX_FIELD_OF_VIEW_DEGREES,
-        "The field of view must be between %s and %s degrees inclusive.",
-        MIN_FIELD_OF_VIEW_DEGREES,
-        MAX_FIELD_OF_VIEW_DEGREES);
+        "The field of view must be between "
+            + MIN_FIELD_OF_VIEW_DEGREES
+            + " and "
+            + MAX_FIELD_OF_VIEW_DEGREES
+            + " degrees inclusive.");
     this.fieldOfViewDegrees = fieldOfViewDegrees;
     requestRender();
   }
@@ -314,7 +316,7 @@ public final class SphericalGLSurfaceView extends GLSurfaceView {
     private float appliedFieldOfViewDegrees;
 
     // There is no model matrix for this scene so viewProjectionMatrix is used for the mvpMatrix.
-    private final float[] viewProjectionMatrix = new float[16];
+    @VisibleForTesting /* package */ final float[] viewProjectionMatrix = new float[16];
 
     // Device orientation is derived from sensor data. This is accessed in the sensor's thread and
     // the GL thread.
