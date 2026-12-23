@@ -481,6 +481,10 @@ public final class AdPlaybackState {
               : Arrays.copyOf(this.mediaItems, states.length);
       @Nullable String[] ids = Arrays.copyOf(this.ids, states.length);
       ids[index] = adId;
+      @Nullable SkipInfo[] skipInfos =
+          this.skipInfos.length == states.length
+              ? this.skipInfos
+              : copySkipInfosWithSpaceForAdCount(this.skipInfos, states.length);
       return new AdGroup(
           timeUs,
           count,
