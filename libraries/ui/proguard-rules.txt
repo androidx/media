@@ -26,7 +26,7 @@
 }
 
 # Constructor method accessed via reflection in TrackSelectionDialogBuilder
--dontnote androidx.appcompat.app.AlertDialog.Builder
+-dontnote androidx.appcompat.app.AlertDialog$Builder
 -keepclassmembers class androidx.appcompat.app.AlertDialog$Builder {
   <init>(android.content.Context, int);
   public android.content.Context getContext();
@@ -37,7 +37,7 @@
   public androidx.appcompat.app.AlertDialog create();
 }
 # Equivalent methods needed when the library is de-jetified.
--dontnote android.support.v7.app.AlertDialog.Builder
+-dontnote android.support.v7.app.AlertDialog$Builder
 -keepclassmembers class android.support.v7.app.AlertDialog$Builder {
   <init>(android.content.Context, int);
   public android.content.Context getContext();
