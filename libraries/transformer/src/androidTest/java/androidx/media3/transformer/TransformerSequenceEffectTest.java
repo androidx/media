@@ -91,6 +91,13 @@ public final class TransformerSequenceEffectTest {
   private static final int EXPORT_WIDTH = 360;
   private static final int EXPORT_HEIGHT = 240;
   private static final int SQUARE_SIZE = 240;
+  private static final Format EXPORT_FORMAT =
+      MP4_ADVANCED_ASSET
+          .videoFormat
+          .buildUpon()
+          .setWidth(EXPORT_WIDTH)
+          .setHeight(EXPORT_HEIGHT)
+          .build();
 
   private final Context context = ApplicationProvider.getApplicationContext();
   @Rule public final TestName testName = new TestName();
@@ -130,7 +137,7 @@ public final class TransformerSequenceEffectTest {
         context,
         testId,
         /* inputFormat= */ MP4_ADVANCED_ASSET.videoFormat,
-        /* outputFormat= */ MP4_ADVANCED_ASSET.videoFormat);
+        /* outputFormat= */ EXPORT_FORMAT);
     OverlayEffect overlayEffect = createOverlayEffect();
     Composition composition =
         createVideoOnlyComposition(
@@ -575,7 +582,7 @@ public final class TransformerSequenceEffectTest {
         context,
         testId,
         /* inputFormat= */ MP4_ADVANCED_ASSET.videoFormat,
-        /* outputFormat= */ MP4_ADVANCED_ASSET.videoFormat);
+        /* outputFormat= */ EXPORT_FORMAT);
     Composition composition =
         createVideoOnlyComposition(
             Presentation.createForHeight(EXPORT_HEIGHT),
@@ -602,7 +609,7 @@ public final class TransformerSequenceEffectTest {
         context,
         testId,
         /* inputFormat= */ MP4_ADVANCED_ASSET.videoFormat,
-        /* outputFormat= */ MP4_ADVANCED_ASSET.videoFormat);
+        /* outputFormat= */ EXPORT_FORMAT);
     assumeFormatsSupported(
         context, testId, /* inputFormat= */ BT601_MOV_ASSET.videoFormat, /* outputFormat= */ null);
     Composition composition =
@@ -632,7 +639,7 @@ public final class TransformerSequenceEffectTest {
         context,
         testId,
         /* inputFormat= */ MP4_ADVANCED_ASSET.videoFormat,
-        /* outputFormat= */ MP4_ADVANCED_ASSET.videoFormat);
+        /* outputFormat= */ EXPORT_FORMAT);
     assumeFormatsSupported(
         context, testId, /* inputFormat= */ BT601_MOV_ASSET.videoFormat, /* outputFormat= */ null);
     Composition composition =

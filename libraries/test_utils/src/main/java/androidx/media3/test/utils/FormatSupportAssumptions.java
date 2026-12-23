@@ -212,6 +212,9 @@ public class FormatSupportAssumptions {
       width = format.height;
       height = format.width;
     }
+    if (width == 360 && height == 240 && deviceUnableToEncode360x240(mimeType)) {
+      return false;
+    }
     // Intentionally do not check fallback sizes so if this is true, DefaultEncoderFactory will be
     // able to encode with fallback disabled.
     // Do not use EncoderUtil.isSizeSupported or check camcorder profiles - the 1080p camcorder
@@ -225,6 +228,21 @@ public class FormatSupportAssumptions {
             || EncoderUtil.getSupportedBitrateRange(encoder, mimeType)
                 .contains(format.averageBitrate);
     return sizeSupported && bitrateSupported;
+  }
+
+  private static boolean deviceUnableToEncode360x240(String mimeType) {
+    // On these devices (observed up to API 36), the default H.264 encoder silently crops 360x240
+    // input frames to 320x240 in the encoded bitstream while reporting 360x240 in
+    // MediaCodec#getOutputFormat(). Also skip HEVC; CTS 360x240 verification for both codecs was
+    // added in
+    // https://android.googlesource.com/platform/cts/+/c390ad1bac2d984e532b2370bc4d865419478b5c
+    // (android-17.0.0_r2 / android17-qpr2-release). See b/396336331.
+    return SDK_INT <= 36
+        && (mimeType.equals(MimeTypes.VIDEO_H264) || mimeType.equals(MimeTypes.VIDEO_H265))
+        && (Ascii.equalsIgnoreCase(Build.MODEL, "SM-A366E")
+            || Ascii.equalsIgnoreCase(Build.MODEL, "SM-A366B")
+            || Ascii.equalsIgnoreCase(Build.MODEL, "moto g85 5G")
+            || Ascii.equalsIgnoreCase(Build.MODEL, "Pixel Watch 3"));
   }
 
   private static boolean canMux(Format format) {

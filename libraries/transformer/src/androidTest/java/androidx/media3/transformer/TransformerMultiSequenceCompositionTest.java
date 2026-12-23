@@ -36,6 +36,7 @@ import android.graphics.Bitmap;
 import android.net.Uri;
 import androidx.media3.common.C;
 import androidx.media3.common.Effect;
+import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.OverlaySettings;
 import androidx.media3.common.VideoCompositorSettings;
@@ -77,6 +78,13 @@ public final class TransformerMultiSequenceCompositionTest {
   private static final long ONE_FRAME_DURATION_MS = 33;
   private static final int EXPORT_WIDTH = 360;
   private static final int EXPORT_HEIGHT = 240;
+  private static final Format EXPORT_FORMAT =
+      MP4_ADVANCED_ASSET
+          .videoFormat
+          .buildUpon()
+          .setWidth(EXPORT_WIDTH)
+          .setHeight(EXPORT_HEIGHT)
+          .build();
 
   @Parameters(name = "{0},maxFramesInEncoder={1}")
   public static ImmutableList<Object[]> parameters() {
@@ -118,7 +126,7 @@ public final class TransformerMultiSequenceCompositionTest {
         context,
         testId,
         /* inputFormat= */ MP4_ADVANCED_ASSET.videoFormat,
-        /* outputFormat= */ MP4_ADVANCED_ASSET.videoFormat);
+        /* outputFormat= */ EXPORT_FORMAT);
 
     Composition composition =
         createComposition(
@@ -157,7 +165,7 @@ public final class TransformerMultiSequenceCompositionTest {
         context,
         testId,
         /* inputFormat= */ MP4_ADVANCED_ASSET.videoFormat,
-        /* outputFormat= */ MP4_ADVANCED_ASSET.videoFormat);
+        /* outputFormat= */ EXPORT_FORMAT);
 
     Composition composition =
         createComposition(
@@ -196,7 +204,7 @@ public final class TransformerMultiSequenceCompositionTest {
         context,
         testId,
         /* inputFormat= */ MP4_ADVANCED_ASSET.videoFormat,
-        /* outputFormat= */ MP4_ADVANCED_ASSET.videoFormat);
+        /* outputFormat= */ EXPORT_FORMAT);
 
     VideoCompositorSettings pictureInPictureVideoCompositorSettings =
         new VideoCompositorSettings() {
