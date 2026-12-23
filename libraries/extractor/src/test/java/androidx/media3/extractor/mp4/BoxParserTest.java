@@ -1509,10 +1509,16 @@ public final class BoxParserTest {
   }
 
   private static Mp4Box.ContainerBox createAudioTrak(int sampleEntryType, byte[]... childBoxes) {
+    return createAudioTrak(sampleEntryType, /* quickTimeSoundDescriptionVersion= */ 0, childBoxes);
+  }
+
+  private static Mp4Box.ContainerBox createAudioTrak(
+      int sampleEntryType, int quickTimeSoundDescriptionVersion, byte[]... childBoxes) {
     byte[] childData = Bytes.concat(childBoxes);
-    int sampleEntrySize = Mp4Box.HEADER_SIZE + 8 + 20 + childData.length;
+    int v1ExtensionSize = quickTimeSoundDescriptionVersion == 1 ? 16 : 0;
+    int sampleEntrySize = Mp4Box.HEADER_SIZE + 8 + 20 + v1ExtensionSize + childData.length;
     int stsdBoxSize = Mp4Box.FULL_HEADER_SIZE + 4 + sampleEntrySize;
-    byte[] stsdBytes =
+    ByteBuffer stsdBuffer =
         ByteBuffer.allocate(stsdBoxSize)
             .putInt(stsdBoxSize)
             .putInt(Mp4Box.TYPE_stsd)
@@ -1522,14 +1528,18 @@ public final class BoxParserTest {
             .putInt(sampleEntryType)
             .put(new byte[6]) // reserved
             .putShort((short) 1) // data_reference_index
-            .put(new byte[8]) // reserved
+            .putShort((short) quickTimeSoundDescriptionVersion)
+            .put(new byte[6]) // revision + vendor (or reserved for v0)
             .putShort((short) 2) // channelCount
             .putShort((short) 16) // sampleSize
             .putShort((short) 0) // compressionId
             .putShort((short) 0) // packetSize
-            .putInt(48_000 << 16) // sampleRate (16.16 fixed-point)
-            .put(childData)
-            .array();
+            .putInt(48_000 << 16); // sampleRate (16.16 fixed-point)
+    if (quickTimeSoundDescriptionVersion == 1) {
+      // QuickTime v1 extension: samplesPerPacket, bytesPerPacket, bytesPerFrame, bytesPerSample.
+      stsdBuffer.putInt(1).putInt(3).putInt(6).putInt(2);
+    }
+    byte[] stsdBytes = stsdBuffer.put(childData).array();
     Mp4Box.ContainerBox stbl = new Mp4Box.ContainerBox(Mp4Box.TYPE_stbl, /* endPosition= */ 0);
     stbl.add(new Mp4Box.LeafBox(Mp4Box.TYPE_stsd, new ParsableByteArray(stsdBytes)));
     Mp4Box.ContainerBox minf = new Mp4Box.ContainerBox(Mp4Box.TYPE_minf, /* endPosition= */ 0);
@@ -2361,6 +2371,182 @@ public final class BoxParserTest {
   private static byte[] createRawBox(int declaredSize, String type, byte[]... bodyParts) {
     return Bytes.concat(
         Ints.toByteArray(declaredSize), type.getBytes(UTF_8), Bytes.concat(bodyParts));
+  }
+
+  @Test
+  public void parseTrak_quickTimeV1PcmWaveEnda_parsesPcmEncoding(
+      @TestParameter({"in24", "in32", "fl32", "fl64"}) String fourCc,
+      @TestParameter boolean isLittleEndian)
+      throws ParserException {
+    int sampleEntryType = Util.getIntegerCodeForString(fourCc);
+    byte[] frmaBox = BoxUtils.wrapIntoBox("frma", Ints.toByteArray(sampleEntryType));
+    byte[] terminatorBox = new byte[] {0, 0, 0, 8, 0, 0, 0, 0};
+    byte[] waveBox =
+        BoxUtils.wrapIntoBox(
+            "wave",
+            frmaBox,
+            createEndaBox(/* littleEndian= */ isLittleEndian ? 1 : 0),
+            terminatorBox);
+
+    Track track =
+        BoxParser.parseTrak(
+            createAudioTrak(sampleEntryType, /* quickTimeSoundDescriptionVersion= */ 1, waveBox),
+            createSimpleMvhd(),
+            /* duration= */ C.TIME_UNSET,
+            /* drmInitData= */ null,
+            /* ignoreEditLists= */ false,
+            /* isQuickTime= */ true);
+
+    assertThat(track).isNotNull();
+    assertThat(track.format.sampleMimeType).isEqualTo(MimeTypes.AUDIO_RAW);
+    int expectedPcmEncoding = getExpectedQuickTimePcmEncoding(fourCc, isLittleEndian);
+    assertThat(track.format.pcmEncoding).isEqualTo(expectedPcmEncoding);
+    assertThat(track.format.channelCount).isEqualTo(2);
+    assertThat(track.format.sampleRate).isEqualTo(48_000);
+  }
+
+  @Test
+  public void parseTrak_v1In24WithIsQuickTimeFalse_parsesLittleEndian() throws ParserException {
+    byte[] frmaBox = BoxUtils.wrapIntoBox("frma", Ints.toByteArray(Mp4Box.TYPE_in24));
+    byte[] terminatorBox = new byte[] {0, 0, 0, 8, 0, 0, 0, 0};
+    byte[] waveBox =
+        BoxUtils.wrapIntoBox("wave", frmaBox, createEndaBox(/* littleEndian= */ 1), terminatorBox);
+
+    Track track =
+        BoxParser.parseTrak(
+            createAudioTrak(Mp4Box.TYPE_in24, /* quickTimeSoundDescriptionVersion= */ 1, waveBox),
+            createSimpleMvhd(),
+            /* duration= */ C.TIME_UNSET,
+            /* drmInitData= */ null,
+            /* ignoreEditLists= */ false,
+            /* isQuickTime= */ false);
+
+    assertThat(track).isNotNull();
+    assertThat(track.format.sampleMimeType).isEqualTo(MimeTypes.AUDIO_RAW);
+    assertThat(track.format.pcmEncoding).isEqualTo(C.ENCODING_PCM_24BIT);
+  }
+
+  @Test
+  public void parseTrak_quickTimeV1In24WithoutEnda_defaultsToBigEndian() throws ParserException {
+    Track track =
+        BoxParser.parseTrak(
+            createAudioTrak(Mp4Box.TYPE_in24, /* quickTimeSoundDescriptionVersion= */ 1),
+            createSimpleMvhd(),
+            /* duration= */ C.TIME_UNSET,
+            /* drmInitData= */ null,
+            /* ignoreEditLists= */ false,
+            /* isQuickTime= */ true);
+
+    assertThat(track).isNotNull();
+    assertThat(track.format.sampleMimeType).isEqualTo(MimeTypes.AUDIO_RAW);
+    assertThat(track.format.pcmEncoding).isEqualTo(C.ENCODING_PCM_24BIT_BIG_ENDIAN);
+  }
+
+  @Test
+  public void parseTrak_quickTimeV1In24DirectEnda_parsesLittleEndian() throws ParserException {
+    Track track =
+        BoxParser.parseTrak(
+            createAudioTrak(
+                Mp4Box.TYPE_in24,
+                /* quickTimeSoundDescriptionVersion= */ 1,
+                createEndaBox(/* littleEndian= */ 1)),
+            createSimpleMvhd(),
+            /* duration= */ C.TIME_UNSET,
+            /* drmInitData= */ null,
+            /* ignoreEditLists= */ false,
+            /* isQuickTime= */ true);
+
+    assertThat(track).isNotNull();
+    assertThat(track.format.sampleMimeType).isEqualTo(MimeTypes.AUDIO_RAW);
+    assertThat(track.format.pcmEncoding).isEqualTo(C.ENCODING_PCM_24BIT);
+  }
+
+  @Test
+  public void parseTrak_quickTimeV1In24ShortEnda_defaultsToBigEndian() throws ParserException {
+    byte[] shortEndaWaveBox = BoxUtils.wrapIntoBox("wave", BoxUtils.wrapIntoBox("enda"));
+
+    Track track =
+        BoxParser.parseTrak(
+            createAudioTrak(
+                Mp4Box.TYPE_in24, /* quickTimeSoundDescriptionVersion= */ 1, shortEndaWaveBox),
+            createSimpleMvhd(),
+            /* duration= */ C.TIME_UNSET,
+            /* drmInitData= */ null,
+            /* ignoreEditLists= */ false,
+            /* isQuickTime= */ true);
+
+    assertThat(track).isNotNull();
+    assertThat(track.format.sampleMimeType).isEqualTo(MimeTypes.AUDIO_RAW);
+    assertThat(track.format.pcmEncoding).isEqualTo(C.ENCODING_PCM_24BIT_BIG_ENDIAN);
+  }
+
+  @Test
+  public void parseTrak_quickTimeV1In24EndaExceedsWave_throwsParserException() {
+    // 9-byte enda claiming size 10 inside a 17-byte wave, followed by a free box so an unbounded
+    // read would spill into the free box and read 0x0100 (little-endian).
+    byte[] truncatedEnda =
+        ByteBuffer.allocate(9).putInt(10).putInt(Mp4Box.TYPE_enda).put((byte) 1).array();
+    byte[] waveBox = BoxUtils.wrapIntoBox("wave", truncatedEnda);
+    byte[] trailingFreeBox = BoxUtils.wrapIntoBox("free");
+
+    assertThrows(
+        ParserException.class,
+        () ->
+            BoxParser.parseTrak(
+                createAudioTrak(
+                    Mp4Box.TYPE_in24,
+                    /* quickTimeSoundDescriptionVersion= */ 1,
+                    waveBox,
+                    trailingFreeBox),
+                createSimpleMvhd(),
+                /* duration= */ C.TIME_UNSET,
+                /* drmInitData= */ null,
+                /* ignoreEditLists= */ false,
+                /* isQuickTime= */ true));
+  }
+
+  @Test
+  public void parseTrak_quickTimeV1In24MalformedWave_throwsParserException(
+      @TestParameter({
+            "7FFFFFFF656E64610001", // 'enda' declaring Integer.MAX_VALUE size
+            "00000001", // 4 trailing bytes (< 8-byte box header) at end of stsd
+            "7FFFFFFF66726D6100000001" // Preceding 'frma' child declaring Integer.MAX_VALUE size
+          })
+          String wavePayloadHex) {
+    byte[] waveBox = BoxUtils.wrapIntoBox("wave", Util.getBytesFromHexString(wavePayloadHex));
+
+    assertThrows(
+        ParserException.class,
+        () ->
+            BoxParser.parseTrak(
+                createAudioTrak(
+                    Mp4Box.TYPE_in24, /* quickTimeSoundDescriptionVersion= */ 1, waveBox),
+                createSimpleMvhd(),
+                /* duration= */ C.TIME_UNSET,
+                /* drmInitData= */ null,
+                /* ignoreEditLists= */ false,
+                /* isQuickTime= */ true));
+  }
+
+  private static @C.PcmEncoding int getExpectedQuickTimePcmEncoding(
+      String fourCc, boolean isLittleEndian) {
+    switch (fourCc) {
+      case "in24":
+        return isLittleEndian ? C.ENCODING_PCM_24BIT : C.ENCODING_PCM_24BIT_BIG_ENDIAN;
+      case "in32":
+        return isLittleEndian ? C.ENCODING_PCM_32BIT : C.ENCODING_PCM_32BIT_BIG_ENDIAN;
+      case "fl32":
+        return isLittleEndian ? C.ENCODING_PCM_FLOAT : C.ENCODING_PCM_FLOAT_BIG_ENDIAN;
+      case "fl64":
+        return isLittleEndian ? C.ENCODING_PCM_DOUBLE : C.ENCODING_PCM_DOUBLE_BIG_ENDIAN;
+      default:
+        throw new IllegalArgumentException(fourCc);
+    }
+  }
+
+  private static byte[] createEndaBox(int littleEndian) {
+    return BoxUtils.wrapIntoBox(
+        "enda", ByteBuffer.allocate(2).putShort((short) littleEndian).array());
   }
 
   private static Track createSimpleAudioTrack() {
