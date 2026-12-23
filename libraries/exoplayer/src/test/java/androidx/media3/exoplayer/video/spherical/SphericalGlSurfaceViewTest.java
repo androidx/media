@@ -15,7 +15,14 @@
  */
 package androidx.media3.exoplayer.video.spherical;
 
+import static androidx.media3.exoplayer.video.spherical.SphericalGLSurfaceView.MAX_FIELD_OF_VIEW_DEGREES;
+import static androidx.media3.exoplayer.video.spherical.SphericalGLSurfaceView.MIN_FIELD_OF_VIEW_DEGREES;
 import static com.google.common.truth.Truth.assertThat;
+import static java.lang.Math.nextDown;
+import static java.lang.Math.nextUp;
+import static java.lang.Math.sqrt;
+import static java.lang.Math.tan;
+import static java.lang.Math.toRadians;
 import static org.junit.Assert.assertThrows;
 
 import android.content.Context;
@@ -32,24 +39,24 @@ import org.robolectric.util.ReflectionHelpers;
 
 /** Tests for {@link SphericalGLSurfaceView}. */
 @RunWith(RobolectricTestParameterInjector.class)
-public final class SphericalGLSurfaceViewTest {
+public final class SphericalGlSurfaceViewTest {
 
   private static final float EPSILON = 0.00001f;
-  private static final float SQRT_3 = (float) Math.sqrt(3);
+  private static final float SQRT_3 = (float) sqrt(3);
 
-  private SphericalGLSurfaceView sphericalGLSurfaceView;
+  private SphericalGLSurfaceView sphericalGlSurfaceView;
   private SphericalGLSurfaceView.Renderer renderer;
 
   @Before
   public void setUp() {
     Context context = ApplicationProvider.getApplicationContext();
-    sphericalGLSurfaceView = new SphericalGLSurfaceView(context);
-    renderer = sphericalGLSurfaceView.new Renderer(new SceneRenderer());
+    sphericalGlSurfaceView = new SphericalGLSurfaceView(context);
+    renderer = sphericalGlSurfaceView.new Renderer(new SceneRenderer());
   }
 
   @Test
   public void getFieldOfViewDegrees_byDefault_returns90Degrees() {
-    assertThat(sphericalGLSurfaceView.getFieldOfViewDegrees()).isEqualTo(90);
+    assertThat(sphericalGlSurfaceView.getFieldOfViewDegrees()).isEqualTo(90);
   }
 
   @Test
@@ -66,15 +73,15 @@ public final class SphericalGLSurfaceViewTest {
     renderer.onSurfaceChanged(/* gl= */ null, /* width= */ 200, /* height= */ 100);
     assertFrameScale(/* horizontalScale= */ 1, /* verticalScale= */ 2);
 
-    sphericalGLSurfaceView.setFieldOfViewDegrees(60);
+    sphericalGlSurfaceView.setFieldOfViewDegrees(60);
 
-    assertThat(sphericalGLSurfaceView.getFieldOfViewDegrees()).isEqualTo(60);
+    assertThat(sphericalGlSurfaceView.getFieldOfViewDegrees()).isEqualTo(60);
     assertFrameScale(/* horizontalScale= */ SQRT_3, /* verticalScale= */ 2 * SQRT_3);
   }
 
   @Test
   public void setFieldOfViewDegrees_beforeSurfaceChanged_appliesAndSurvivesResize() {
-    sphericalGLSurfaceView.setFieldOfViewDegrees(120);
+    sphericalGlSurfaceView.setFieldOfViewDegrees(120);
 
     renderer.onSurfaceChanged(/* gl= */ null, /* width= */ 100, /* height= */ 200);
     assertFrameScale(/* horizontalScale= */ 2 / SQRT_3, /* verticalScale= */ 1 / SQRT_3);
@@ -87,21 +94,21 @@ public final class SphericalGLSurfaceViewTest {
   public void setFieldOfViewDegrees_atInclusiveBounds_appliesProjection() {
     renderer.onSurfaceChanged(/* gl= */ null, /* width= */ 100, /* height= */ 100);
 
-    sphericalGLSurfaceView.setFieldOfViewDegrees(1);
-    float narrowScale = (float) (1 / Math.tan(Math.toRadians(0.5)));
-    assertThat(sphericalGLSurfaceView.getFieldOfViewDegrees()).isEqualTo(1);
+    sphericalGlSurfaceView.setFieldOfViewDegrees(MIN_FIELD_OF_VIEW_DEGREES);
+    float narrowScale = (float) (1 / tan(toRadians(MIN_FIELD_OF_VIEW_DEGREES / 2)));
+    assertThat(sphericalGlSurfaceView.getFieldOfViewDegrees()).isEqualTo(MIN_FIELD_OF_VIEW_DEGREES);
     assertFrameScale(narrowScale, narrowScale);
 
-    sphericalGLSurfaceView.setFieldOfViewDegrees(160);
-    float wideScale = (float) (1 / Math.tan(Math.toRadians(80)));
-    assertThat(sphericalGLSurfaceView.getFieldOfViewDegrees()).isEqualTo(160);
+    sphericalGlSurfaceView.setFieldOfViewDegrees(MAX_FIELD_OF_VIEW_DEGREES);
+    float wideScale = (float) (1 / tan(toRadians(MAX_FIELD_OF_VIEW_DEGREES / 2)));
+    assertThat(sphericalGlSurfaceView.getFieldOfViewDegrees()).isEqualTo(MAX_FIELD_OF_VIEW_DEGREES);
     assertFrameScale(wideScale, wideScale);
   }
 
   @Test
   public void setFieldOfViewDegrees_atWideAngle_keepsSmallMeshVisibleNearEdge() {
     renderer.onSurfaceChanged(/* gl= */ null, /* width= */ 100, /* height= */ 100);
-    sphericalGLSurfaceView.setFieldOfViewDegrees(160);
+    sphericalGlSurfaceView.setFieldOfViewDegrees(MAX_FIELD_OF_VIEW_DEGREES);
     renderer.onDrawFrame(/* gl= */ null);
 
     // Point at atan2(0.25, 0.05) ~= 78.7 degrees (< 80-degree half-FOV) and closer than Z_NEAR
@@ -125,13 +132,13 @@ public final class SphericalGLSurfaceViewTest {
   public void setFieldOfViewDegrees_outsideSupportedRange_throwsAndPreservesValue(
       @TestParameter(valuesProvider = InvalidFieldOfViewDegreesProvider.class)
           float invalidFieldOfViewDegrees) {
-    sphericalGLSurfaceView.setFieldOfViewDegrees(60);
+    sphericalGlSurfaceView.setFieldOfViewDegrees(60);
 
     assertThrows(
         IllegalArgumentException.class,
-        () -> sphericalGLSurfaceView.setFieldOfViewDegrees(invalidFieldOfViewDegrees));
+        () -> sphericalGlSurfaceView.setFieldOfViewDegrees(invalidFieldOfViewDegrees));
 
-    assertThat(sphericalGLSurfaceView.getFieldOfViewDegrees()).isEqualTo(60);
+    assertThat(sphericalGlSurfaceView.getFieldOfViewDegrees()).isEqualTo(60);
   }
 
   private void assertFrameScale(float horizontalScale, float verticalScale) {
@@ -149,8 +156,8 @@ public final class SphericalGLSurfaceViewTest {
           value(Float.NEGATIVE_INFINITY).withName("NEGATIVE_INFINITY"),
           value(-1f).withName("-1"),
           value(0f).withName("0"),
-          value(Math.nextDown(1f)).withName("justBelowMin"),
-          value(Math.nextUp(160f)).withName("justAboveMax"),
+          value(nextDown(MIN_FIELD_OF_VIEW_DEGREES)).withName("justBelowMin"),
+          value(nextUp(MAX_FIELD_OF_VIEW_DEGREES)).withName("justAboveMax"),
           value(Float.POSITIVE_INFINITY).withName("POSITIVE_INFINITY"));
     }
   }

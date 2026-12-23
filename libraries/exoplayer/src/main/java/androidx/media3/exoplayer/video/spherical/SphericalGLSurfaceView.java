@@ -17,6 +17,11 @@ package androidx.media3.exoplayer.video.spherical;
 
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
+import static java.lang.Math.atan;
+import static java.lang.Math.max;
+import static java.lang.Math.tan;
+import static java.lang.Math.toDegrees;
+import static java.lang.Math.toRadians;
 
 import android.content.Context;
 import android.graphics.PointF;
@@ -70,10 +75,14 @@ public final class SphericalGLSurfaceView extends GLSurfaceView {
     void onVideoSurfaceDestroyed(Surface surface);
   }
 
-  private static final int MIN_FIELD_OF_VIEW_DEGREES = 1;
-  private static final float DEFAULT_FIELD_OF_VIEW_DEGREES = 90;
+  /** The minimum supported field of view, in degrees. */
+  public static final float MIN_FIELD_OF_VIEW_DEGREES = 1f;
+
   // Keep the projection away from the singularity at 180 degrees.
-  private static final int MAX_FIELD_OF_VIEW_DEGREES = 160;
+  /** The maximum supported field of view, in degrees. */
+  public static final float MAX_FIELD_OF_VIEW_DEGREES = 160f;
+
+  private static final float DEFAULT_FIELD_OF_VIEW_DEGREES = 90f;
   private static final float Z_NEAR = 0.1f;
   private static final float Z_FAR = 100;
 
@@ -89,7 +98,8 @@ public final class SphericalGLSurfaceView extends GLSurfaceView {
   private final Handler mainHandler;
   private final TouchTracker touchTracker;
   private final SceneRenderer scene;
-  private volatile float fieldOfViewDegrees = DEFAULT_FIELD_OF_VIEW_DEGREES;
+  // Accessed on any thread.
+  private volatile float fieldOfViewDegrees;
   private @Nullable SurfaceTexture surfaceTexture;
   private @Nullable Surface surface;
   private boolean useSensorRotation;
@@ -126,6 +136,7 @@ public final class SphericalGLSurfaceView extends GLSurfaceView {
     @SuppressWarnings("deprecation") // Context.getDisplay() throws for non-visual contexts.
     Display display = checkNotNull(windowManager).getDefaultDisplay();
     orientationListener = new OrientationListener(display, touchTracker, renderer);
+    fieldOfViewDegrees = DEFAULT_FIELD_OF_VIEW_DEGREES;
     useSensorRotation = true;
 
     setEGLContextClientVersion(2);
@@ -180,13 +191,17 @@ public final class SphericalGLSurfaceView extends GLSurfaceView {
   }
 
   /**
-   * Sets the camera's field of view along the longer axis of the view. The default is 90 degrees.
-   * Smaller angles zoom in and larger angles zoom out.
+   * Sets the camera's field of view along the longer axis of the view.
    *
-   * @param fieldOfViewDegrees An angle in degrees, from 1 to 160 inclusive.
+   * <p>The default is 90 degrees. Smaller angles zoom in and larger angles zoom out.
+   *
+   * @param fieldOfViewDegrees An angle in degrees, from {@link #MIN_FIELD_OF_VIEW_DEGREES} to
+   *     {@link #MAX_FIELD_OF_VIEW_DEGREES} inclusive.
    * @throws IllegalArgumentException If the angle is outside the supported range.
    */
-  public void setFieldOfViewDegrees(@FloatRange(from = 1, to = 160) float fieldOfViewDegrees) {
+  public void setFieldOfViewDegrees(
+      @FloatRange(from = MIN_FIELD_OF_VIEW_DEGREES, to = MAX_FIELD_OF_VIEW_DEGREES)
+          float fieldOfViewDegrees) {
     checkArgument(
         fieldOfViewDegrees >= MIN_FIELD_OF_VIEW_DEGREES
             && fieldOfViewDegrees <= MAX_FIELD_OF_VIEW_DEGREES,
@@ -202,7 +217,7 @@ public final class SphericalGLSurfaceView extends GLSurfaceView {
    *
    * <p>The default is 90 degrees.
    */
-  @FloatRange(from = 1, to = 160)
+  @FloatRange(from = MIN_FIELD_OF_VIEW_DEGREES, to = MAX_FIELD_OF_VIEW_DEGREES)
   public float getFieldOfViewDegrees() {
     return fieldOfViewDegrees;
   }
@@ -397,17 +412,22 @@ public final class SphericalGLSurfaceView extends GLSurfaceView {
     }
 
     private void updateProjectionMatrix(float fieldOfViewDegrees) {
-      double tanHalfFieldOfView = Math.tan(Math.toRadians(fieldOfViewDegrees / 2));
+      double tanHalfFieldOfView = tan(toRadians(fieldOfViewDegrees / 2));
       float verticalFieldOfViewDegrees = fieldOfViewDegrees;
       if (aspectRatio > 1) {
         verticalFieldOfViewDegrees =
-            (float) (2 * Math.toDegrees(Math.atan(tanHalfFieldOfView / aspectRatio)));
+            (float) (2 * toDegrees(atan(tanHalfFieldOfView / aspectRatio)));
       }
       // Move the near plane closer when zooming out so that its width along the longer axis
       // does not grow and clip nearby mesh geometry.
-      float nearPlane = (float) (Z_NEAR / Math.max(1, tanHalfFieldOfView));
+      float nearPlane = (float) (Z_NEAR / max(1, tanHalfFieldOfView));
       Matrix.perspectiveM(
-          projectionMatrix, 0, verticalFieldOfViewDegrees, aspectRatio, nearPlane, Z_FAR);
+          projectionMatrix,
+          /* offset= */ 0,
+          verticalFieldOfViewDegrees,
+          aspectRatio,
+          nearPlane,
+          Z_FAR);
       appliedFieldOfViewDegrees = fieldOfViewDegrees;
     }
   }
