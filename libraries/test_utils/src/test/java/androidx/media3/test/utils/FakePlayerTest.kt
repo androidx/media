@@ -30,9 +30,9 @@ import androidx.media3.common.Tracks
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.common.truth.Truth.assertThat
 import java.util.concurrent.TimeUnit
+import kotlin.test.assertFailsWith
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestCoroutineScheduler
-import org.junit.Assert.assertThrows
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.mockito.Mockito.mock
@@ -191,9 +191,7 @@ class FakePlayerTest {
           )
       )
 
-    assertThrows(IllegalArgumentException::class.java) {
-      player.setDuration("item_uid", durationMs = 800L)
-    }
+    assertFailsWith<IllegalArgumentException> { player.setDuration("item_uid", durationMs = 800L) }
   }
 
   @Test
@@ -213,7 +211,7 @@ class FakePlayerTest {
           )
       )
 
-    assertThrows(IllegalArgumentException::class.java) {
+    assertFailsWith<IllegalArgumentException> {
       player.setOriginalDuration("item_uid", originalDurationMs = 1_000L)
     }
   }
@@ -223,7 +221,7 @@ class FakePlayerTest {
     val player = FakePlayer(throwWhenCommandUnavailable = true)
     player.removeCommands(Player.COMMAND_PLAY_PAUSE)
 
-    assertThrows(IllegalStateException::class.java) { player.play() }
+    assertFailsWith<IllegalStateException> { player.play() }
   }
 
   @Test
@@ -232,7 +230,7 @@ class FakePlayerTest {
     player.removeCommands(Player.COMMAND_SET_MEDIA_ITEM)
     val mediaItem = MediaItem.fromUri("https://example.com/video.mp4")
 
-    assertThrows(IllegalStateException::class.java) { player.setMediaItem(mediaItem) }
+    assertFailsWith<IllegalStateException> { player.setMediaItem(mediaItem) }
   }
 
   @Test
@@ -252,7 +250,7 @@ class FakePlayerTest {
     player.removeCommands(Player.COMMAND_CHANGE_MEDIA_ITEMS)
     val mediaItems = listOf(MediaItem.fromUri("https://example.com/video.mp4"))
 
-    assertThrows(IllegalStateException::class.java) { player.setMediaItems(mediaItems) }
+    assertFailsWith<IllegalStateException> { player.setMediaItems(mediaItems) }
   }
 
   @Test
@@ -260,8 +258,8 @@ class FakePlayerTest {
     val player = FakePlayer(playlist = seekablePlaylist, throwWhenCommandUnavailable = true)
     player.removeCommands(Player.COMMAND_GET_VOLUME, Player.COMMAND_GET_TIMELINE)
 
-    assertThrows(IllegalStateException::class.java) { player.volume }
-    assertThrows(IllegalStateException::class.java) { player.currentTimeline }
+    assertFailsWith<IllegalStateException> { player.volume }
+    assertFailsWith<IllegalStateException> { player.currentTimeline }
     assertThat(player.currentMediaItem).isNotNull()
   }
 
@@ -300,8 +298,8 @@ class FakePlayerTest {
     player.pause()
 
     assertThat(player.playWhenReady).isFalse()
-    assertThrows(IllegalStateException::class.java) { player.currentTimeline }
-    assertThrows(IllegalStateException::class.java) { player.currentMediaItem }
+    assertFailsWith<IllegalStateException> { player.currentTimeline }
+    assertFailsWith<IllegalStateException> { player.currentMediaItem }
   }
 
   @Test
@@ -309,7 +307,7 @@ class FakePlayerTest {
     val player = FakePlayer(throwWhenCommandUnavailable = true)
     player.removeCommands(Player.COMMAND_RELEASE)
 
-    assertThrows(IllegalStateException::class.java) { player.release() }
+    assertFailsWith<IllegalStateException> { player.release() }
     assertThat(player.released).isFalse()
 
     player.addCommands(Player.COMMAND_RELEASE)
@@ -558,7 +556,7 @@ class FakePlayerTest {
           )
       )
 
-    assertThrows(IllegalArgumentException::class.java) {
+    assertFailsWith<IllegalArgumentException> {
       player.setAdPlaybackState("item_uid", AdPlaybackState(/* adsId= */ "ads"))
     }
   }
@@ -730,7 +728,7 @@ class FakePlayerTest {
     assertThat(player.isCommandAvailable(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)).isFalse()
     player.seekTo(/* positionMs= */ 500L)
     assertThat(player.playbackState).isEqualTo(Player.STATE_READY)
-    assertThrows(IllegalStateException::class.java) { player.seekToPreviousMediaItem() }
+    assertFailsWith<IllegalStateException> { player.seekToPreviousMediaItem() }
   }
 
   @Test
