@@ -418,6 +418,10 @@
         `WearUnsuitableOutputPlaybackSuppressionResolverListener` where playback
         paused by audio becoming noisy right before audio output became
         unsuitable would not auto-resume when a suitable output reconnected.
+    *   Fix an `Activity` leak in `PlayerSurface` (and `ContentFrame`) where a
+        `Player` that outlives the composition kept holding a reference to the
+        released `SurfaceView` or `TextureView`
+        ([#3640](https://github.com/androidx/media/issues/3640)).
 *   Downloads:
 *   Ktor extension:
 *   OkHttp extension:

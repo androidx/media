@@ -20,6 +20,8 @@ import android.content.Context
 import android.graphics.Canvas
 import android.os.Build.FINGERPRINT
 import android.os.Build.VERSION.SDK_INT
+import android.os.Handler
+import android.os.Looper
 import android.view.SurfaceControl
 import android.view.SurfaceView
 import android.view.TextureView
@@ -136,10 +138,24 @@ private fun <T : View> PlayerSurfaceInternal(
 ) {
   var view by remember { mutableStateOf<T?>(null) }
 
+  fun clearAttachedPlayer(targetView: T) {
+    targetView.attachedPlayer?.let { previousPlayer ->
+      if (previousPlayer.isCommandAvailable(Player.COMMAND_SET_VIDEO_SURFACE)) {
+        previousPlayer.clearVideoView(targetView)
+      }
+      targetView.attachedPlayer = null
+    }
+  }
+
   AndroidView(
     modifier = modifier,
     factory = { createView(it) },
     onReset = {},
+    onRelease = { releasedView ->
+      // Schedule clearing on the main thread so a new PlayerSurface attaching to the same player
+      // in the same frame can take over first without triggering a placeholder surface.
+      Handler(Looper.getMainLooper()).post { clearAttachedPlayer(releasedView) }
+    },
     update = { view = it },
   )
 
@@ -177,14 +193,7 @@ private fun <T : View> PlayerSurfaceInternal(
         // previous player. Instead, we schedule clearing of the view for later on the main thread,
         // since that player might have a new view attached to it in the meantime. This will avoid
         // unnecessarily creating a Surface placeholder.
-        withContext(Dispatchers.Main) {
-          view.attachedPlayer?.let { previousPlayer ->
-            if (previousPlayer.isCommandAvailable(Player.COMMAND_SET_VIDEO_SURFACE)) {
-              previousPlayer.clearVideoView(view)
-            }
-            view.attachedPlayer = null
-          }
-        }
+        withContext(Dispatchers.Main) { clearAttachedPlayer(view) }
       }
     }
   }

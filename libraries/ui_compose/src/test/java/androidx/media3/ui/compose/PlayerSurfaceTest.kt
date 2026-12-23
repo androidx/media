@@ -22,9 +22,11 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.MutableIntState
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -47,6 +49,7 @@ import org.mockito.AdditionalAnswers.delegatesTo
 import org.mockito.ArgumentMatchers.any
 import org.mockito.Mockito.inOrder
 import org.mockito.Mockito.mock
+import org.mockito.Mockito.never
 import org.mockito.Mockito.spy
 import org.mockito.Mockito.verify
 
@@ -157,6 +160,116 @@ class PlayerSurfaceTest {
 
     assertThat(nonNullPlayer.videoOutput).isNull()
     verify(spyPlayer).clearVideoSurfaceView(any())
+  }
+
+  @Test
+  fun playerSurface_surfaceViewRemovedFromComposition_clearsVideoSurfaceOnPlayer() {
+    val nonNullPlayer = FakePlayer()
+    val spyPlayer = spy(ForwardingPlayer(nonNullPlayer))
+    lateinit var showSurface: MutableState<Boolean>
+    composeTestRule.setContent {
+      showSurface = remember { mutableStateOf(true) }
+      if (showSurface.value) {
+        PlayerSurface(player = spyPlayer, surfaceType = SURFACE_TYPE_SURFACE_VIEW)
+      }
+    }
+    assertThat(nonNullPlayer.videoOutput).isInstanceOf(SurfaceView::class.java)
+
+    showSurface.value = false
+    composeTestRule.waitForIdle()
+
+    assertThat(nonNullPlayer.videoOutput).isNull()
+    verify(spyPlayer).clearVideoSurfaceView(any())
+  }
+
+  @Test
+  fun playerSurface_textureViewRemovedFromComposition_clearsVideoSurfaceOnPlayer() {
+    val nonNullPlayer = FakePlayer()
+    val spyPlayer = spy(ForwardingPlayer(nonNullPlayer))
+    lateinit var showSurface: MutableState<Boolean>
+    composeTestRule.setContent {
+      showSurface = remember { mutableStateOf(true) }
+      if (showSurface.value) {
+        PlayerSurface(player = spyPlayer, surfaceType = SURFACE_TYPE_TEXTURE_VIEW)
+      }
+    }
+    assertThat(nonNullPlayer.videoOutput).isInstanceOf(TextureView::class.java)
+
+    showSurface.value = false
+    composeTestRule.waitForIdle()
+
+    assertThat(nonNullPlayer.videoOutput).isNull()
+    verify(spyPlayer).clearVideoTextureView(any())
+  }
+
+  @Test
+  fun playerSurface_removedFromCompositionWithoutSupportedCommand_doesNotClearVideoSurface() {
+    val nonNullPlayer = FakePlayer()
+    val spyPlayer = spy(ForwardingPlayer(nonNullPlayer))
+    lateinit var showSurface: MutableState<Boolean>
+    composeTestRule.setContent {
+      showSurface = remember { mutableStateOf(true) }
+      if (showSurface.value) {
+        PlayerSurface(player = spyPlayer, surfaceType = SURFACE_TYPE_SURFACE_VIEW)
+      }
+    }
+    nonNullPlayer.removeCommands(Player.COMMAND_SET_VIDEO_SURFACE)
+
+    showSurface.value = false
+    composeTestRule.waitForIdle()
+
+    verify(spyPlayer, never()).clearVideoSurfaceView(any())
+  }
+
+  @Test
+  fun playerSurface_replacedByAnotherPlayerSurfaceWithSamePlayer_avoidsIntermediateUnnecessaryRemoval() {
+    val tracker = PlayerSurfaceTracker()
+    val player = tracker.createPlayer()
+    lateinit var surfaceIndex: MutableIntState
+    composeTestRule.setContent {
+      surfaceIndex = remember { mutableIntStateOf(0) }
+      if (surfaceIndex.intValue == 0) {
+        PlayerSurface(player = player, surfaceType = SURFACE_TYPE_SURFACE_VIEW)
+      } else {
+        PlayerSurface(player = player, surfaceType = SURFACE_TYPE_SURFACE_VIEW)
+      }
+    }
+
+    surfaceIndex.intValue = 1
+    composeTestRule.waitForIdle()
+
+    assertThat(tracker.getAssignedSurfaceCount(player)).isEqualTo(2)
+    assertThat(tracker.isAnySurfaceRemovedWithoutNeedingItForAnotherPlayer()).isFalse()
+  }
+
+  @Test
+  fun playerSurface_inReusableContainerRemovedFromComposition_clearsVideoSurfaceOnPlayer() {
+    val player0 = FakePlayer()
+    val player1 = FakePlayer()
+    val players = listOf(player0, player1)
+    lateinit var showList: MutableState<Boolean>
+    composeTestRule.setContent {
+      showList = remember { mutableStateOf(true) }
+      if (showList.value) {
+        LazyColumn(modifier = Modifier.testTag("lazyColumn")) {
+          items(count = 2) { index ->
+            PlayerSurface(
+              modifier = Modifier.defaultMinSize(minHeight = 10000.dp),
+              player = players[index],
+              surfaceType = SURFACE_TYPE_SURFACE_VIEW,
+            )
+          }
+        }
+      }
+    }
+    composeTestRule.onNodeWithTag("lazyColumn").performScrollToIndex(1)
+    composeTestRule.waitForIdle()
+
+    showList.value = false
+    composeTestRule.waitForIdle()
+
+    assertThat(player0.videoOutput).isNull()
+    assertThat(player1.videoOutput).isNull()
   }
 
   @Test
