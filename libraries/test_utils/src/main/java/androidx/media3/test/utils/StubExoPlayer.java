@@ -399,6 +399,11 @@ public class StubExoPlayer extends StubPlayer implements ExoPlayer {
   }
 
   @Override
+  public void setEnforceAdPlaybackOnSeek(boolean enforceAdPlaybackOnSeek) {
+    throw new UnsupportedOperationException();
+  }
+
+  @Override
   public @Nullable Format getAudioFormat() {
     throw new UnsupportedOperationException();
   }
