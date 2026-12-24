@@ -576,6 +576,10 @@
         description has `s= ` (a single space) as the session name, which some
         servers such as MediaMTX send for streams without a name
         ([#3585](https://github.com/androidx/media/pull/3585)).
+    *   Fix line breaks in the `Authorization` header when the server requires
+        Basic authentication and the user name and password together are longer
+        than 56 characters, which made some servers reject the request
+        ([#3661](https://github.com/androidx/media/issues/3661)).
 *   Decoder extensions (FFmpeg, VP9, AV1, etc.):
     *   AV1 extension: Fix a native memory leak of one decoded frame each time
         `Libdav1dVideoRenderer` releases its decoder in surface output mode.

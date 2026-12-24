@@ -120,7 +120,7 @@ import java.security.NoSuchAlgorithmException;
         BASIC_AUTHORIZATION_HEADER_FORMAT,
         Base64.encodeToString(
             RtspMessageUtil.getStringBytes(authUserInfo.username + ":" + authUserInfo.password),
-            Base64.DEFAULT));
+            Base64.NO_WRAP));
   }
 
   private String getDigestAuthorizationHeaderValue(
