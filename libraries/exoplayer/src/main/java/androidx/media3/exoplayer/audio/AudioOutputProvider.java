@@ -359,6 +359,13 @@ public interface AudioOutputProvider {
       return new Builder(this);
     }
 
+    /* package */ boolean shouldParseDtsHdSampleCount(int encodedAccessUnitCount) {
+      return encoding == C.ENCODING_DTS_HD
+          && !isOffload
+          && !isTunneling
+          && encodedAccessUnitCount == 1;
+    }
+
     @Override
     public boolean equals(@Nullable Object o) {
       if (this == o) {

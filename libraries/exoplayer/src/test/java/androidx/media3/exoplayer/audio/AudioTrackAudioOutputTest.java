@@ -528,6 +528,51 @@ public final class AudioTrackAudioOutputTest {
     assertThat(writtenBytes.toByteArray()).isEqualTo(expectedBytes);
   }
 
+  @Test
+  public void write_dtsHdWithDifferentCoreBlockCounts_usesCachedCountWhenOffloaded(
+      @TestParameter boolean isOffload) throws Exception {
+    ShadowAudioTrack.addAllowedNonPcmEncoding(AudioFormat.ENCODING_DTS_HD);
+    audioTrack =
+        spy(createAudioTrack(AudioFormat.ENCODING_DTS_HD, AudioFormat.CHANNEL_OUT_STEREO, 96_000));
+    doReturn(AudioTrack.PLAYSTATE_PLAYING).when(audioTrack).getPlayState();
+    doReturn(4096).when(audioTrack).getPlaybackHeadPosition();
+    audioTrackAudioOutput =
+        createAudioTrackAudioOutput(
+            audioTrack,
+            /* listener= */ null,
+            C.ENCODING_DTS_HD,
+            AudioFormat.CHANNEL_OUT_STEREO,
+            /* sampleRate= */ 96_000,
+            isOffload,
+            /* isTunneling= */ false);
+    audioTrackAudioOutput.play();
+
+    assertThat(
+            audioTrackAudioOutput.write(
+                createDtsHdBuffer(/* coreBlockCount= */ 16),
+                /* encodedAccessUnitCount= */ 1,
+                /* presentationTimeUs= */ 0))
+        .isTrue();
+    assertThat(
+            audioTrackAudioOutput.write(
+                createDtsHdBuffer(/* coreBlockCount= */ 32),
+                /* encodedAccessUnitCount= */ 1,
+                /* presentationTimeUs= */ 10_666))
+        .isTrue();
+
+    assertThat(audioTrackAudioOutput.getPositionUs()).isEqualTo(isOffload ? 10_666 : 32_000);
+  }
+
+  /* package */ static ByteBuffer createDtsHdBuffer(int coreBlockCount) {
+    ByteBuffer buffer = ByteBuffer.allocateDirect(160);
+    buffer.putInt(0x7FFE8001).putInt(0xFC0007F0 | ((coreBlockCount - 1) << 18)).put((byte) 0x34);
+    buffer.position(128);
+    buffer.putInt(0x64582025).put((byte) 0).putInt((11 << 21) | (31 << 5));
+    buffer.putInt(140, 0x41A29547);
+    buffer.rewind();
+    return buffer.order(ByteOrder.nativeOrder());
+  }
+
   private void initializeAudioTrackAudioOutput() {
     initializeAudioTrackAudioOutput(
         /* listener= */ null,
