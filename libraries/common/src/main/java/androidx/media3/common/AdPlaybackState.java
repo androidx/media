@@ -35,7 +35,6 @@ import androidx.media3.common.util.BundleCollectionUtil;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
 import com.google.common.math.LongMath;
-import com.google.errorprone.annotations.InlineMe;
 import java.lang.annotation.Documented;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
@@ -1647,16 +1646,6 @@ public final class AdPlaybackState {
     adGroups[adjustedIndex] = adGroups[adjustedIndex].withAllAdsUnavailable();
     return new AdPlaybackState(
         adsId, adGroups, adResumePositionUs, contentDurationUs, removedAdGroupCount);
-  }
-
-  /**
-   * @deprecated Use {@link #withLivePostrollPlaceholderAppended(boolean)} and pass {@code true}
-   *     instead.
-   */
-  @InlineMe(replacement = "this.withLivePostrollPlaceholderAppended(true)")
-  @Deprecated
-  public AdPlaybackState withLivePostrollPlaceholderAppended() {
-    return withLivePostrollPlaceholderAppended(/* isServerSideInserted= */ true);
   }
 
   /**

@@ -712,7 +712,6 @@ public class AdPlaybackStateTest {
         .isEqualTo(adGroup);
   }
 
-  @SuppressWarnings({"deprecation", "InlineMeInliner"}) // testing deprecated API
   @Test
   public void withLivePostrollPlaceholderAppended_emptyAdPlaybackState_insertsPlaceholder() {
     AdPlaybackState emptyAdPlaybackState = new AdPlaybackState("adsId");
@@ -720,13 +719,6 @@ public class AdPlaybackStateTest {
     assertThat(
             emptyAdPlaybackState.withLivePostrollPlaceholderAppended(
                 /* isServerSideInserted= */ true))
-        .isEqualTo(
-            new AdPlaybackState("adsId", C.TIME_END_OF_SOURCE)
-                .withIsPlaceholder(
-                    /* adGroupIndex= */ 0,
-                    /* isPlaceholder= */ true,
-                    /* isServerSideInserted= */ true));
-    assertThat(emptyAdPlaybackState.withLivePostrollPlaceholderAppended())
         .isEqualTo(
             new AdPlaybackState("adsId", C.TIME_END_OF_SOURCE)
                 .withIsPlaceholder(
@@ -744,7 +736,6 @@ public class AdPlaybackStateTest {
                     /* isServerSideInserted= */ false));
   }
 
-  @SuppressWarnings({"deprecation", "InlineMeInliner"}) // testing deprecated API
   @Test
   public void endsWithLivePostrollPlaceHolder_emptyAdPlaybackState_insertsPlaceholder() {
     AdPlaybackState emptyAdPlaybackState = new AdPlaybackState("adsId");
@@ -756,7 +747,7 @@ public class AdPlaybackStateTest {
         .isTrue();
     assertThat(
             emptyAdPlaybackState
-                .withLivePostrollPlaceholderAppended()
+                .withLivePostrollPlaceholderAppended(/* isServerSideInserted= */ true)
                 .endsWithLivePostrollPlaceHolder(/* isServerSideInserted= */ true))
         .isTrue();
     assertThat(
@@ -771,7 +762,6 @@ public class AdPlaybackStateTest {
         .isTrue();
   }
 
-  @SuppressWarnings({"deprecation", "InlineMeInliner"}) // testing deprecated API
   @Test
   public void withLivePostrollPlaceholderAppended_withExistingAdGroups_appendsPlaceholder() {
     AdPlaybackState adPlaybackState =
@@ -785,14 +775,6 @@ public class AdPlaybackStateTest {
 
     assertThat(
             adPlaybackState.withLivePostrollPlaceholderAppended(/* isServerSideInserted= */ true))
-        .isEqualTo(
-            adPlaybackState
-                .withNewAdGroup(/* adGroupIndex= */ 2, C.TIME_END_OF_SOURCE)
-                .withIsPlaceholder(
-                    /* adGroupIndex= */ 2,
-                    /* isPlaceholder= */ true,
-                    /* isServerSideInserted= */ true));
-    assertThat(adPlaybackState.withLivePostrollPlaceholderAppended())
         .isEqualTo(
             adPlaybackState
                 .withNewAdGroup(/* adGroupIndex= */ 2, C.TIME_END_OF_SOURCE)
