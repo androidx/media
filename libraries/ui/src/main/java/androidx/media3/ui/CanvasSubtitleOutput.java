@@ -30,6 +30,7 @@ import androidx.media3.common.text.Cue;
 import androidx.media3.common.text.CueUtil;
 import androidx.media3.common.text.SubtitleStyle;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import org.jspecify.annotations.Nullable;
@@ -49,6 +50,7 @@ import org.jspecify.annotations.Nullable;
   private final List<Rect> placedTextCueRects;
 
   private int[] cueShiftDirections;
+  private int[] cueVerticalOffsets;
   private List<Cue> cues;
   private @Cue.TextSizeType int textSizeType;
   private float textSize;
@@ -66,6 +68,7 @@ import org.jspecify.annotations.Nullable;
     cueRectPool = new ArrayList<>();
     placedTextCueRects = new ArrayList<>();
     cueShiftDirections = new int[0];
+    cueVerticalOffsets = new int[0];
     cues = Collections.emptyList();
     textSizeType = Cue.TEXT_SIZE_TYPE_FRACTIONAL;
     textSize = DEFAULT_TEXT_SIZE_FRACTION;
@@ -95,6 +98,7 @@ import org.jspecify.annotations.Nullable;
     }
     if (cueShiftDirections.length < cues.size()) {
       cueShiftDirections = new int[cues.size()];
+      cueVerticalOffsets = new int[cues.size()];
     }
     for (int i = cues.size(); i < painters.size(); i++) {
       painters.get(i).reset();
@@ -179,24 +183,37 @@ import org.jspecify.annotations.Nullable;
     if (!avoidOverlappingCues) {
       return;
     }
+    // Place cues that shift downward in list order and cues that shift upward in reverse list
+    // order, so that in both cases earlier cues end up above later cues and simultaneous cues read
+    // top-to-bottom in document order.
+    Arrays.fill(cueVerticalOffsets, 0, cueCount, 0);
     for (int i = 0; i < cueCount; i++) {
-      int verticalOffsetPx = 0;
-      int shiftDirection = cueShiftDirections[i];
-      if (shiftDirection != SHIFT_DIRECTION_NONE) {
-        Rect cueRect = cueRectPool.get(i);
-        int resolvedTop =
-            CueUtil.resolveVerticalOverlap(
-                cueRect,
-                placedTextCueRects,
-                top,
-                bottom,
-                /* preferUpward= */ shiftDirection == SHIFT_DIRECTION_UP);
-        verticalOffsetPx = resolvedTop - cueRect.top;
-        cueRect.offset(/* dx= */ 0, verticalOffsetPx);
-        placedTextCueRects.add(cueRect);
+      if (cueShiftDirections[i] == SHIFT_DIRECTION_DOWN) {
+        placeMovableTextCue(i, top, bottom);
       }
-      painters.get(i).draw(canvas, verticalOffsetPx);
     }
+    for (int i = cueCount - 1; i >= 0; i--) {
+      if (cueShiftDirections[i] == SHIFT_DIRECTION_UP) {
+        placeMovableTextCue(i, top, bottom);
+      }
+    }
+    for (int i = 0; i < cueCount; i++) {
+      painters.get(i).draw(canvas, cueVerticalOffsets[i]);
+    }
+  }
+
+  private void placeMovableTextCue(int index, int viewportTop, int viewportBottom) {
+    Rect cueRect = cueRectPool.get(index);
+    int resolvedTop =
+        CueUtil.resolveVerticalOverlap(
+            cueRect,
+            placedTextCueRects,
+            viewportTop,
+            viewportBottom,
+            /* preferUpward= */ cueShiftDirections[index] == SHIFT_DIRECTION_UP);
+    cueVerticalOffsets[index] = resolvedTop - cueRect.top;
+    cueRect.offset(/* dx= */ 0, cueVerticalOffsets[index]);
+    placedTextCueRects.add(cueRect);
   }
 
   /**
