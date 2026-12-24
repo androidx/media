@@ -34,6 +34,7 @@ import android.media.metrics.LogSessionId;
 import android.os.Handler;
 import android.os.Looper;
 import androidx.media3.common.C;
+import androidx.media3.common.MediaItem;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
 import androidx.media3.common.Timeline;
@@ -42,6 +43,7 @@ import androidx.media3.common.audio.SpeedProvider;
 import androidx.media3.common.util.Clock;
 import androidx.media3.common.util.Log;
 import androidx.media3.common.util.UnstableApi;
+import androidx.media3.common.util.Util;
 import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.ExoTimeoutException;
@@ -58,6 +60,7 @@ import androidx.media3.exoplayer.trackselection.TrackSelector;
 import androidx.media3.exoplayer.video.VideoRendererEventListener;
 import androidx.media3.extractor.DefaultExtractorsFactory;
 import androidx.media3.extractor.amr.AmrExtractor;
+import androidx.media3.extractor.mp3.Mp3Extractor;
 import androidx.media3.extractor.mp4.Mp4Extractor;
 import androidx.media3.extractor.ts.AdtsExtractor;
 import com.google.common.base.Supplier;
@@ -221,7 +224,7 @@ public final class ExoPlayerAssetLoader implements AssetLoader {
           editedMediaItem,
           mediaSourceFactory != null
               ? mediaSourceFactory
-              : createMediaSourceFactory(context, editedMediaItem.flattenForSlowMotion),
+              : createMediaSourceFactory(context, editedMediaItem),
           decoderFactory,
           compositionSettings,
           looper,
@@ -233,12 +236,20 @@ public final class ExoPlayerAssetLoader implements AssetLoader {
     }
 
     private static MediaSource.Factory createMediaSourceFactory(
-        Context context, boolean shouldEnableSef) {
+        Context context, EditedMediaItem editedMediaItem) {
       DefaultExtractorsFactory defaultExtractorsFactory =
           new DefaultExtractorsFactory()
               .setAdtsExtractorFlags(AdtsExtractor.FLAG_ENABLE_CONSTANT_BITRATE_SEEKING)
               .setAmrExtractorFlags(AmrExtractor.FLAG_ENABLE_CONSTANT_BITRATE_SEEKING);
-      if (shouldEnableSef) {
+      MediaItem.@Nullable LocalConfiguration localConfiguration =
+          editedMediaItem.mediaItem.localConfiguration;
+      if (localConfiguration != null
+          && Util.isLocalFileUri(localConfiguration.uri)
+          && Util.getAssetPath(localConfiguration.uri) == null) {
+        // Exclude trailing tags before configuring silence padding. Avoid extra network requests.
+        defaultExtractorsFactory.setMp3ExtractorFlags(Mp3Extractor.FLAG_READ_TRAILING_METADATA);
+      }
+      if (editedMediaItem.flattenForSlowMotion) {
         defaultExtractorsFactory.setMp4ExtractorFlags(Mp4Extractor.FLAG_READ_SEF_DATA);
       }
       return new DefaultMediaSourceFactory(context, defaultExtractorsFactory)
@@ -251,9 +262,8 @@ public final class ExoPlayerAssetLoader implements AssetLoader {
   /**
    * Maximum allowed {@link EditedMediaItem} duration update in microseconds.
    *
-   * <p>20ms should cover the main known valid case of a duration update, which is an Mp3 file with
-   * a trailing ID3v1 tag. An ID3v1 tag is exactly 128 bytes, which at most can represent 16ms of
-   * audio at a constant bitrate of 64 kb/s.
+   * <p>Allow small corrections, such as a trailing 128-byte ID3v1 tag representing 16 ms of audio
+   * at a constant bitrate of 64 kb/s.
    */
   private static final int MAX_ALLOWED_DURATION_DIFF_US = 20_000;
 
