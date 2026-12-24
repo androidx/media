@@ -33,7 +33,7 @@ public class RtspAuthenticationInfoTest {
     String authenticationRealm = "WallyWorld";
     String username = "Aladdin";
     String password = "open sesame";
-    String expectedAuthorizationHeaderValue = "Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ==\n";
+    String expectedAuthorizationHeaderValue = "Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ==";
     RtspAuthenticationInfo authenticator =
         new RtspAuthenticationInfo(
             RtspAuthenticationInfo.BASIC, authenticationRealm, /* nonce= */ "", /* opaque= */ "");
@@ -42,6 +42,27 @@ public class RtspAuthenticationInfoTest {
             authenticator.getAuthorizationHeaderValue(
                 new RtspAuthUserInfo(username, password), Uri.EMPTY, RtspRequest.METHOD_DESCRIBE))
         .isEqualTo(expectedAuthorizationHeaderValue);
+  }
+
+  @Test
+  public void getAuthorizationHeaderValue_withLongBasicCredentials_doesNotAddLineBreaks()
+      throws Exception {
+    // Base64.DEFAULT would add a line break after 76 characters.
+    String username = "username";
+    String password = "01234567890123456789012345678901234567890123456789";
+    RtspAuthenticationInfo authenticator =
+        new RtspAuthenticationInfo(
+            RtspAuthenticationInfo.BASIC,
+            /* realm= */ "WallyWorld",
+            /* nonce= */ "",
+            /* opaque= */ "");
+
+    assertThat(
+            authenticator.getAuthorizationHeaderValue(
+                new RtspAuthUserInfo(username, password), Uri.EMPTY, RtspRequest.METHOD_DESCRIBE))
+        .isEqualTo(
+            "Basic dXNlcm5hbWU6MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ1"
+                + "Njc4OTAxMjM0NTY3ODk=");
   }
 
   @Test
