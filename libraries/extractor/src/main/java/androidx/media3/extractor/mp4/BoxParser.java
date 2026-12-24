@@ -1990,6 +1990,14 @@ public final class BoxParser {
       } else if (childAtomType == Mp4Box.TYPE_d263) {
         ExtractorUtil.checkContainerInput(mimeType == null, /* message= */ null);
         mimeType = MimeTypes.VIDEO_H263;
+        // 3GPP TS 26.244 section 6.8: d263 body starts with vendor (4 bytes),
+        // decoder_version (1 byte), H263_Level (1 byte), and H263_Profile (1 byte).
+        if (childAtomSize >= Mp4Box.HEADER_SIZE + 7) {
+          parent.skipBytes(5);
+          int level = parent.readUnsignedByte();
+          int profile = parent.readUnsignedByte();
+          codecs = CodecSpecificDataUtil.buildH263CodecString(profile, level);
+        }
       } else if (childAtomType == Mp4Box.TYPE_esds) {
         ExtractorUtil.checkContainerInput(mimeType == null, /* message= */ null);
         esdsData = parseEsdsFromParent(parent, childStartPosition, childAtomSize);

@@ -892,6 +892,22 @@ public class MediaExtractorContractTest {
   }
 
   @Test
+  public void getTrackFormat_h263VideoTrack_returnsProfileAndLevel() throws IOException {
+    try (AssetFileDescriptor afd =
+        context.getAssets().openFd("media/3gp/bbb_176x144_128kbps_15fps_h263.3gp")) {
+      mediaExtractorProxy.setDataSource(afd);
+    }
+
+    MediaFormat videoFormat = mediaExtractorProxy.getTrackFormat(/* trackIndex= */ 0);
+
+    assertThat(videoFormat.getString(MediaFormat.KEY_MIME)).isEqualTo(MimeTypes.VIDEO_H263);
+    assertThat(videoFormat.getInteger(MediaFormat.KEY_PROFILE))
+        .isEqualTo(MediaCodecInfo.CodecProfileLevel.H263ProfileBaseline);
+    assertThat(videoFormat.getInteger(MediaFormat.KEY_LEVEL))
+        .isEqualTo(MediaCodecInfo.CodecProfileLevel.H263Level10);
+  }
+
+  @Test
   // Platform MediaExtractor did not expose KEY_LANGUAGE for MP4 tracks prior to API 26.
   @SdkSuppress(minSdkVersion = 26)
   public void getTrackFormat_forMp4Tracks_returnsIso6392Language() throws IOException {

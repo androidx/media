@@ -274,8 +274,8 @@
         and `OutOfMemoryError` from opening or initializing the input as an
         `IOException`, matching the platform `MediaExtractor`.
     *   Fix `MediaExtractorCompat.getTrackFormat()` to report
-        `MediaFormat.KEY_PROFILE` and `MediaFormat.KEY_LEVEL` for MPEG-4 video
-        tracks, matching the platform `MediaExtractor`.
+        `MediaFormat.KEY_PROFILE` and `MediaFormat.KEY_LEVEL` for MPEG-4 and
+        H.263 video tracks, matching the platform `MediaExtractor`.
     *   Fix `MediaExtractorCompat.getTrackFormat()` to populate
         `MediaFormat.KEY_MPEGH_PROFILE_LEVEL_INDICATION` and
         `KEY_MPEGH_REFERENCE_CHANNEL_LAYOUT` for MPEG-H audio tracks, and to

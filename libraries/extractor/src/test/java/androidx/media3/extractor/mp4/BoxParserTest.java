@@ -1504,6 +1504,44 @@ public final class BoxParserTest {
     assertThat(exception.contentIsMalformed).isTrue();
   }
 
+  @Test
+  public void parseTrak_h263WithD263Box_populatesCodecs(@TestParameter boolean withBitrBox)
+      throws Exception {
+    // 3GPP TS 26.244 d263 body: vendor (4B), decoder_version (1B), level (1B), profile (1B).
+    byte[] d263Body =
+        new byte[] {'F', 'F', 'M', 'P', /* version= */ 0, /* level= */ 45, /* profile= */ 3};
+    if (withBitrBox) {
+      d263Body = Bytes.concat(d263Body, BoxUtils.wrapIntoBox("bitr", new byte[8]));
+    }
+    byte[] sampleEntry = createVideoSampleEntry("s263", BoxUtils.wrapIntoBox("d263", d263Body));
+    byte[] stsdBytes =
+        BoxUtils.wrapIntoBox("stsd", Ints.toByteArray(0), Ints.toByteArray(1), sampleEntry);
+    Mp4Box.ContainerBox trak = createTrakWithStsd("vide", stsdBytes);
+
+    Track track = parseTrak(trak);
+
+    assertThat(track).isNotNull();
+    assertThat(track.format.sampleMimeType).isEqualTo(MimeTypes.VIDEO_H263);
+    assertThat(track.format.codecs).isEqualTo("s263.3.45");
+  }
+
+  @Test
+  public void parseTrak_h263WithTruncatedD263Box_leavesCodecsNull() throws Exception {
+    // 4-byte body (< 7 bytes required for level/profile), followed by another box.
+    byte[] d263Box = BoxUtils.wrapIntoBox("d263", new byte[] {'F', 'F', 'M', 'P'});
+    byte[] trailingPasp = BoxUtils.wrapIntoBox("pasp", Ints.toByteArray(1), Ints.toByteArray(1));
+    byte[] sampleEntry = createVideoSampleEntry("s263", d263Box, trailingPasp);
+    byte[] stsdBytes =
+        BoxUtils.wrapIntoBox("stsd", Ints.toByteArray(0), Ints.toByteArray(1), sampleEntry);
+    Mp4Box.ContainerBox trak = createTrakWithStsd("vide", stsdBytes);
+
+    Track track = parseTrak(trak);
+
+    assertThat(track).isNotNull();
+    assertThat(track.format.sampleMimeType).isEqualTo(MimeTypes.VIDEO_H263);
+    assertThat(track.format.codecs).isNull();
+  }
+
   private static Mp4Box.ContainerBox createOpusTrakWithDopsBox(byte[] dOpsBody) {
     return createAudioTrak(Mp4Box.TYPE_Opus, BoxUtils.wrapIntoBox("dOps", dOpsBody));
   }
