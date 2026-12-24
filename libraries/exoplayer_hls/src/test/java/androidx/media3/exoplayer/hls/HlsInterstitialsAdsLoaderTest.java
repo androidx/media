@@ -38,6 +38,7 @@ import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
 import static com.google.common.truth.Truth.assertThat;
+import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -59,6 +60,8 @@ import static org.mockito.Mockito.when;
 
 import android.content.Context;
 import android.net.Uri;
+import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.Looper;
 import androidx.media3.common.AdPlaybackState;
 import androidx.media3.common.AdPlaybackState.SkipInfo;
@@ -124,6 +127,8 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.NavigableMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -9568,6 +9573,72 @@ public class HlsInterstitialsAdsLoaderTest {
     assertThat(resetById).isFalse();
     assertThat(asyncResetFuture.get()).isFalse();
     assertThat(getAdPlaybackState(player, /* periodIndex= */ 0)).isEqualTo(stateBeforeRelease);
+  }
+
+  @Test
+  public void setWithAssetListResetAsync_cancelled_doesNotResetAdGroup() throws Exception {
+    String playlistString =
+        "#EXTM3U\n"
+            + "#EXT-X-TARGETDURATION:6\n"
+            + "#EXT-X-PROGRAM-DATE-TIME:2020-01-02T21:55:40.000Z\n"
+            + "#EXTINF:6,\n"
+            + "main1.0.ts\n"
+            + "#EXT-X-ENDLIST\n"
+            + "#EXT-X-DATERANGE:"
+            + "ID=\"ad0-0\","
+            + "CLASS=\"com.apple.hls.interstitial\","
+            + "START-DATE=\"2020-01-02T21:55:43.000Z\","
+            + "X-ASSET-LIST=\"http://three-assets\"\n";
+    FakeHlsMediaSource.Factory mediaSourceFactory = new FakeHlsMediaSource.Factory();
+    mediaSourceFactory.setInitialTimeline(
+        contentMediaItem, createVodContentTimeline(contentMediaItem, playlistString));
+    player = createPlayer(mediaSourceFactory);
+    adsLoader.setPlayer(player);
+    player.setMediaItem(contentMediaItem);
+    player.prepare();
+    advance(player).untilBackgroundThreadCondition(assetListLoadingListener::completed);
+    advance(player).untilState(STATE_READY);
+    adsLoader.setWithSkippedAdGroup(/* adGroupIndex= */ 0);
+    player.seekTo(/* positionMs= */ 5_000L);
+    advance(player).untilState(STATE_READY);
+    AdPlaybackState stateBeforeCancel = getAdPlaybackState(player, /* periodIndex= */ 0);
+
+    ListenableFuture<Boolean> asyncResetFuture =
+        adsLoader.setWithAssetListResetAsync(/* adsId= */ "adsId", /* adGroupIndex= */ 0);
+    boolean cancelled = asyncResetFuture.cancel(/* mayInterruptIfRunning= */ false);
+    advance(player).untilPendingCommandsAreFullyHandled();
+
+    assertThat(cancelled).isTrue();
+    assertThat(asyncResetFuture.isCancelled()).isTrue();
+    assertThat(getAdPlaybackState(player, /* periodIndex= */ 0)).isEqualTo(stateBeforeCancel);
+  }
+
+  @Test
+  public void setWithAssetListResetAsync_looperQuit_returnsFailedFuture() throws Exception {
+    HandlerThread handlerThread = new HandlerThread("HlsInterstitialsAdsLoaderTest");
+    handlerThread.start();
+    AtomicReference<@Nullable HlsInterstitialsAdsLoader> loaderRef = new AtomicReference<>();
+    CountDownLatch createdLatch = new CountDownLatch(1);
+    try {
+      new Handler(handlerThread.getLooper())
+          .post(() -> {
+            loaderRef.set(
+                new HlsInterstitialsAdsLoader(() -> new ByteArrayDataSource(jsonUriResolver)));
+            createdLatch.countDown();
+          });
+      assertThat(createdLatch.await(TIMEOUT_MS, MILLISECONDS)).isTrue();
+    } finally {
+      handlerThread.quit();
+      handlerThread.join(TIMEOUT_MS);
+    }
+
+    ListenableFuture<Boolean> future =
+        checkNotNull(loaderRef.get())
+            .setWithAssetListResetAsync(/* adsId= */ "adsId", /* adGroupIndex= */ 0);
+
+    assertThat(future.isDone()).isTrue();
+    ExecutionException exception = assertThrows(ExecutionException.class, future::get);
+    assertThat(exception).hasCauseThat().isInstanceOf(IllegalStateException.class);
   }
 
   @Test

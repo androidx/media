@@ -23,7 +23,6 @@ dependencies {
   api(project(":lib-exoplayer"))
   api(project(":lib-effect"))
   implementation(libs.androidx.annotation)
-  implementation(libs.androidx.concurrent.futures)
   androidTestImplementation(libs.androidx.test.runner)
   androidTestImplementation(project(":test-utils"))
 }
