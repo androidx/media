@@ -288,7 +288,14 @@ import org.jspecify.annotations.Nullable;
               new CompositionSettings(
                   transformationRequest.hdrMode,
                   composition.retainHdrFromUltraHdrImage,
-                  videoDecoderOutputPixelFormat),
+                  videoDecoderOutputPixelFormat,
+                  // A partial export must match the format of the part it will be joined to.
+                  /* ensureExactVideoEnd= */ !forceRemuxing
+                      && !applyMp4EditListTrim
+                      && muxerWrapper.getMuxerMode() == MuxerWrapper.MUXER_MODE_DEFAULT
+                      && composition.sequences.size() == 1
+                      && sequence.editedMediaItems.size() == 1
+                      && !clipStartRequiresTranscode(sequence.editedMediaItems.get(0).mediaItem)),
               sequenceAssetLoaderListener,
               clock,
               internalLooper));
@@ -891,7 +898,8 @@ import org.jspecify.annotations.Nullable;
                     encoderFactory,
                     muxerWrapper,
                     /* hasFrameProcessorFactory= */ frameProcessorFactory != null)
-                || clippingRequiresTranscode(firstEditedMediaItem.mediaItem);
+                || (!applyMp4EditListTrim
+                    && clipStartRequiresTranscode(firstEditedMediaItem.mediaItem));
         checkState(
             !applyMp4EditListTrim || !shouldTranscode,
             "Transcoding is required for track %s but MP4 edit list trimming is enabled."
@@ -905,10 +913,7 @@ import org.jspecify.annotations.Nullable;
     }
   }
 
-  private boolean clippingRequiresTranscode(MediaItem mediaItem) {
-    if (applyMp4EditListTrim) {
-      return false;
-    }
+  private static boolean clipStartRequiresTranscode(MediaItem mediaItem) {
     return mediaItem.clippingConfiguration.startPositionMs > 0
         && !mediaItem.clippingConfiguration.startsAtKeyFrame;
   }

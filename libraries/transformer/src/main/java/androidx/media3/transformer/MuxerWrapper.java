@@ -351,6 +351,11 @@ import org.jspecify.annotations.Nullable;
         : newVideoTrackFormat.initializationData;
   }
 
+  /** Returns the current muxer mode. */
+  public @MuxerMode int getMuxerMode() {
+    return muxerMode;
+  }
+
   /**
    * Changes {@link MuxerMode} to {@link #MUXER_MODE_APPEND}.
    *

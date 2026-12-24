@@ -151,11 +151,13 @@ public interface AssetLoader {
         new CompositionSettings(
             Composition.HDR_MODE_KEEP_HDR,
             /* retainHdrFromUltraHdrImage= */ false,
-            /* videoDecoderOutputPixelFormat= */ Format.NO_VALUE);
+            /* videoDecoderOutputPixelFormat= */ Format.NO_VALUE,
+            /* ensureExactVideoEnd= */ true);
 
     public final @HdrMode int hdrMode;
     public final boolean retainHdrFromUltraHdrImage;
     /* package */ final int videoDecoderOutputPixelFormat;
+    /* package */ final boolean ensureExactVideoEnd;
 
     /**
      * @deprecated {@link CompositionSettings} instances are created by {@link Transformer} and
@@ -166,16 +168,19 @@ public interface AssetLoader {
       this(
           hdrMode,
           retainHdrFromUltraHdrImage,
-          /* videoDecoderOutputPixelFormat= */ Format.NO_VALUE);
+          /* videoDecoderOutputPixelFormat= */ Format.NO_VALUE,
+          /* ensureExactVideoEnd= */ true);
     }
 
     /* package */ CompositionSettings(
         @HdrMode int hdrMode,
         boolean retainHdrFromUltraHdrImage,
-        int videoDecoderOutputPixelFormat) {
+        int videoDecoderOutputPixelFormat,
+        boolean ensureExactVideoEnd) {
       this.hdrMode = hdrMode;
       this.retainHdrFromUltraHdrImage = retainHdrFromUltraHdrImage;
       this.videoDecoderOutputPixelFormat = videoDecoderOutputPixelFormat;
+      this.ensureExactVideoEnd = ensureExactVideoEnd;
     }
   }
 
