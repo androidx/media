@@ -116,6 +116,12 @@ public final class ExoPlayerModuleProguardTest {
   }
 
   @Test
+  public void defaultRenderersFactory_createIamfAudioRenderer_succeeds() {
+    ExoPlayerModuleProguard.createIamfAudioRendererWithDefaultRenderersFactory(
+        ApplicationProvider.getApplicationContext());
+  }
+
+  @Test
   public void defaultDownloaderFactory_createDashDownloader_succeeds() {
     ExoPlayerModuleProguard.createDashDownloaderWithDefaultDownloaderFactory(
         ApplicationProvider.getApplicationContext());
