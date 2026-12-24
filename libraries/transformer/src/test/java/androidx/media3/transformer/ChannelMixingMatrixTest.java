@@ -195,4 +195,49 @@ public class ChannelMixingMatrixTest {
     assertThat(matrix.isDiagonal()).isFalse();
     assertThat(matrix.isIdentity()).isFalse();
   }
+
+  @Test
+  public void createForConstantPower_surroundToStereo_mapsEachInputChannelToCorrectOutput() {
+    // 6 channels: [FRONT_LEFT, FRONT_RIGHT, FRONT_CENTER, LOW_FREQUENCY, BACK_LEFT, BACK_RIGHT]
+    ChannelMixingMatrix matrix =
+        ChannelMixingMatrix.createForConstantPower(
+            /* inputChannelCount= */ 6, /* outputChannelCount= */ 2);
+
+    assertCoefficients(matrix, /* inputChannel= */ 0, /* left= */ 1f, /* right= */ 0f);
+    assertCoefficients(matrix, /* inputChannel= */ 1, /* left= */ 0f, /* right= */ 1f);
+    assertCoefficients(matrix, /* inputChannel= */ 2, /* left= */ 0.7071f, /* right= */ 0.7071f);
+    assertCoefficients(matrix, /* inputChannel= */ 3, /* left= */ 0.5f, /* right= */ 0.5f);
+    assertCoefficients(matrix, /* inputChannel= */ 4, /* left= */ 0.7071f, /* right= */ 0f);
+    assertCoefficients(matrix, /* inputChannel= */ 5, /* left= */ 0f, /* right= */ 0.7071f);
+  }
+
+  @Test
+  public void createForConstantPower_toStereo_frontChannelsAreNotSwappedOrMixed() {
+    for (int inputChannelCount = 2; inputChannelCount <= 6; inputChannelCount++) {
+      ChannelMixingMatrix matrix =
+          ChannelMixingMatrix.createForConstantPower(
+              inputChannelCount, /* outputChannelCount= */ 2);
+
+      assertCoefficients(matrix, /* inputChannel= */ 0, /* left= */ 1f, /* right= */ 0f);
+      assertCoefficients(matrix, /* inputChannel= */ 1, /* left= */ 0f, /* right= */ 1f);
+    }
+  }
+
+  @Test
+  public void createForConstantPower_fiveChannelsToStereo_keepsCenterChannel() {
+    // 5 channels: [FRONT_LEFT, FRONT_RIGHT, FRONT_CENTER, BACK_LEFT, BACK_RIGHT]
+    ChannelMixingMatrix matrix =
+        ChannelMixingMatrix.createForConstantPower(
+            /* inputChannelCount= */ 5, /* outputChannelCount= */ 2);
+
+    assertCoefficients(matrix, /* inputChannel= */ 2, /* left= */ 0.7071f, /* right= */ 0.7071f);
+    assertCoefficients(matrix, /* inputChannel= */ 3, /* left= */ 0.7071f, /* right= */ 0f);
+    assertCoefficients(matrix, /* inputChannel= */ 4, /* left= */ 0f, /* right= */ 0.7071f);
+  }
+
+  private static void assertCoefficients(
+      ChannelMixingMatrix matrix, int inputChannel, float left, float right) {
+    assertThat(matrix.getMixingCoefficient(inputChannel, /* outputChannel= */ 0)).isEqualTo(left);
+    assertThat(matrix.getMixingCoefficient(inputChannel, /* outputChannel= */ 1)).isEqualTo(right);
+  }
 }
