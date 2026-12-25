@@ -2945,8 +2945,10 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
     MediaFormatUtil.maybeSetFloat(mediaFormat, MediaFormat.KEY_FRAME_RATE, format.frameRate);
     MediaFormatUtil.maybeSetInteger(mediaFormat, MediaFormat.KEY_ROTATION, format.rotationDegrees);
     MediaFormatUtil.maybeSetColorInfo(mediaFormat, format.colorInfo);
-    if (MimeTypes.VIDEO_DOLBY_VISION.equals(format.sampleMimeType)) {
-      // Some phones require the profile to be set on the codec.
+    if (MimeTypes.VIDEO_DOLBY_VISION.equals(format.sampleMimeType)
+        && !codecMimeType.equalsIgnoreCase(
+            CodecSpecificDataUtil.getDolbyVisionBaseLayerMimeType(format))) {
+      // Some phones require the profile when configuring a native Dolby Vision decoder.
       // See https://github.com/google/ExoPlayer/pull/5438.
       Pair<Integer, Integer> codecProfileAndLevel =
           CodecSpecificDataUtil.getCodecProfileAndLevel(format);

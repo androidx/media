@@ -108,6 +108,7 @@ import androidx.media3.exoplayer.mediacodec.ForwardingMediaCodecAdapter;
 import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter;
 import androidx.media3.exoplayer.mediacodec.MediaCodecInfo;
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector;
+import androidx.media3.exoplayer.mediacodec.MediaCodecUtil;
 import androidx.media3.exoplayer.mediacodec.SynchronousMediaCodecAdapter;
 import androidx.media3.exoplayer.source.ClippingMediaPeriod;
 import androidx.media3.exoplayer.source.MediaPeriod;
@@ -5340,6 +5341,48 @@ public class MediaCodecVideoRendererTest {
 
     // Verify flush was not called.
     verify(mockCodecAdapter, never()).flush();
+  }
+
+  @Test
+  public void getMediaFormat_dolbyVisionBaseLayerDecoder_omitsProfile(
+      @TestParameter({"dvhe.04.06", "dvhe.07.06", "dvhe.08.06", "dvav.09.06", "dav1.10.06"})
+          String codecs) {
+    Format format =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.VIDEO_DOLBY_VISION)
+            .setCodecs(codecs)
+            .build();
+    String baseLayerMimeType = checkNotNull(MediaCodecUtil.getAlternativeCodecMimeType(format));
+
+    MediaFormat mediaFormat = getVideoMediaFormat(format, baseLayerMimeType);
+
+    assertThat(mediaFormat.containsKey(MediaFormat.KEY_PROFILE)).isFalse();
+  }
+
+  @Test
+  public void getMediaFormat_dolbyVisionDecoder_setsProfile(
+      @TestParameter({MimeTypes.VIDEO_DOLBY_VISION, "video/hevcdv", "video/dv_hevc"})
+          String codecMimeType) {
+    Format format =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.VIDEO_DOLBY_VISION)
+            .setCodecs("dvhe.07.06")
+            .build();
+
+    MediaFormat mediaFormat = getVideoMediaFormat(format, codecMimeType);
+
+    assertThat(mediaFormat.getInteger(MediaFormat.KEY_PROFILE))
+        .isEqualTo(CodecProfileLevel.DolbyVisionProfileDvheDtb);
+  }
+
+  private MediaFormat getVideoMediaFormat(Format format, String codecMimeType) {
+    return mediaCodecVideoRenderer.getMediaFormat(
+        format,
+        codecMimeType,
+        new MediaCodecVideoRenderer.CodecMaxValues(3840, 2160, Format.NO_VALUE),
+        /* codecOperatingRate= */ -1,
+        /* deviceNeedsNoPostProcessWorkaround= */ false,
+        C.AUDIO_SESSION_ID_UNSET);
   }
 
   @Test
