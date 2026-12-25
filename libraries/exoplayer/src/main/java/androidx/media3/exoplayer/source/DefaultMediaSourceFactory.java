@@ -161,7 +161,7 @@ public final class DefaultMediaSourceFactory implements MediaSourceFactory {
    */
   @UnstableApi
   public DefaultMediaSourceFactory(DataSource.Factory dataSourceFactory) {
-    this(dataSourceFactory, new DefaultExtractorsFactory());
+    this(dataSourceFactory, ProgressiveMediaSource.createDefaultExtractorsFactory());
   }
 
   /**
