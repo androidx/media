@@ -2950,7 +2950,10 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
       // See https://github.com/google/ExoPlayer/pull/5438.
       Pair<Integer, Integer> codecProfileAndLevel =
           CodecSpecificDataUtil.getCodecProfileAndLevel(format);
-      if (codecProfileAndLevel != null) {
+      // For Profile 7 fallback, let the HEVC decoder infer the profile from the bitstream.
+      if (codecProfileAndLevel != null
+          && !(MimeTypes.VIDEO_H265.equals(codecMimeType)
+              && codecProfileAndLevel.first == CodecProfileLevel.DolbyVisionProfileDvheDtb)) {
         MediaFormatUtil.maybeSetInteger(
             mediaFormat, MediaFormat.KEY_PROFILE, codecProfileAndLevel.first);
       }

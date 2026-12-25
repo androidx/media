@@ -5343,6 +5343,40 @@ public class MediaCodecVideoRendererTest {
   }
 
   @Test
+  public void getMediaFormat_dolbyVisionProfile7_setsProfileOnlyForNativeDecoder() {
+    Format dv7 =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.VIDEO_DOLBY_VISION)
+            .setCodecs("dvhe.07.06")
+            .setWidth(3840)
+            .setHeight(2160)
+            .build();
+    MediaCodecVideoRenderer.CodecMaxValues maxValues =
+        new MediaCodecVideoRenderer.CodecMaxValues(3840, 2160, Format.NO_VALUE);
+
+    MediaFormat hevc =
+        mediaCodecVideoRenderer.getMediaFormat(
+            dv7,
+            MimeTypes.VIDEO_H265,
+            maxValues,
+            /* codecOperatingRate= */ -1,
+            /* deviceNeedsNoPostProcessWorkaround= */ false,
+            C.AUDIO_SESSION_ID_UNSET);
+    MediaFormat nativeDv =
+        mediaCodecVideoRenderer.getMediaFormat(
+            dv7,
+            MimeTypes.VIDEO_DOLBY_VISION,
+            maxValues,
+            /* codecOperatingRate= */ -1,
+            /* deviceNeedsNoPostProcessWorkaround= */ false,
+            C.AUDIO_SESSION_ID_UNSET);
+
+    assertThat(hevc.containsKey(MediaFormat.KEY_PROFILE)).isFalse();
+    assertThat(nativeDv.getInteger(MediaFormat.KEY_PROFILE))
+        .isEqualTo(CodecProfileLevel.DolbyVisionProfileDvheDtb);
+  }
+
+  @Test
   public void supportsFormat_withDolbyVisionMedia_returnsTrueWhenFallbackToAv1H265orH264Allowed()
       throws Exception {
     // Create Dolby media formats that could fall back to H265 or H264.
