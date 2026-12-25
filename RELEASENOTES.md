@@ -529,6 +529,9 @@
         `KeyEvent.KEYCODE_MEDIA_SKIP_BACKWARD` in `PlayerControlView` and
         `LegacyPlayerControlView` by calling `Player.seekForward()` and
         `Player.seekBack()`.
+    *   Fix an issue in `SlidingWindowEffect` where items were not evicted at
+        list boundaries or when `itemCount` shrank while near a window edge
+        ([#3671](https://github.com/androidx/media/issues/3671)).
 *   Downloads:
 *   Ktor extension:
 *   OkHttp extension:

@@ -96,6 +96,17 @@ fun SlidingWindowEffect(
 
     snapshotFlow { Pair(currentProvider(), currentItemCount()) }
       .collect { (currentIndex, currentCount) ->
+        if (windowEnd > currentCount) {
+          val clampedEnd = maxOf(windowStart, currentCount)
+          currentOnLeave(clampedEnd until windowEnd)
+          if (clampedEnd == windowStart) {
+            windowStart = 0
+            windowEnd = 0
+          } else {
+            windowEnd = clampedEnd
+          }
+        }
+
         val lastValidIndex = maxOf(0, currentCount - 1)
         val clampedIndex = currentIndex.coerceIn(0, lastValidIndex)
 
@@ -117,12 +128,12 @@ fun SlidingWindowEffect(
           if (start < end) {
             currentOnEnter(start until end)
             windowEnd = end
-            // Evict from behind based on maxLookbehind
-            val targetStart = maxOf(0, clampedIndex - maxLookbehind)
-            if (windowStart < targetStart) {
-              currentOnLeave(windowStart until targetStart)
-              windowStart = targetStart
-            }
+          }
+          // Evict from behind based on maxLookbehind even if no new items can be prefetched
+          val targetStart = maxOf(0, clampedIndex - maxLookbehind)
+          if (windowStart < targetStart) {
+            currentOnLeave(windowStart until targetStart)
+            windowStart = targetStart
           }
         } else if (approachingBack && !approachingFront) {
           val end = windowStart
@@ -130,12 +141,12 @@ fun SlidingWindowEffect(
           if (start < end) {
             currentOnEnter(start until end)
             windowStart = start
-            // Evict from ahead based on maxLookahead
-            val targetEnd = minOf(currentCount, clampedIndex + maxLookahead + 1)
-            if (windowEnd > targetEnd) {
-              currentOnLeave(targetEnd until windowEnd)
-              windowEnd = targetEnd
-            }
+          }
+          // Evict from ahead based on maxLookahead even if no new items can be prefetched
+          val targetEnd = minOf(currentCount, clampedIndex + maxLookahead + 1)
+          if (windowEnd > targetEnd) {
+            currentOnLeave(targetEnd until windowEnd)
+            windowEnd = targetEnd
           }
         } else {
           // Empty window, or both approaching, or jump/out-of-bounds
