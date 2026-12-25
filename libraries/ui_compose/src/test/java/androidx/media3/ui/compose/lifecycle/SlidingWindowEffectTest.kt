@@ -388,4 +388,161 @@ class SlidingWindowEffectTest {
       assertThat(enteredRanges).containsExactly(8..11)
     }
   }
+
+  @Test
+  fun scrollToEndBoundary_evictsLookbehindItems() = runComposeUiTest {
+    val enteredRanges = mutableListOf<IntRange>()
+    val leftRanges = mutableListOf<IntRange>()
+    lateinit var pagerState: PagerState
+    lateinit var scope: CoroutineScope
+
+    setContent {
+      pagerState = rememberPagerState { 12 }
+      scope = rememberCoroutineScope()
+      VerticalPager(state = pagerState) { Box(Modifier.fillMaxSize()) }
+      SlidingWindowEffect(
+        itemCountProvider = { pagerState.pageCount },
+        currentItemProvider = { pagerState.settledPage },
+        maxLookbehind = 2,
+        maxLookahead = 4,
+        batchSize = 7,
+        prefetchDistance = 2,
+        onRangeEnterWindow = enteredRanges::add,
+        onRangeLeaveWindow = leftRanges::add,
+      )
+    }
+    // Expand window to 2..11 (already at end boundary itemCount = 12).
+    scope.launch { pagerState.scrollToPage(4) }
+    runOnIdle {
+      enteredRanges.clear()
+      leftRanges.clear()
+    }
+
+    // Scroll to the final page: no new items can enter, but 2..8 must be evicted.
+    scope.launch { pagerState.scrollToPage(11) }
+
+    runOnIdle {
+      assertThat(enteredRanges).isEmpty()
+      assertThat(leftRanges).containsExactly(2..8)
+    }
+  }
+
+  @Test
+  fun scrollToStartBoundary_evictsLookaheadItems() = runComposeUiTest {
+    val enteredRanges = mutableListOf<IntRange>()
+    val leftRanges = mutableListOf<IntRange>()
+    lateinit var pagerState: PagerState
+    lateinit var scope: CoroutineScope
+
+    setContent {
+      pagerState = rememberPagerState(initialPage = 11) { 12 }
+      scope = rememberCoroutineScope()
+      VerticalPager(state = pagerState) { Box(Modifier.fillMaxSize()) }
+      SlidingWindowEffect(
+        itemCountProvider = { pagerState.pageCount },
+        currentItemProvider = { pagerState.settledPage },
+        maxLookbehind = 4,
+        maxLookahead = 2,
+        batchSize = 7,
+        prefetchDistance = 2,
+        onRangeEnterWindow = enteredRanges::add,
+        onRangeLeaveWindow = leftRanges::add,
+      )
+    }
+    // Expand window backward to 0..9 (already at start boundary 0).
+    scope.launch { pagerState.scrollToPage(7) }
+    runOnIdle {
+      enteredRanges.clear()
+      leftRanges.clear()
+    }
+
+    // Scroll to page 0: no new items can enter, but 3..9 must be evicted.
+    scope.launch { pagerState.scrollToPage(0) }
+
+    runOnIdle {
+      assertThat(enteredRanges).isEmpty()
+      assertThat(leftRanges).containsExactly(3..9)
+    }
+  }
+
+  @Test
+  fun itemCountShrinksNearFrontEdge_evictsOutOfBoundsIndices() = runComposeUiTest {
+    val enteredRanges = mutableListOf<IntRange>()
+    val leftRanges = mutableListOf<IntRange>()
+    var itemCount by mutableIntStateOf(12)
+    lateinit var pagerState: PagerState
+    lateinit var scope: CoroutineScope
+
+    setContent {
+      pagerState = rememberPagerState { itemCount }
+      scope = rememberCoroutineScope()
+      VerticalPager(state = pagerState) { Box(Modifier.fillMaxSize()) }
+      SlidingWindowEffect(
+        itemCountProvider = { itemCount },
+        currentItemProvider = { pagerState.settledPage },
+        maxLookbehind = 2,
+        maxLookahead = 4,
+        batchSize = 7,
+        prefetchDistance = 2,
+        onRangeEnterWindow = enteredRanges::add,
+        onRangeLeaveWindow = leftRanges::add,
+      )
+    }
+    scope.launch { pagerState.scrollToPage(4) }
+    runOnIdle {}
+    scope.launch { pagerState.scrollToPage(9) }
+    runOnIdle {
+      enteredRanges.clear()
+      leftRanges.clear()
+    }
+
+    // Shrink itemCount from 12 to 10 while settled on page 9 (within prefetchDistance of 11).
+    itemCount = 10
+
+    runOnIdle {
+      assertThat(enteredRanges).isEmpty()
+      assertThat(leftRanges).containsExactly(10..11)
+    }
+  }
+
+  @Test
+  fun itemCountShrinksNearBackEdge_evictsOutOfBoundsIndices() = runComposeUiTest {
+    val enteredRanges = mutableListOf<IntRange>()
+    val leftRanges = mutableListOf<IntRange>()
+    var itemCount by mutableIntStateOf(12)
+    lateinit var pagerState: PagerState
+    lateinit var scope: CoroutineScope
+
+    setContent {
+      pagerState = rememberPagerState(initialPage = 11) { itemCount }
+      scope = rememberCoroutineScope()
+      VerticalPager(state = pagerState) { Box(Modifier.fillMaxSize()) }
+      SlidingWindowEffect(
+        itemCountProvider = { itemCount },
+        currentItemProvider = { pagerState.settledPage },
+        maxLookbehind = 4,
+        maxLookahead = 2,
+        batchSize = 7,
+        prefetchDistance = 2,
+        onRangeEnterWindow = enteredRanges::add,
+        onRangeLeaveWindow = leftRanges::add,
+      )
+    }
+    // Expand window backward to 0..9, then settle at page 2 (within prefetchDistance of back edge 0).
+    scope.launch { pagerState.scrollToPage(7) }
+    runOnIdle {}
+    scope.launch { pagerState.scrollToPage(2) }
+    runOnIdle {
+      enteredRanges.clear()
+      leftRanges.clear()
+    }
+
+    // Shrink itemCount from 12 to 4 (window currently 0..4, index 4 becomes out-of-bounds).
+    itemCount = 4
+
+    runOnIdle {
+      assertThat(enteredRanges).isEmpty()
+      assertThat(leftRanges).containsExactly(4..4)
+    }
+  }
 }
