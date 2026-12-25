@@ -23,11 +23,18 @@ import androidx.media3.common.Format.CueReplacementBehavior;
 import androidx.media3.common.MimeTypes;
 import org.jspecify.annotations.Nullable;
 
-/** Utility methods for creating output {@link Format} instances for transcoded subtitles. */
+/** Utility methods for subtitle formats. */
 @RestrictTo(LIBRARY_GROUP)
 public final class SubtitleFormatUtil {
 
   private SubtitleFormatUtil() {}
+
+  /** Returns whether the subtitle format consists of bitmap samples, such as PGS. */
+  public static boolean isBitmapSubtitle(Format format) {
+    return MimeTypes.APPLICATION_PGS.equals(format.sampleMimeType)
+        || MimeTypes.APPLICATION_VOBSUB.equals(format.sampleMimeType)
+        || MimeTypes.APPLICATION_DVBSUBS.equals(format.sampleMimeType);
+  }
 
   /**
    * Returns the output {@link Format} for subtitle samples transcoded from {@code sourceFormat}

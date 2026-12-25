@@ -357,7 +357,7 @@ public interface ExoPlayer extends Player {
       this(
           context,
           () -> new DefaultRenderersFactory(context),
-          () -> new DefaultMediaSourceFactory(context, new DefaultExtractorsFactory()));
+          () -> new DefaultMediaSourceFactory(context));
     }
 
     /**
@@ -374,10 +374,7 @@ public interface ExoPlayer extends Player {
      */
     @UnstableApi
     public Builder(Context context, RenderersFactory renderersFactory) {
-      this(
-          context,
-          () -> renderersFactory,
-          () -> new DefaultMediaSourceFactory(context, new DefaultExtractorsFactory()));
+      this(context, () -> renderersFactory, () -> new DefaultMediaSourceFactory(context));
       checkNotNull(renderersFactory);
     }
 

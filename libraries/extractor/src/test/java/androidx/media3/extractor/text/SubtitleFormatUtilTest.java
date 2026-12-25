@@ -28,6 +28,29 @@ import org.junit.runner.RunWith;
 public final class SubtitleFormatUtilTest {
 
   @Test
+  public void isBitmapSubtitle_onlyMatchesOriginalBitmapFormats() {
+    Format pgs = new Format.Builder().setSampleMimeType(MimeTypes.APPLICATION_PGS).build();
+
+    assertThat(SubtitleFormatUtil.isBitmapSubtitle(pgs)).isTrue();
+    assertThat(
+            SubtitleFormatUtil.isBitmapSubtitle(
+                pgs.buildUpon().setSampleMimeType(MimeTypes.APPLICATION_DVBSUBS).build()))
+        .isTrue();
+    assertThat(
+            SubtitleFormatUtil.isBitmapSubtitle(
+                pgs.buildUpon().setSampleMimeType(MimeTypes.APPLICATION_VOBSUB).build()))
+        .isTrue();
+    assertThat(
+            SubtitleFormatUtil.isBitmapSubtitle(
+                SubtitleFormatUtil.getOutputFormat(pgs, new DefaultSubtitleParserFactory())))
+        .isFalse();
+    assertThat(
+            SubtitleFormatUtil.isBitmapSubtitle(
+                pgs.buildUpon().setSampleMimeType(MimeTypes.APPLICATION_TTML).build()))
+        .isFalse();
+  }
+
+  @Test
   public void getOutputFormat_withSupportedFormat_updatesMimeTypeCodecsAndSubsampleOffset() {
     Format sourceFormat =
         new Format.Builder()

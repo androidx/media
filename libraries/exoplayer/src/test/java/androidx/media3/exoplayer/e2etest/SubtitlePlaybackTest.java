@@ -29,6 +29,8 @@ import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.ParserException;
 import androidx.media3.common.Player;
+import androidx.media3.common.TrackSelectionOverride;
+import androidx.media3.common.Tracks;
 import androidx.media3.common.text.CueGroup;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.analytics.AnalyticsListener;
@@ -63,6 +65,76 @@ public class SubtitlePlaybackTest {
   @Rule
   public ShadowMediaCodecConfig mediaCodecConfig =
       ShadowMediaCodecConfig.withAllDefaultSupportedCodecs();
+
+  @Test
+  public void embeddedPgs_textDisabled_keepsOriginalFormatUntilSelected() throws Exception {
+    assertDeferredBitmapSubtitle("mkv/sample_with_pgs_subtitles.mkv", MimeTypes.APPLICATION_PGS);
+  }
+
+  @Test
+  public void embeddedVobSub_textDisabled_keepsOriginalFormatUntilSelected() throws Exception {
+    assertDeferredBitmapSubtitle("mp4/sample_with_vobsub.mp4", MimeTypes.APPLICATION_VOBSUB);
+  }
+
+  private static void assertDeferredBitmapSubtitle(String asset, String mimeType) throws Exception {
+    Context context = ApplicationProvider.getApplicationContext();
+    FakeClock clock = new FakeClock(/* isAutoAdvancing= */ true);
+    ExoPlayer player =
+        new ExoPlayer.Builder(context, new CapturingRenderersFactory(context, clock))
+            .setClock(clock)
+            .build();
+    Surface surface = new Surface(new SurfaceTexture(/* texName= */ 1));
+    try {
+      player.setVideoSurface(surface);
+      player.setTrackSelectionParameters(
+          player
+              .getTrackSelectionParameters()
+              .buildUpon()
+              .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, /* disabled= */ true)
+              .build());
+      player.setMediaItem(MediaItem.fromUri("asset:///media/" + asset));
+      player.prepare();
+      advance(player).untilState(Player.STATE_READY);
+      advance(player).untilFullyBuffered();
+
+      Tracks tracks = player.getCurrentTracks();
+      assertThat(tracks.isTypeSelected(C.TRACK_TYPE_TEXT)).isFalse();
+      List<Tracks.Group> textGroups = new ArrayList<>();
+      for (Tracks.Group group : tracks.getGroups()) {
+        if (group.getType() == C.TRACK_TYPE_TEXT) {
+          textGroups.add(group);
+        }
+      }
+      assertThat(textGroups).hasSize(1);
+      Tracks.Group textGroup = textGroups.get(0);
+      assertThat(textGroup.getTrackFormat(0).sampleMimeType).isEqualTo(mimeType);
+
+      AtomicReference<CueGroup> bitmapCues = new AtomicReference<>();
+      player.addListener(
+          new Player.Listener() {
+            @Override
+            public void onCues(CueGroup cueGroup) {
+              if (!cueGroup.cues.isEmpty() && cueGroup.cues.get(0).bitmap != null) {
+                bitmapCues.set(cueGroup);
+              }
+            }
+          });
+      player.setTrackSelectionParameters(
+          player
+              .getTrackSelectionParameters()
+              .buildUpon()
+              .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, /* disabled= */ false)
+              .setOverrideForType(
+                  new TrackSelectionOverride(textGroup.getMediaTrackGroup(), /* trackIndex= */ 0))
+              .build());
+      player.play();
+      advance(player).untilState(Player.STATE_ENDED);
+      assertThat(bitmapCues.get()).isNotNull();
+    } finally {
+      player.release();
+      surface.release();
+    }
+  }
 
   @Test
   public void sideloadedSubtitle_withPositiveTimeOffset_cuesShiftedLater() throws Exception {

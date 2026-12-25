@@ -51,6 +51,7 @@ import androidx.media3.extractor.text.CuesWithTiming;
 import androidx.media3.extractor.text.Subtitle;
 import androidx.media3.extractor.text.SubtitleDecoder;
 import androidx.media3.extractor.text.SubtitleDecoderException;
+import androidx.media3.extractor.text.SubtitleFormatUtil;
 import androidx.media3.extractor.text.SubtitleInputBuffer;
 import androidx.media3.extractor.text.SubtitleOutputBuffer;
 import com.google.common.collect.ImmutableList;
@@ -398,9 +399,9 @@ public final class TextRenderer extends BaseRenderer implements Callback {
    * <p>If this is enabled, then the {@link SubtitleDecoderFactory} passed to the constructor is
    * used to decode subtitle data during rendering.
    *
-   * <p>If this is disabled this text renderer can only handle tracks with MIME type {@link
-   * MimeTypes#APPLICATION_MEDIA3_CUES} (which have been parsed from their original format during
-   * extraction), and will throw an exception if passed data of a different type.
+   * <p>When disabled, this renderer still decodes CEA, PGS, VobSub and DVB subtitles directly.
+   * Other subtitle formats must be parsed during extraction and supplied as {@link
+   * MimeTypes#APPLICATION_MEDIA3_CUES}.
    *
    * <p>This is disabled by default.
    *
@@ -831,7 +832,8 @@ public final class TextRenderer extends BaseRenderer implements Callback {
         legacyDecodingEnabled
             || Objects.equals(streamFormat.sampleMimeType, MimeTypes.APPLICATION_CEA608)
             || Objects.equals(streamFormat.sampleMimeType, MimeTypes.APPLICATION_MP4CEA608)
-            || Objects.equals(streamFormat.sampleMimeType, MimeTypes.APPLICATION_CEA708),
+            || Objects.equals(streamFormat.sampleMimeType, MimeTypes.APPLICATION_CEA708)
+            || SubtitleFormatUtil.isBitmapSubtitle(streamFormat),
         "Legacy decoding is disabled, can't handle %s samples (expected %s).",
         streamFormat.sampleMimeType,
         MimeTypes.APPLICATION_MEDIA3_CUES);

@@ -42,6 +42,9 @@ import androidx.media3.extractor.ExtractorOutput;
 import androidx.media3.extractor.ExtractorsFactory;
 import androidx.media3.extractor.SeekMap;
 import androidx.media3.extractor.TrackOutput;
+import androidx.media3.extractor.text.DefaultSubtitleParserFactory;
+import androidx.media3.extractor.text.ForwardingSubtitleParserFactory;
+import androidx.media3.extractor.text.SubtitleFormatUtil;
 import com.google.common.base.Supplier;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.util.Objects;
@@ -82,6 +85,18 @@ public final class ProgressiveMediaSource extends BaseMediaSource
     void onSeekMap(MediaSource source, SeekMap seekMap);
   }
 
+  /* package */ static DefaultExtractorsFactory createDefaultExtractorsFactory() {
+    // Keep bitmap samples in their original form until a track is selected. Transcoding them
+    // during extraction would decode and PNG-encode every language on the loading thread.
+    return new DefaultExtractorsFactory(
+        new ForwardingSubtitleParserFactory(new DefaultSubtitleParserFactory()) {
+          @Override
+          public boolean supportsFormat(Format format) {
+            return !SubtitleFormatUtil.isBitmapSubtitle(format) && super.supportsFormat(format);
+          }
+        });
+  }
+
   /** Factory for {@link ProgressiveMediaSource}s. */
   @SuppressWarnings("deprecation") // Implement deprecated type for backwards compatibility.
   public static final class Factory implements MediaSourceFactory {
@@ -112,7 +127,7 @@ public final class ProgressiveMediaSource extends BaseMediaSource
      *     media.
      */
     public Factory(DataSource.Factory dataSourceFactory) {
-      this(dataSourceFactory, new DefaultExtractorsFactory());
+      this(dataSourceFactory, createDefaultExtractorsFactory());
     }
 
     /**
