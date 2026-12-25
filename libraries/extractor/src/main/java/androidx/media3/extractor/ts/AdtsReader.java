@@ -96,6 +96,7 @@ public final class AdtsReader implements ElementaryStreamReader {
 
   // Used when parsing the header.
   private boolean hasOutputFormat;
+  private int outputChannelConfig;
   private long sampleDurationUs;
   private int sampleSize;
 
@@ -129,6 +130,7 @@ public final class AdtsReader implements ElementaryStreamReader {
     id3HeaderBuffer = new ParsableByteArray(Arrays.copyOf(ID3_IDENTIFIER, ID3_HEADER_SIZE));
     firstFrameVersion = VERSION_UNSET;
     firstFrameSampleRateIndex = C.INDEX_UNSET;
+    outputChannelConfig = C.INDEX_UNSET;
     sampleDurationUs = C.TIME_UNSET;
     timeUs = C.TIME_UNSET;
     lastAudioSampleEndOffset = C.INDEX_UNSET;
@@ -539,9 +541,13 @@ public final class AdtsReader implements ElementaryStreamReader {
       return;
     }
 
-    if (!hasOutputFormat) {
-      adtsScratch.setPosition(0);
-      int audioObjectType = adtsScratch.readBits(2) + 1;
+    adtsScratch.setPosition(0);
+    int audioObjectType = adtsScratch.readBits(2) + 1;
+    adtsScratch.skipBits(5);
+    int channelConfig = adtsScratch.readBits(3);
+    // Output a new format for the first frame, and whenever the channel configuration changes
+    // afterwards, so that the decoder is reconfigured.
+    if (!hasOutputFormat || channelConfig != outputChannelConfig) {
       if (audioObjectType != 2) {
         // The stream indicates AAC-Main (1), AAC-SSR (3) or AAC-LTP (4). When the stream indicates
         // AAC-Main it's more likely that the stream contains HE-AAC (5), which cannot be
@@ -555,9 +561,6 @@ public final class AdtsReader implements ElementaryStreamReader {
         Log.w(TAG, "Detected audio object type: " + audioObjectType + ", but assuming AAC LC.");
         audioObjectType = 2;
       }
-
-      adtsScratch.skipBits(5);
-      int channelConfig = adtsScratch.readBits(3);
 
       byte[] audioSpecificConfig =
           AacUtil.buildAudioSpecificConfig(
@@ -579,6 +582,7 @@ public final class AdtsReader implements ElementaryStreamReader {
       // number of PCM audio samples per second.
       sampleDurationUs = (C.MICROS_PER_SECOND * 1024) / format.sampleRate;
       output.format(format);
+      outputChannelConfig = channelConfig;
       hasOutputFormat = true;
     }
 
