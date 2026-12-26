@@ -546,8 +546,9 @@ public final class AdtsReader implements ElementaryStreamReader {
     adtsScratch.skipBits(5);
     int channelConfig = adtsScratch.readBits(3);
     // Output a new format for the first frame, and whenever the channel configuration changes
-    // afterwards, so that the decoder is reconfigured.
-    if (!hasOutputFormat || channelConfig != outputChannelConfig) {
+    // afterwards, so that the decoder is reconfigured. A value of 0 means that the header doesn't
+    // specify the channel configuration, so the current format is kept in that case.
+    if (!hasOutputFormat || (channelConfig != 0 && channelConfig != outputChannelConfig)) {
       if (audioObjectType != 2) {
         // The stream indicates AAC-Main (1), AAC-SSR (3) or AAC-LTP (4). When the stream indicates
         // AAC-Main it's more likely that the stream contains HE-AAC (5), which cannot be

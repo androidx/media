@@ -20,6 +20,7 @@ import static com.google.common.truth.Truth.assertThat;
 import static java.lang.Math.min;
 
 import androidx.media3.common.C;
+import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.ParserException;
 import androidx.media3.common.util.ParsableByteArray;
@@ -60,6 +61,13 @@ public class AdtsReaderTest {
   /** Same as {@link #ADTS_HEADER}, but with {@code channel_configuration} 1 (mono) instead of 2. */
   private static final byte[] ADTS_HEADER_MONO =
       TestUtil.createByteArray(0xff, 0xf1, 0x50, 0x40, 0x01, 0xdf, 0xfc);
+
+  /**
+   * Same as {@link #ADTS_HEADER}, but with {@code channel_configuration} 0 (not specified in the
+   * header) instead of 2.
+   */
+  private static final byte[] ADTS_HEADER_UNSPECIFIED_CHANNELS =
+      TestUtil.createByteArray(0xff, 0xf1, 0x50, 0x00, 0x01, 0xdf, 0xfc);
 
   public static final byte[] ADTS_CONTENT =
       TestUtil.createByteArray(0x20, 0x00, 0x20, 0x00, 0x00, 0x80, 0x0e);
@@ -169,6 +177,35 @@ public class AdtsReaderTest {
         /* timeUs= */ 0,
         C.BUFFER_FLAG_KEY_FRAME,
         /* cryptoData= */ null);
+  }
+
+  @Test
+  public void consume_channelConfigurationChangesToUnspecified_keepsFormat()
+      throws ParserException {
+    data = new ParsableByteArray(Bytes.concat(ADTS_HEADER, ADTS_CONTENT));
+    feed();
+    Format stereoFormat = adtsOutput.lastFormat;
+    assertThat(stereoFormat.channelCount).isEqualTo(2);
+
+    data =
+        new ParsableByteArray(
+            Bytes.concat(
+                ADTS_HEADER_UNSPECIFIED_CHANNELS,
+                ADTS_CONTENT,
+                ADTS_HEADER_UNSPECIFIED_CHANNELS,
+                ADTS_CONTENT));
+    feed();
+
+    assertSampleCounts(0, 3);
+    assertThat(adtsOutput.lastFormat.channelCount).isEqualTo(2);
+    assertThat(adtsOutput.lastFormat).isSameInstanceAs(stereoFormat);
+
+    // Going back to the configuration that is already output doesn't need a new format either.
+    data = new ParsableByteArray(Bytes.concat(ADTS_HEADER, ADTS_CONTENT));
+    feed();
+
+    assertSampleCounts(0, 4);
+    assertThat(adtsOutput.lastFormat).isSameInstanceAs(stereoFormat);
   }
 
   @Test
