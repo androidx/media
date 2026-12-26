@@ -88,6 +88,7 @@ import androidx.media3.exoplayer.source.MediaSource;
 import androidx.media3.exoplayer.upstream.DefaultAllocator;
 import androidx.media3.test.utils.FakeClock;
 import androidx.media3.test.utils.FakeSampleStream;
+import androidx.media3.test.utils.FakeTimeline;
 import androidx.media3.test.utils.Media3FlagsRule;
 import androidx.media3.test.utils.TestUtil;
 import androidx.test.core.app.ApplicationProvider;
@@ -874,32 +875,42 @@ public class MediaCodecAudioRendererTest {
   }
 
   @Test
-  public void render_callsAudioSinkSetOutputStreamOffset_whenReplaceStream() throws Exception {
+  public void render_replaceStream_configuresAudioSinkWithOutputPeriodAndOffset() throws Exception {
+    checkAudioSinkAfterStreamReplacement(/* removeFirstPeriod= */ false);
+  }
+
+  @Test
+  public void render_replaceStreamWithFirstPeriodRemoved_usesRemainingPeriod() throws Exception {
+    checkAudioSinkAfterStreamReplacement(/* removeFirstPeriod= */ true);
+  }
+
+  private void checkAudioSinkAfterStreamReplacement(boolean removeFirstPeriod) throws Exception {
+    // With the synchronous adapter, the first render reads the input before draining its output.
+    codecAdapterFactory.forceDisableAsynchronous();
     FakeSampleStream fakeSampleStream1 =
-        new FakeSampleStream(
-            new DefaultAllocator(/* trimOnReset= */ true, /* individualAllocationSize= */ 1024),
-            /* mediaSourceEventDispatcher= */ null,
-            DrmSessionManager.DRM_UNSUPPORTED,
-            new DrmSessionEventListener.EventDispatcher(),
+        createFakeSampleStream(
             AUDIO_AAC,
             ImmutableList.of(
                 oneByteSample(/* timeUs= */ 0, C.BUFFER_FLAG_KEY_FRAME),
                 oneByteSample(/* timeUs= */ 1_000),
                 END_OF_STREAM_ITEM));
-    fakeSampleStream1.writeData(/* startPositionUs= */ 0);
     FakeSampleStream fakeSampleStream2 =
-        new FakeSampleStream(
-            new DefaultAllocator(/* trimOnReset= */ true, /* individualAllocationSize= */ 1024),
-            /* mediaSourceEventDispatcher= */ null,
-            DrmSessionManager.DRM_UNSUPPORTED,
-            new DrmSessionEventListener.EventDispatcher(),
+        createFakeSampleStream(
             AUDIO_AAC,
             ImmutableList.of(
                 oneByteSample(/* timeUs= */ 1_000_000, C.BUFFER_FLAG_KEY_FRAME),
                 oneByteSample(/* timeUs= */ 1_001_000),
                 END_OF_STREAM_ITEM));
-    fakeSampleStream2.writeData(/* startPositionUs= */ 0);
-    MediaSource.MediaPeriodId mediaPeriodId = new MediaSource.MediaPeriodId(new Object());
+    FakeTimeline.TimelineWindowDefinition firstWindow =
+        new FakeTimeline.TimelineWindowDefinition.Builder().setUid("first").build();
+    FakeTimeline.TimelineWindowDefinition secondWindow =
+        new FakeTimeline.TimelineWindowDefinition.Builder().setUid("second").build();
+    FakeTimeline timeline = new FakeTimeline(firstWindow, secondWindow);
+    mediaCodecAudioRenderer.setTimeline(timeline);
+    MediaSource.MediaPeriodId firstPeriodId =
+        new MediaSource.MediaPeriodId(timeline.getUidOfPeriod(0));
+    MediaSource.MediaPeriodId secondPeriodId =
+        new MediaSource.MediaPeriodId(timeline.getUidOfPeriod(1));
     mediaCodecAudioRenderer.enable(
         RendererConfiguration.DEFAULT,
         new Format[] {AUDIO_AAC},
@@ -909,26 +920,35 @@ public class MediaCodecAudioRendererTest {
         /* mayRenderStartOfStream= */ true,
         /* startPositionUs= */ 0,
         /* offsetUs= */ 0,
-        mediaPeriodId);
+        firstPeriodId);
 
     mediaCodecAudioRenderer.start();
     while (!mediaCodecAudioRenderer.hasReadStreamToEnd()) {
       mediaCodecAudioRenderer.render(/* positionUs= */ 0, /* elapsedRealtimeUs= */ 0);
     }
+    verify(audioSink, never()).configure(any());
     mediaCodecAudioRenderer.replaceStream(
         new Format[] {AUDIO_AAC},
         fakeSampleStream2,
         /* startPositionUs= */ 1_000_000,
         /* offsetUs= */ 1_000_000,
-        mediaPeriodId);
-    mediaCodecAudioRenderer.setCurrentStreamFinal();
-    while (!mediaCodecAudioRenderer.isEnded()) {
-      mediaCodecAudioRenderer.render(/* positionUs= */ 0, /* elapsedRealtimeUs= */ 0);
+        secondPeriodId);
+    if (removeFirstPeriod) {
+      mediaCodecAudioRenderer.setTimeline(new FakeTimeline(secondWindow));
     }
+    mediaCodecAudioRenderer.setCurrentStreamFinal();
+    renderUntilEnded();
 
+    ArgumentCaptor<AudioSink.AudioSinkConfig> configs =
+        ArgumentCaptor.forClass(AudioSink.AudioSinkConfig.class);
     InOrder inOrderAudioSink = inOrder(audioSink);
     inOrderAudioSink.verify(audioSink).setOutputStreamOffsetUs(0);
+    inOrderAudioSink.verify(audioSink).configure(configs.capture());
     inOrderAudioSink.verify(audioSink).setOutputStreamOffsetUs(1_000_000);
+    inOrderAudioSink.verify(audioSink).configure(configs.capture());
+    assertThat(configs.getAllValues().stream().map(config -> config.mediaPeriodId))
+        .containsExactly(removeFirstPeriod ? secondPeriodId : firstPeriodId, secondPeriodId)
+        .inOrder();
   }
 
   @Test

@@ -73,6 +73,7 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecRenderer;
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector;
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil;
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil.DecoderQueryException;
+import androidx.media3.exoplayer.source.MediaSource.MediaPeriodId;
 import androidx.media3.extractor.VorbisUtil;
 import com.google.common.collect.ImmutableList;
 import com.google.common.primitives.ImmutableIntArray;
@@ -815,12 +816,19 @@ public class MediaCodecAudioRenderer extends MediaCodecRenderer implements Media
           audioSink.handleDiscontinuity();
         }
       }
+      @Nullable MediaPeriodId outputPeriodId = getOutputStreamMediaPeriodId();
+      if (outputPeriodId != null
+          && !getTimeline().isEmpty()
+          && getTimeline().getIndexOfPeriod(outputPeriodId.periodUid) == C.INDEX_UNSET) {
+        // A playlist update removed the outgoing period while the codec was draining it.
+        outputPeriodId = getMediaPeriodId();
+      }
       audioSink.configure(
           new AudioSink.AudioSinkConfig.Builder(audioSinkInputFormat)
               .setOriginalMimeType(originalMimeType)
               .setOutputChannelMapping(channelMap)
               .setTimeline(getTimeline())
-              .setMediaPeriodId(getMediaPeriodId())
+              .setMediaPeriodId(outputPeriodId)
               .build());
       if (getCodec() != null && decryptOnlyCodecFormat == null) {
         if (format != currentOutputFormat) {
