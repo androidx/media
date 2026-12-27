@@ -480,7 +480,7 @@ class SlidingWindowEffectTest {
       SlidingWindowEffect(
         itemCountProvider = { itemCount },
         currentItemProvider = { pagerState.settledPage },
-        maxLookbehind = 2,
+        maxLookbehind = 4,
         maxLookahead = 4,
         batchSize = 7,
         prefetchDistance = 2,
@@ -490,13 +490,14 @@ class SlidingWindowEffectTest {
     }
     scope.launch { pagerState.scrollToPage(4) }
     runOnIdle {}
+    // Window is 5..11; settled on page 9 so approachingFront is true (11 - 9 = 2) and
+    // approachingBack is false (9 - 5 = 4 > prefetchDistance).
     scope.launch { pagerState.scrollToPage(9) }
     runOnIdle {
       enteredRanges.clear()
       leftRanges.clear()
     }
 
-    // Shrink itemCount from 12 to 10 while settled on page 9 (within prefetchDistance of 11).
     itemCount = 10
 
     runOnIdle {
@@ -521,6 +522,43 @@ class SlidingWindowEffectTest {
         itemCountProvider = { itemCount },
         currentItemProvider = { pagerState.settledPage },
         maxLookbehind = 4,
+        maxLookahead = 5,
+        batchSize = 7,
+        prefetchDistance = 2,
+        onRangeEnterWindow = enteredRanges::add,
+        onRangeLeaveWindow = leftRanges::add,
+      )
+    }
+    scope.launch { pagerState.scrollToPage(7) }
+    runOnIdle {}
+    // Window is 0..7; settled on page 2 so approachingBack is true (2 - 0 = 2) and
+    // approachingFront is false (7 - 2 = 5 > prefetchDistance).
+    scope.launch { pagerState.scrollToPage(2) }
+    runOnIdle {
+      enteredRanges.clear()
+      leftRanges.clear()
+    }
+
+    itemCount = 6
+
+    runOnIdle {
+      assertThat(enteredRanges).isEmpty()
+      assertThat(leftRanges).containsExactly(6..7)
+    }
+  }
+
+  @Test
+  fun itemCountShrinksAndLookaheadEvicts_emitsSingleContiguousLeaveRange() = runComposeUiTest {
+    val enteredRanges = mutableListOf<IntRange>()
+    val leftRanges = mutableListOf<IntRange>()
+    var itemCount by mutableIntStateOf(12)
+    var currentIndex by mutableIntStateOf(11)
+
+    setContent {
+      SlidingWindowEffect(
+        itemCountProvider = { itemCount },
+        currentItemProvider = { currentIndex },
+        maxLookbehind = 4,
         maxLookahead = 2,
         batchSize = 7,
         prefetchDistance = 2,
@@ -528,21 +566,20 @@ class SlidingWindowEffectTest {
         onRangeLeaveWindow = leftRanges::add,
       )
     }
-    // Expand window backward to 0..9, then settle at page 2 (within prefetchDistance of back edge 0).
-    scope.launch { pagerState.scrollToPage(7) }
-    runOnIdle {}
-    scope.launch { pagerState.scrollToPage(2) }
+    // Window becomes 0..9.
+    currentIndex = 7
     runOnIdle {
       enteredRanges.clear()
       leftRanges.clear()
     }
 
-    // Shrink itemCount from 12 to 4 (window currently 0..4, index 4 becomes out-of-bounds).
-    itemCount = 4
+    // Move to page 2 (targetEnd = 5) and shrink itemCount to 8 in the same snapshot.
+    currentIndex = 2
+    itemCount = 8
 
     runOnIdle {
       assertThat(enteredRanges).isEmpty()
-      assertThat(leftRanges).containsExactly(4..4)
+      assertThat(leftRanges).containsExactly(5..9)
     }
   }
 }

@@ -96,67 +96,34 @@ fun SlidingWindowEffect(
 
     snapshotFlow { Pair(currentProvider(), currentItemCount()) }
       .collect { (currentIndex, currentCount) ->
-        if (windowEnd > currentCount) {
-          val clampedEnd = maxOf(windowStart, currentCount)
-          currentOnLeave(clampedEnd until windowEnd)
-          if (clampedEnd == windowStart) {
-            windowStart = 0
-            windowEnd = 0
-          } else {
-            windowEnd = clampedEnd
-          }
-        }
-
         val lastValidIndex = maxOf(0, currentCount - 1)
         val clampedIndex = currentIndex.coerceIn(0, lastValidIndex)
 
+        val inWindow = currentCount > 0 && clampedIndex in windowStart until windowEnd
         val backEdge = windowStart
         val frontEdge = windowEnd - 1
 
-        val approachingFront =
-          windowStart != windowEnd &&
-            currentCount > 0 &&
-            frontEdge - clampedIndex in 0..prefetchDistance
-        val approachingBack =
-          windowStart != windowEnd &&
-            currentCount > 0 &&
-            clampedIndex - backEdge in 0..prefetchDistance
+        val approachingFront = inWindow && frontEdge - clampedIndex <= prefetchDistance
+        val approachingBack = inWindow && clampedIndex - backEdge <= prefetchDistance
 
-        if (approachingFront && !approachingBack) {
-          val start = windowEnd
-          val end = minOf(currentCount, start + batchSize)
-          if (start < end) {
-            currentOnEnter(start until end)
-            windowEnd = end
+        val newRange =
+          if (approachingFront && !approachingBack) {
+            val newStart = maxOf(windowStart, clampedIndex - maxLookbehind)
+            val newEnd = minOf(currentCount, windowEnd + batchSize)
+            newStart until newEnd
+          } else if (approachingBack && !approachingFront) {
+            val newStart = maxOf(0, windowStart - batchSize)
+            val newEnd = minOf(windowEnd, currentCount, clampedIndex + maxLookahead + 1)
+            newStart until newEnd
+          } else {
+            // Empty window, or both approaching, or jump/out-of-bounds
+            val targetStart = maxOf(0, clampedIndex - maxLookbehind)
+            val targetEnd = minOf(currentCount, clampedIndex + maxLookahead + 1)
+            targetStart until targetEnd
           }
-          // Evict from behind based on maxLookbehind even if no new items can be prefetched
-          val targetStart = maxOf(0, clampedIndex - maxLookbehind)
-          if (windowStart < targetStart) {
-            currentOnLeave(windowStart until targetStart)
-            windowStart = targetStart
-          }
-        } else if (approachingBack && !approachingFront) {
-          val end = windowStart
-          val start = maxOf(0, end - batchSize)
-          if (start < end) {
-            currentOnEnter(start until end)
-            windowStart = start
-          }
-          // Evict from ahead based on maxLookahead even if no new items can be prefetched
-          val targetEnd = minOf(currentCount, clampedIndex + maxLookahead + 1)
-          if (windowEnd > targetEnd) {
-            currentOnLeave(targetEnd until windowEnd)
-            windowEnd = targetEnd
-          }
-        } else {
-          // Empty window, or both approaching, or jump/out-of-bounds
-          val targetStart = maxOf(0, clampedIndex - maxLookbehind)
-          val targetEnd = minOf(currentCount, clampedIndex + maxLookahead + 1)
-          val oldRange = windowStart until windowEnd
-          val newRange = targetStart until targetEnd
-          reconcile(oldRange, newRange, currentOnEnter, currentOnLeave)
-          setWindowBoundsFromRange(newRange)
-        }
+
+        reconcile(windowStart until windowEnd, newRange, currentOnEnter, currentOnLeave)
+        setWindowBoundsFromRange(newRange)
       }
   }
 }
