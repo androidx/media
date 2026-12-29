@@ -25,7 +25,6 @@ import static androidx.media3.common.Flags.isEnabled;
 import static androidx.media3.container.MdtaMetadataEntry.AUXILIARY_TRACKS_SAMPLES_NOT_INTERLEAVED;
 import static androidx.media3.extractor.mp4.BoxParser.parseTraks;
 import static androidx.media3.extractor.mp4.MimeTypeResolver.getContainerMimeType;
-import static androidx.media3.extractor.mp4.Sniffer.BRAND_QUICKTIME;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
 import static java.lang.Math.max;
@@ -558,7 +557,7 @@ public final class Mp4Extractor implements Extractor {
       this.atomData = null; // Release reference to allow GC once the atom is processed.
       if (atomType == Mp4Box.TYPE_ftyp) {
         seenFtypAtom = true;
-        fileType = processFtypAtom(atomData);
+        fileType = BoxParser.isQuickTimeFtyp(atomData) ? FILE_TYPE_QUICKTIME : FILE_TYPE_MP4;
       } else if (!containerAtoms.isEmpty()) {
         containerAtoms.peek().add(new Mp4Box.LeafBox(atomType, atomData));
       }
@@ -1530,38 +1529,6 @@ public final class Mp4Extractor implements Extractor {
       sampleIndex = sampleTable.getIndexOfLaterOrEqualSynchronizationSample(timeUs);
     }
     return sampleIndex;
-  }
-
-  /**
-   * Process an ftyp atom to determine the corresponding {@link FileType}.
-   *
-   * @param atomData The ftyp atom data.
-   * @return The {@link FileType}.
-   */
-  private static @FileType int processFtypAtom(ParsableByteArray atomData) {
-    atomData.setPosition(Mp4Box.HEADER_SIZE);
-    int majorBrand = atomData.readInt();
-    @FileType int fileType = brandToFileType(majorBrand);
-    if (fileType != FILE_TYPE_MP4) {
-      return fileType;
-    }
-    atomData.skipBytes(4); // minor_version
-    while (atomData.bytesLeft() > 0) {
-      fileType = brandToFileType(atomData.readInt());
-      if (fileType != FILE_TYPE_MP4) {
-        return fileType;
-      }
-    }
-    return FILE_TYPE_MP4;
-  }
-
-  private static @FileType int brandToFileType(int brand) {
-    switch (brand) {
-      case BRAND_QUICKTIME:
-        return FILE_TYPE_QUICKTIME;
-      default:
-        return FILE_TYPE_MP4;
-    }
   }
 
   /** Returns whether the extractor should decode a leaf atom with type {@code atom}. */

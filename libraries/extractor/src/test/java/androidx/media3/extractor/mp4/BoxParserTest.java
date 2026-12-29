@@ -2566,6 +2566,57 @@ public final class BoxParserTest {
                 /* isQuickTime= */ true));
   }
 
+  @Test
+  public void isQuickTimeFtyp_quickTimeMajorBrand_returnsTrue() {
+    byte[] ftyp =
+        BoxUtils.wrapIntoBox(
+            "ftyp", "qt  ".getBytes(UTF_8), Ints.toByteArray(0x00000200), "isom".getBytes(UTF_8));
+
+    boolean isQuickTime = BoxParser.isQuickTimeFtyp(new ParsableByteArray(ftyp));
+
+    assertThat(isQuickTime).isTrue();
+  }
+
+  @Test
+  public void isQuickTimeFtyp_quickTimeCompatibleBrand_returnsTrue() {
+    byte[] ftyp =
+        BoxUtils.wrapIntoBox(
+            "ftyp",
+            "isom".getBytes(UTF_8),
+            Ints.toByteArray(0x00000200),
+            "iso2".getBytes(UTF_8),
+            "qt  ".getBytes(UTF_8));
+
+    boolean isQuickTime = BoxParser.isQuickTimeFtyp(new ParsableByteArray(ftyp));
+
+    assertThat(isQuickTime).isTrue();
+  }
+
+  @Test
+  public void isQuickTimeFtyp_withoutQuickTimeBrand_returnsFalse() {
+    byte[] ftyp =
+        BoxUtils.wrapIntoBox(
+            "ftyp",
+            "isom".getBytes(UTF_8),
+            "qt  ".getBytes(UTF_8), // minor_version
+            "iso2".getBytes(UTF_8),
+            "mp41".getBytes(UTF_8));
+
+    boolean isQuickTime = BoxParser.isQuickTimeFtyp(new ParsableByteArray(ftyp));
+
+    assertThat(isQuickTime).isFalse();
+  }
+
+  @Test
+  public void isQuickTimeFtyp_shortOrUnalignedWithoutMatchingBrand_returnsFalse(
+      @TestParameter({"0", "8", "10", "12", "14", "18"}) int length) {
+    byte[] ftyp = new byte[length];
+
+    boolean isQuickTime = BoxParser.isQuickTimeFtyp(new ParsableByteArray(ftyp));
+
+    assertThat(isQuickTime).isFalse();
+  }
+
   private static @C.PcmEncoding int getExpectedQuickTimePcmEncoding(
       String fourCc, boolean isLittleEndian) {
     switch (fourCc) {

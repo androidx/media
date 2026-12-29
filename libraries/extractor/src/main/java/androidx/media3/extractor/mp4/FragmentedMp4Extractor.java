@@ -253,6 +253,7 @@ public class FragmentedMp4Extractor implements Extractor {
   private int sampleCurrentNalBytesRemaining;
   private boolean isSampleDependedOn;
   private boolean processSeiNalUnitPayload;
+  private boolean isQuickTime;
 
   // Outputs.
   private ExtractorOutput extractorOutput;
@@ -743,6 +744,8 @@ public class FragmentedMp4Extractor implements Extractor {
   private void onLeafAtomRead(LeafBox leaf, ExtractorInput input) throws IOException {
     if (!containerAtoms.isEmpty()) {
       containerAtoms.peek().add(leaf);
+    } else if (leaf.type == Mp4Box.TYPE_ftyp) {
+      isQuickTime = BoxParser.isQuickTimeFtyp(leaf.data);
     } else if (leaf.type == Mp4Box.TYPE_sidx) {
       Pair<Long, ChunkIndex> result = parseSidx(leaf.data, input.getPosition());
       chunkIndexMerger.add(result.second);
@@ -818,7 +821,7 @@ public class FragmentedMp4Extractor implements Extractor {
             duration,
             drmInitData,
             /* ignoreEditLists= */ (flags & FLAG_WORKAROUND_IGNORE_EDIT_LISTS) != 0,
-            /* isQuickTime= */ false,
+            isQuickTime,
             this::modifyTrack,
             /* omitTrackSampleTable= */ false);
 
@@ -2038,6 +2041,7 @@ public class FragmentedMp4Extractor implements Extractor {
   /** Returns whether the extractor should decode a leaf atom with type {@code atom}. */
   private static boolean shouldParseLeafAtom(int atom) {
     return atom == Mp4Box.TYPE_hdlr
+        || atom == Mp4Box.TYPE_ftyp
         || atom == Mp4Box.TYPE_mdhd
         || atom == Mp4Box.TYPE_mvhd
         || atom == Mp4Box.TYPE_sidx

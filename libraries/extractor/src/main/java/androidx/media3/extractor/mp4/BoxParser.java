@@ -1129,6 +1129,34 @@ public final class BoxParser {
   }
 
   /**
+   * Parses an {@code ftyp} box and returns whether its major brand or any compatible brand is
+   * {@link Sniffer#BRAND_QUICKTIME}.
+   *
+   * @param ftypData The {@code ftyp} box data, including its {@link Mp4Box#HEADER_SIZE}-byte box
+   *     header.
+   * @return Whether the {@code ftyp} box declares QuickTime compatibility.
+   */
+  /* package */ static boolean isQuickTimeFtyp(ParsableByteArray ftypData) {
+    if (ftypData.limit() < Mp4Box.HEADER_SIZE + Integer.BYTES) {
+      return false;
+    }
+    ftypData.setPosition(Mp4Box.HEADER_SIZE);
+    if (ftypData.readInt() == Sniffer.BRAND_QUICKTIME) {
+      return true;
+    }
+    if (ftypData.bytesLeft() < Integer.BYTES) {
+      return false;
+    }
+    ftypData.skipBytes(Integer.BYTES); // minor_version
+    while (ftypData.bytesLeft() >= Integer.BYTES) {
+      if (ftypData.readInt() == Sniffer.BRAND_QUICKTIME) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
    * Validates that a leaf atom uses a standard header, fits in an {@code int} buffer, and ends
    * within its enclosing container without overflowing {@code long}.
    *

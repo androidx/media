@@ -29,6 +29,7 @@ import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.ParserException;
 import androidx.media3.common.util.TimestampAdjuster;
+import androidx.media3.common.util.Util;
 import androidx.media3.container.BoxUtils;
 import androidx.media3.container.Mp4Box;
 import androidx.media3.extractor.Extractor;
@@ -719,6 +720,73 @@ public final class FragmentedMp4ExtractorTest {
     assertThat(exception.contentIsMalformed).isFalse();
   }
 
+  // https://github.com/androidx/media/issues/3681
+  @Test
+  public void extract_quickTimeV1Mp4aWithWaveEsds_extractsAudioTrack(
+      @TestParameter boolean quickTimeInMajorBrand) throws Exception {
+    byte[] ftyp =
+        BoxUtils.wrapIntoBox(
+            "ftyp",
+            (quickTimeInMajorBrand ? "qt  " : "isom").getBytes(US_ASCII),
+            Ints.toByteArray(0x00000200), // minor_version
+            (quickTimeInMajorBrand ? "isom" : "qt  ").getBytes(US_ASCII));
+    byte[] inputData = Bytes.concat(ftyp, createQuickTimeV1AacMoov());
+    FragmentedMp4Extractor extractor =
+        new FragmentedMp4Extractor(SubtitleParser.Factory.UNSUPPORTED);
+    FakeExtractorInput sniffInput = new FakeExtractorInput.Builder().setData(inputData).build();
+
+    boolean sniffed = extractor.sniff(sniffInput);
+    FakeExtractorOutput output = TestUtil.extractAllSamplesFromByteArray(extractor, inputData);
+
+    assertThat(sniffed).isTrue();
+    assertThat(output.numberOfTracks).isEqualTo(1);
+    FakeTrackOutput audioTrack = output.trackOutputs.get(0);
+    assertThat(audioTrack.lastFormat.sampleMimeType).isEqualTo(MimeTypes.AUDIO_AAC);
+    assertThat(audioTrack.lastFormat.codecs).isEqualTo("mp4a.40.2");
+    assertThat(audioTrack.lastFormat.channelCount).isEqualTo(2);
+    assertThat(audioTrack.lastFormat.sampleRate).isEqualTo(48_000);
+    assertThat(audioTrack.lastFormat.initializationData).hasSize(1);
+    assertThat(audioTrack.lastFormat.initializationData.get(0))
+        .isEqualTo(new byte[] {0x11, (byte) 0x90});
+  }
+
+  @Test
+  public void seek_beforeRepeatedMoovWithoutFtyp_preservesQuickTimeFlag() throws Exception {
+    byte[] ftyp =
+        BoxUtils.wrapIntoBox("ftyp", "qt  ".getBytes(US_ASCII), Ints.toByteArray(0x00000200));
+    byte[] moov = createQuickTimeV1AacMoov();
+    FragmentedMp4Extractor extractor =
+        new FragmentedMp4Extractor(SubtitleParser.Factory.UNSUPPORTED);
+    FakeExtractorOutput output =
+        TestUtil.extractAllSamplesFromByteArray(extractor, Bytes.concat(ftyp, moov));
+    output.clearTrackOutputs();
+    output.trackOutputs.get(0).lastFormat = null;
+
+    extractor.seek(/* position= */ 0, /* timeUs= */ 0);
+    readUntilEnd(extractor, moov, /* startPosition= */ 0);
+
+    assertThat(output.numberOfTracks).isEqualTo(1);
+    assertThat(output.trackOutputs.get(0).lastFormat.sampleMimeType).isEqualTo(MimeTypes.AUDIO_AAC);
+  }
+
+  @Test
+  public void seek_beforeRepeatedMoovWithIsomFtyp_clearsQuickTimeFlag() throws Exception {
+    byte[] quickTimeFtyp =
+        BoxUtils.wrapIntoBox("ftyp", "qt  ".getBytes(US_ASCII), Ints.toByteArray(0x00000200));
+    byte[] isomFtyp =
+        BoxUtils.wrapIntoBox("ftyp", "isom".getBytes(US_ASCII), Ints.toByteArray(0x00000200));
+    byte[] moov = createQuickTimeV1AacMoov();
+    FragmentedMp4Extractor extractor =
+        new FragmentedMp4Extractor(SubtitleParser.Factory.UNSUPPORTED);
+    extractor.init(new FakeExtractorOutput());
+    readUntilEnd(extractor, Bytes.concat(quickTimeFtyp, moov), /* startPosition= */ 0);
+    extractor.seek(/* position= */ 0, /* timeUs= */ 0);
+
+    assertThrows(
+        ParserException.class,
+        () -> readUntilEnd(extractor, Bytes.concat(isomFtyp, moov), /* startPosition= */ 0));
+  }
+
   private static byte[] createMinimalSidxBox(int earliestPresentationTime) {
     ByteBuffer payload = ByteBuffer.allocate(36);
     payload.putInt(0); // version = 0, flags = 0.
@@ -762,6 +830,73 @@ public final class FragmentedMp4ExtractorTest {
         input.setPosition((int) positionHolder.position);
       }
     }
+  }
+
+  private static byte[] createQuickTimeV1AacMoov() {
+    byte[] esds =
+        BoxUtils.wrapIntoBox(
+            "esds",
+            Util.getBytesFromHexString(
+                "00000000" // version and flags
+                    + "0319000100" // ES_Descriptor
+                    + "041140" // DecoderConfigDescriptor (AAC)
+                    + "15000000" // streamType (audio) and bufferSizeDB
+                    + "0001770000017700" // maxBitrate, avgBitrate (96000)
+                    + "05021190" // DecoderSpecificInfo: AAC-LC, 48 kHz, 2 ch
+                    + "060102")); // SLConfigDescriptor
+    byte[] wave =
+        BoxUtils.wrapIntoBox(
+            "wave",
+            BoxUtils.wrapIntoBox("frma", "mp4a".getBytes(US_ASCII)),
+            BoxUtils.wrapIntoBox("mp4a", new byte[4]),
+            esds,
+            Ints.toByteArray(8),
+            new byte[4]); // QuickTime wave terminator atom
+    // QuickTime Sound Sample Description v1 header (44 bytes after the 8-byte box header).
+    byte[] mp4aBody =
+        ByteBuffer.allocate(44)
+            .putShort(6, (short) 1) // data_reference_index
+            .putShort(8, (short) 1) // sound description version = 1
+            .putShort(16, (short) 2) // channelCount
+            .putShort(18, (short) 16) // sampleSize
+            .putShort(20, (short) -2) // compressionId
+            .putInt(24, 48_000 << 16) // sampleRate (16.16 fixed-point)
+            .putInt(28, 1024) // samplesPerPacket (QuickTime v1 extension)
+            .putInt(40, 2) // bytesPerSample
+            .array();
+    byte[] stsd =
+        BoxUtils.wrapIntoBox(
+            "stsd", new byte[4], Ints.toByteArray(1), BoxUtils.wrapIntoBox("mp4a", mp4aBody, wave));
+    byte[] stbl =
+        BoxUtils.wrapIntoBox(
+            "stbl",
+            stsd,
+            BoxUtils.wrapIntoBox("stts", new byte[8]),
+            BoxUtils.wrapIntoBox("stsc", new byte[8]),
+            BoxUtils.wrapIntoBox("stsz", new byte[12]),
+            BoxUtils.wrapIntoBox("stco", new byte[8]));
+    byte[] mdhd = BoxUtils.wrapIntoBox("mdhd", ByteBuffer.allocate(24).putInt(12, 48_000).array());
+    byte[] hdlr =
+        BoxUtils.wrapIntoBox("hdlr", new byte[8], "soun".getBytes(US_ASCII), new byte[12]);
+    byte[] tkhd =
+        BoxUtils.wrapIntoBox(
+            "tkhd", ByteBuffer.allocate(84).putInt(0, 0x00000003).putInt(12, 1).array());
+    byte[] mvhd = BoxUtils.wrapIntoBox("mvhd", ByteBuffer.allocate(100).putInt(12, 1_000).array());
+    byte[] trex =
+        BoxUtils.wrapIntoBox(
+            "trex",
+            ByteBuffer.allocate(24)
+                .putInt(4, 1) // track_ID
+                .putInt(8, 1) // default_sample_description_index
+                .array());
+    return BoxUtils.wrapIntoBox(
+        "moov",
+        mvhd,
+        BoxUtils.wrapIntoBox(
+            "trak",
+            tkhd,
+            BoxUtils.wrapIntoBox("mdia", mdhd, hdlr, BoxUtils.wrapIntoBox("minf", stbl))),
+        BoxUtils.wrapIntoBox("mvex", trex));
   }
 
   private static FakeExtractorInput createInputForSample(String sample) throws IOException {
