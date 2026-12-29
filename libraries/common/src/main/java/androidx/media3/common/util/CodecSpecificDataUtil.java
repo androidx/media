@@ -1474,10 +1474,11 @@ public final class CodecSpecificDataUtil {
     } else if (colorInfo != null
         && (colorInfo.colorTransfer == C.COLOR_TRANSFER_ST2084
             || (colorInfo.hdrStaticInfo != null && colorInfo.colorTransfer == Format.NO_VALUE))) {
-      // HDR10 requires PQ. Like the platform, also assume HDR10 for HDR static info with no
-      // transfer set. All other cases, including HLG with HDR static info, map to Main10.
+      // HDR10 requires ST 2084 (PQ). Like the platform, also assume HDR10 for HDR static info with
+      // no transfer set.
       profile = MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10HDR10;
     } else {
+      // All other cases, including HLG with HDR static info, map to Main10.
       profile = MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10;
     }
 
