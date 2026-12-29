@@ -17,6 +17,7 @@ package androidx.media3.exoplayer.audio;
 
 import static androidx.media3.common.C.MICROS_PER_SECOND;
 import static androidx.media3.exoplayer.audio.DefaultAudioSink.OUTPUT_MODE_PCM;
+import static androidx.media3.exoplayer.audio.DefaultAudioSink.OUTPUT_MODE_PCM_OFFLOAD;
 import static com.google.common.truth.Truth.assertThat;
 import static java.lang.Math.ceil;
 
@@ -329,5 +330,55 @@ public class DefaultAudioTrackBufferSizeProviderPcmTest {
 
     int expected = roundUpToFrame(durationUsToBytes(250_000) * 8);
     assertThat(bufferSize).isEqualTo(expected);
+  }
+
+  @Test
+  public void getBufferSizeInBytes_pcmOffload_isFixedBufferDuration() {
+    int bufferSize =
+        DEFAULT.getBufferSizeInBytes(
+            /* minBufferSizeInBytes= */ 0,
+            /* encoding= */ encoding,
+            /* outputMode= */ OUTPUT_MODE_PCM_OFFLOAD,
+            /* pcmFrameSize= */ getPcmFrameSize(),
+            /* sampleRate= */ sampleRate,
+            /* bitrate= */ Format.NO_VALUE,
+            /* maxAudioTrackPlaybackSpeed= */ 1);
+
+    assertThat(bufferSize).isEqualTo(roundUpToFrame(durationUsToBytes(50_000_000)));
+  }
+
+  @Test
+  public void getBufferSizeInBytes_pcmOffloadCustomOffloadDuration_isIgnored() {
+    DefaultAudioTrackBufferSizeProvider provider =
+        new DefaultAudioTrackBufferSizeProvider.Builder()
+            .setOffloadBufferDurationUs(1_000_000)
+            .build();
+
+    int bufferSize =
+        provider.getBufferSizeInBytes(
+            /* minBufferSizeInBytes= */ 0,
+            /* encoding= */ encoding,
+            /* outputMode= */ OUTPUT_MODE_PCM_OFFLOAD,
+            /* pcmFrameSize= */ getPcmFrameSize(),
+            /* sampleRate= */ sampleRate,
+            /* bitrate= */ Format.NO_VALUE,
+            /* maxAudioTrackPlaybackSpeed= */ 1);
+
+    assertThat(bufferSize).isEqualTo(roundUpToFrame(durationUsToBytes(50_000_000)));
+  }
+
+  @Test
+  public void getBufferSizeInBytes_pcmOffloadHighPlaybackSpeed_isNotScaled() {
+    int bufferSize =
+        DEFAULT.getBufferSizeInBytes(
+            /* minBufferSizeInBytes= */ 0,
+            /* encoding= */ encoding,
+            /* outputMode= */ OUTPUT_MODE_PCM_OFFLOAD,
+            /* pcmFrameSize= */ getPcmFrameSize(),
+            /* sampleRate= */ sampleRate,
+            /* bitrate= */ Format.NO_VALUE,
+            /* maxAudioTrackPlaybackSpeed= */ 8F);
+
+    assertThat(bufferSize).isEqualTo(roundUpToFrame(durationUsToBytes(50_000_000)));
   }
 }

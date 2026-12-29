@@ -32,6 +32,7 @@ import androidx.media3.exoplayer.source.MediaSource.MediaPeriodId;
 import androidx.media3.exoplayer.source.chunk.MediaChunk;
 import androidx.media3.exoplayer.source.chunk.MediaChunkIterator;
 import androidx.media3.exoplayer.upstream.BandwidthMeter;
+import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Iterables;
 import com.google.common.collect.Multimap;
@@ -794,7 +795,11 @@ public class AdaptiveTrackSelection extends BaseTrackSelection {
 
   private long getTotalAllocatableBandwidth(long chunkDurationUs) {
     latestBitrateEstimate = bandwidthMeter.getBitrateEstimate();
-    long cautiousBandwidthEstimate = (long) (latestBitrateEstimate * bandwidthFraction);
+    long bitrateEstimate =
+        latestBitrateEstimate == C.RATE_UNSET_INT
+            ? DefaultBandwidthMeter.DEFAULT_INITIAL_BITRATE_ESTIMATE
+            : latestBitrateEstimate;
+    long cautiousBandwidthEstimate = (long) (bitrateEstimate * bandwidthFraction);
     long timeToFirstByteEstimateUs = bandwidthMeter.getTimeToFirstByteEstimateUs();
     if (timeToFirstByteEstimateUs == C.TIME_UNSET
         || chunkDurationUs == C.TIME_UNSET

@@ -23,6 +23,8 @@ import static android.view.KeyEvent.KEYCODE_MEDIA_PLAY;
 import static android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE;
 import static android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS;
 import static android.view.KeyEvent.KEYCODE_MEDIA_REWIND;
+import static android.view.KeyEvent.KEYCODE_MEDIA_SKIP_BACKWARD;
+import static android.view.KeyEvent.KEYCODE_MEDIA_SKIP_FORWARD;
 import static android.view.KeyEvent.KEYCODE_MEDIA_STOP;
 import static androidx.media3.common.Player.DISCONTINUITY_REASON_SEEK;
 import static androidx.media3.common.Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED;
@@ -31,6 +33,7 @@ import static androidx.media3.common.Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHAN
 import static androidx.media3.test.session.common.TestUtils.LONG_TIMEOUT_MS;
 import static androidx.media3.test.session.common.TestUtils.TIMEOUT_MS;
 import static androidx.test.core.app.ApplicationProvider.getApplicationContext;
+import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.truth.Truth.assertWithMessage;
 import static com.google.common.util.concurrent.Futures.immediateFuture;
@@ -110,6 +113,7 @@ public class MediaSessionTest {
   private TestHandler handler;
   private MediaSession session;
   private MediaController controller;
+  private @Nullable MediaController notificationController;
   private MockPlayer player;
 
   @Before
@@ -145,6 +149,10 @@ public class MediaSessionTest {
 
   @After
   public void tearDown() throws Exception {
+    if (notificationController != null) {
+      threadTestRule.getHandler().postAndSync(() -> notificationController.release());
+      notificationController = null;
+    }
     if ((controller != null)) {
       threadTestRule.getHandler().postAndSync(() -> controller.release());
     }
@@ -738,7 +746,15 @@ public class MediaSessionTest {
               .isTrue();
           assertThat(
                   impl.onMediaButtonEvent(
+                      controllerInfo, getMediaButtonIntent(KEYCODE_MEDIA_SKIP_FORWARD)))
+              .isTrue();
+          assertThat(
+                  impl.onMediaButtonEvent(
                       controllerInfo, getMediaButtonIntent(KEYCODE_MEDIA_REWIND)))
+              .isTrue();
+          assertThat(
+                  impl.onMediaButtonEvent(
+                      controllerInfo, getMediaButtonIntent(KEYCODE_MEDIA_SKIP_BACKWARD)))
               .isTrue();
           assertThat(
                   impl.onMediaButtonEvent(controllerInfo, getMediaButtonIntent(KEYCODE_MEDIA_NEXT)))
@@ -763,14 +779,140 @@ public class MediaSessionTest {
     player.awaitMethodCalled(MockPlayer.METHOD_PLAY, TIMEOUT_MS);
     player.awaitMethodCalled(MockPlayer.METHOD_PAUSE, TIMEOUT_MS);
     player.awaitMethodCalled(MockPlayer.METHOD_SEEK_FORWARD, TIMEOUT_MS);
-    player.awaitMethodCalled(MockPlayer.METHOD_SEEK_FORWARD, TIMEOUT_MS);
+    player.awaitMethodCalled(MockPlayer.METHOD_SEEK_BACK, TIMEOUT_MS);
     player.awaitMethodCalled(MockPlayer.METHOD_SEEK_TO_NEXT, TIMEOUT_MS);
     player.awaitMethodCalled(MockPlayer.METHOD_SEEK_TO_PREVIOUS, TIMEOUT_MS);
     player.awaitMethodCalled(MockPlayer.METHOD_STOP, TIMEOUT_MS);
-    assertThat(callerCollectorPlayer.callingControllers).hasSize(9);
+    assertThat(callerCollectorPlayer.callingControllers).hasSize(11);
     for (ControllerInfo controllerInfo : callerCollectorPlayer.callingControllers) {
       assertThat(session.get().isMediaNotificationController(controllerInfo)).isTrue();
     }
+  }
+
+  @Test
+  public void onMediaButtonEvent_previousWithoutPlayerCommand_seeksToPreviousItem()
+      throws Exception {
+    connectMediaNotificationController();
+    handler.postAndSync(() ->
+        player.notifyAvailableCommandsChanged(
+            new Player.Commands.Builder()
+                .addAllCommands()
+                .remove(Player.COMMAND_SEEK_TO_PREVIOUS)
+                .build()));
+
+    boolean isEventHandled =
+        handler.postAndSync(() ->
+            session
+                .getImpl()
+                .onMediaButtonEvent(
+                    createMediaButtonCaller(), getMediaButtonIntent(KEYCODE_MEDIA_PREVIOUS)));
+
+    assertThat(isEventHandled).isTrue();
+    player.awaitMethodCalled(MockPlayer.METHOD_SEEK_TO_PREVIOUS_MEDIA_ITEM, TIMEOUT_MS);
+    assertThat(player.hasMethodBeenCalled(MockPlayer.METHOD_SEEK_TO_PREVIOUS)).isFalse();
+  }
+
+  @Test
+  public void onMediaButtonEvent_previousWithoutControllerCommand_seeksToPreviousItem()
+      throws Exception {
+    connectMediaNotificationController();
+    handler.postAndSync(() ->
+        session.setAvailableCommands(
+            checkNotNull(session.getMediaNotificationControllerInfo()),
+            SessionCommands.EMPTY,
+            MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS
+                .buildUpon()
+                .remove(Player.COMMAND_SEEK_TO_PREVIOUS)
+                .build()));
+
+    boolean isEventHandled =
+        handler.postAndSync(() ->
+            session
+                .getImpl()
+                .onMediaButtonEvent(
+                    createMediaButtonCaller(), getMediaButtonIntent(KEYCODE_MEDIA_PREVIOUS)));
+
+    assertThat(isEventHandled).isTrue();
+    player.awaitMethodCalled(MockPlayer.METHOD_SEEK_TO_PREVIOUS_MEDIA_ITEM, TIMEOUT_MS);
+    assertThat(player.hasMethodBeenCalled(MockPlayer.METHOD_SEEK_TO_PREVIOUS)).isFalse();
+  }
+
+  @Test
+  public void onMediaButtonEvent_nextWithoutPlayerCommand_seeksToNextItem() throws Exception {
+    connectMediaNotificationController();
+    handler.postAndSync(() ->
+        player.notifyAvailableCommandsChanged(
+            new Player.Commands.Builder()
+                .addAllCommands()
+                .remove(Player.COMMAND_SEEK_TO_NEXT)
+                .build()));
+
+    boolean isEventHandled =
+        handler.postAndSync(() ->
+            session
+                .getImpl()
+                .onMediaButtonEvent(
+                    createMediaButtonCaller(), getMediaButtonIntent(KEYCODE_MEDIA_NEXT)));
+
+    assertThat(isEventHandled).isTrue();
+    player.awaitMethodCalled(MockPlayer.METHOD_SEEK_TO_NEXT_MEDIA_ITEM, TIMEOUT_MS);
+    assertThat(player.hasMethodBeenCalled(MockPlayer.METHOD_SEEK_TO_NEXT)).isFalse();
+  }
+
+  @Test
+  public void onMediaButtonEvent_nextWithoutControllerCommand_seeksToNextItem() throws Exception {
+    connectMediaNotificationController();
+    handler.postAndSync(() ->
+        session.setAvailableCommands(
+            checkNotNull(session.getMediaNotificationControllerInfo()),
+            SessionCommands.EMPTY,
+            MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS
+                .buildUpon()
+                .remove(Player.COMMAND_SEEK_TO_NEXT)
+                .build()));
+
+    boolean isEventHandled =
+        handler.postAndSync(() ->
+            session
+                .getImpl()
+                .onMediaButtonEvent(
+                    createMediaButtonCaller(), getMediaButtonIntent(KEYCODE_MEDIA_NEXT)));
+
+    assertThat(isEventHandled).isTrue();
+    player.awaitMethodCalled(MockPlayer.METHOD_SEEK_TO_NEXT_MEDIA_ITEM, TIMEOUT_MS);
+    assertThat(player.hasMethodBeenCalled(MockPlayer.METHOD_SEEK_TO_NEXT)).isFalse();
+  }
+
+  @Test
+  public void onMediaButtonEvent_skipForward_seeksForward() throws Exception {
+    connectMediaNotificationController();
+
+    boolean isEventHandled =
+        handler.postAndSync(() ->
+            session
+                .getImpl()
+                .onMediaButtonEvent(
+                    createMediaButtonCaller(), getMediaButtonIntent(KEYCODE_MEDIA_SKIP_FORWARD)));
+
+    assertThat(isEventHandled).isTrue();
+    player.awaitMethodCalled(MockPlayer.METHOD_SEEK_FORWARD, TIMEOUT_MS);
+    assertThat(player.hasMethodBeenCalled(MockPlayer.METHOD_SEEK_TO_NEXT)).isFalse();
+  }
+
+  @Test
+  public void onMediaButtonEvent_skipBackward_seeksBack() throws Exception {
+    connectMediaNotificationController();
+
+    boolean isEventHandled =
+        handler.postAndSync(() ->
+            session
+                .getImpl()
+                .onMediaButtonEvent(
+                    createMediaButtonCaller(), getMediaButtonIntent(KEYCODE_MEDIA_SKIP_BACKWARD)));
+
+    assertThat(isEventHandled).isTrue();
+    player.awaitMethodCalled(MockPlayer.METHOD_SEEK_BACK, TIMEOUT_MS);
+    assertThat(player.hasMethodBeenCalled(MockPlayer.METHOD_SEEK_TO_PREVIOUS)).isFalse();
   }
 
   @Test
@@ -827,7 +969,15 @@ public class MediaSessionTest {
               .isTrue();
           assertThat(
                   impl.onMediaButtonEvent(
+                      controllerInfo, getMediaButtonIntent(KEYCODE_MEDIA_SKIP_FORWARD)))
+              .isTrue();
+          assertThat(
+                  impl.onMediaButtonEvent(
                       controllerInfo, getMediaButtonIntent(KEYCODE_MEDIA_REWIND)))
+              .isTrue();
+          assertThat(
+                  impl.onMediaButtonEvent(
+                      controllerInfo, getMediaButtonIntent(KEYCODE_MEDIA_SKIP_BACKWARD)))
               .isTrue();
           assertThat(
                   impl.onMediaButtonEvent(controllerInfo, getMediaButtonIntent(KEYCODE_MEDIA_NEXT)))
@@ -849,7 +999,19 @@ public class MediaSessionTest {
     player.awaitMethodCalled(MockPlayer.METHOD_SEEK_TO_NEXT, TIMEOUT_MS);
     player.awaitMethodCalled(MockPlayer.METHOD_SEEK_TO_PREVIOUS, TIMEOUT_MS);
     player.awaitMethodCalled(MockPlayer.METHOD_STOP, TIMEOUT_MS);
-    assertThat(callerCollectorPlayer.callingControllers).hasSize(7);
+    assertThat(callerCollectorPlayer.calledMethods)
+        .containsExactly(
+            MockPlayer.METHOD_PLAY,
+            MockPlayer.METHOD_PAUSE,
+            MockPlayer.METHOD_SEEK_FORWARD,
+            MockPlayer.METHOD_SEEK_FORWARD,
+            MockPlayer.METHOD_SEEK_BACK,
+            MockPlayer.METHOD_SEEK_BACK,
+            MockPlayer.METHOD_SEEK_TO_NEXT,
+            MockPlayer.METHOD_SEEK_TO_PREVIOUS,
+            MockPlayer.METHOD_STOP)
+        .inOrder();
+    assertThat(callerCollectorPlayer.callingControllers).hasSize(9);
     for (ControllerInfo info : callerCollectorPlayer.callingControllers) {
       assertThat(session.get().isMediaNotificationController(info)).isFalse();
       assertThat(info.getControllerVersion()).isEqualTo(ControllerInfo.LEGACY_CONTROLLER_VERSION);
@@ -1392,6 +1554,17 @@ public class MediaSessionTest {
     }
   }
 
+  private void connectMediaNotificationController() throws Exception {
+    Bundle connectionHints = new Bundle();
+    connectionHints.putBoolean(MediaController.KEY_MEDIA_NOTIFICATION_CONTROLLER_FLAG, true);
+    notificationController =
+        new MediaController.Builder(context, session.getToken())
+            .setConnectionHints(connectionHints)
+            .setApplicationLooper(handler.getLooper())
+            .buildAsync()
+            .get(TIMEOUT_MS, MILLISECONDS);
+  }
+
   private static ControllerInfo createMediaButtonCaller() {
     return ControllerInfo.createTestOnlyControllerInfo(
         "RANDOM_MEDIA_BUTTON_CALLER_PACKAGE",
@@ -1406,53 +1579,62 @@ public class MediaSessionTest {
 
   private static class CallerCollectorPlayer extends ForwardingPlayer {
     private final List<ControllerInfo> callingControllers;
+    private final List<Integer> calledMethods;
     private final AtomicReference<MediaSession> session;
 
     public CallerCollectorPlayer(Player player, AtomicReference<MediaSession> mediaSession) {
       super(player);
       this.session = mediaSession;
       callingControllers = new ArrayList<>();
+      calledMethods = new ArrayList<>();
     }
 
     @Override
     public void play() {
       callingControllers.add(session.get().getControllerForCurrentRequest());
+      calledMethods.add(MockPlayer.METHOD_PLAY);
       super.play();
     }
 
     @Override
     public void pause() {
       callingControllers.add(session.get().getControllerForCurrentRequest());
+      calledMethods.add(MockPlayer.METHOD_PAUSE);
       super.pause();
     }
 
     @Override
     public void seekBack() {
       callingControllers.add(session.get().getControllerForCurrentRequest());
+      calledMethods.add(MockPlayer.METHOD_SEEK_BACK);
       super.seekBack();
     }
 
     @Override
     public void seekForward() {
       callingControllers.add(session.get().getControllerForCurrentRequest());
+      calledMethods.add(MockPlayer.METHOD_SEEK_FORWARD);
       super.seekForward();
     }
 
     @Override
     public void seekToNext() {
       callingControllers.add(session.get().getControllerForCurrentRequest());
+      calledMethods.add(MockPlayer.METHOD_SEEK_TO_NEXT);
       super.seekToNext();
     }
 
     @Override
     public void seekToPrevious() {
       callingControllers.add(session.get().getControllerForCurrentRequest());
+      calledMethods.add(MockPlayer.METHOD_SEEK_TO_PREVIOUS);
       super.seekToPrevious();
     }
 
     @Override
     public void stop() {
       callingControllers.add(session.get().getControllerForCurrentRequest());
+      calledMethods.add(MockPlayer.METHOD_STOP);
       super.stop();
     }
   }

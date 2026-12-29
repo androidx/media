@@ -32,7 +32,6 @@ import androidx.media3.common.util.Util;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
-import com.google.errorprone.annotations.InlineMe;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -737,20 +736,6 @@ public final class MediaItem {
       public Builder setPlayClearContentWithoutKey(boolean playClearContentWithoutKey) {
         this.playClearContentWithoutKey = playClearContentWithoutKey;
         return this;
-      }
-
-      /**
-       * @deprecated Use {@link #setForceSessionsForAudioAndVideoTracks(boolean)} instead.
-       */
-      @CanIgnoreReturnValue
-      @UnstableApi
-      @Deprecated
-      @InlineMe(
-          replacement =
-              "this.setForceSessionsForAudioAndVideoTracks(forceSessionsForAudioAndVideoTracks)")
-      public Builder forceSessionsForAudioAndVideoTracks(
-          boolean forceSessionsForAudioAndVideoTracks) {
-        return setForceSessionsForAudioAndVideoTracks(forceSessionsForAudioAndVideoTracks);
       }
 
       /**

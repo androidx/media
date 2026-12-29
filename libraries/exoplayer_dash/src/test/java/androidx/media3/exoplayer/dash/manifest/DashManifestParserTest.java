@@ -421,10 +421,11 @@ public class DashManifestParserTest {
   }
 
   @Test
-  public void parseMediaPresentationDescription_standaloneTextIgnoresPresentationTimeOffset()
+  public void parseMediaPresentationDescription_unsegmentedText_ignoresPresentationTimeOffset()
       throws IOException {
     // DASH-IF "Standalone Text Timing": @presentationTimeOffset SHALL NOT be present and SHALL be
-    // ignored by clients if present.
+    // ignored by clients if present for stand-alone text files without segmentation or ISOBMFF
+    // encapsulation.
     // https://dashif.org/Guidelines-TimingModel/#standalone-text-timing
     DashManifestParser parser = new DashManifestParser();
     DashManifest manifest =
@@ -436,25 +437,64 @@ public class DashManifestParserTest {
 
     List<AdaptationSet> adaptationSets = manifest.getPeriod(0).adaptationSets;
 
-    // Standalone TTML - @presentationTimeOffset must be ignored.
-    Representation ttmlRepresentation = adaptationSets.get(0).representations.get(0);
-    assertThat(ttmlRepresentation.format.containerMimeType).isEqualTo(MimeTypes.APPLICATION_TTML);
-    assertThat(ttmlRepresentation.presentationTimeOffsetUs).isEqualTo(0);
-    DashSegmentIndex ttmlIndex = ((MultiSegmentRepresentation) ttmlRepresentation);
-    assertThat(ttmlIndex.getTimeUs(ttmlIndex.getFirstSegmentNum())).isEqualTo(2_000_000);
+    // Unsegmented standalone TTML - @presentationTimeOffset must be ignored.
+    Representation standaloneTtml = adaptationSets.get(0).representations.get(0);
+    assertThat(standaloneTtml).isInstanceOf(SingleSegmentRepresentation.class);
+    assertThat(standaloneTtml.format.containerMimeType).isEqualTo(MimeTypes.APPLICATION_TTML);
+    assertThat(standaloneTtml.presentationTimeOffsetUs).isEqualTo(0);
 
-    // Standalone WebVTT - @presentationTimeOffset must be ignored.
-    Representation vttRepresentation = adaptationSets.get(1).representations.get(0);
-    assertThat(vttRepresentation.format.containerMimeType).isEqualTo(MimeTypes.TEXT_VTT);
-    assertThat(vttRepresentation.presentationTimeOffsetUs).isEqualTo(0);
-    DashSegmentIndex vttIndex = ((MultiSegmentRepresentation) vttRepresentation);
-    assertThat(vttIndex.getTimeUs(vttIndex.getFirstSegmentNum())).isEqualTo(3_000_000);
+    // Unsegmented standalone WebVTT - @presentationTimeOffset must be ignored.
+    Representation standaloneVtt = adaptationSets.get(1).representations.get(0);
+    assertThat(standaloneVtt).isInstanceOf(SingleSegmentRepresentation.class);
+    assertThat(standaloneVtt.format.containerMimeType).isEqualTo(MimeTypes.TEXT_VTT);
+    assertThat(standaloneVtt.presentationTimeOffsetUs).isEqualTo(0);
 
-    // Muxed text in mp4 - @presentationTimeOffset must be honored.
-    Representation mp4Representation = adaptationSets.get(2).representations.get(0);
+    // Unsegmented text muxed in mp4 - @presentationTimeOffset must be honored.
+    Representation unsegmentedMp4 = adaptationSets.get(6).representations.get(0);
+    assertThat(unsegmentedMp4).isInstanceOf(SingleSegmentRepresentation.class);
+    assertThat(unsegmentedMp4.format.containerMimeType).isEqualTo(MimeTypes.APPLICATION_MP4);
+    assertThat(unsegmentedMp4.presentationTimeOffsetUs).isEqualTo(6_000_000);
+  }
+
+  @Test
+  public void parseMediaPresentationDescription_segmentedText_honorsPresentationTimeOffset()
+      throws IOException {
+    DashManifestParser parser = new DashManifestParser();
+    DashManifest manifest =
+        parser.parse(
+            Uri.parse("https://example.com/test.mpd"),
+            TestUtil.getInputStream(
+                ApplicationProvider.getApplicationContext(),
+                SAMPLE_MPD_TEXT_PRESENTATION_TIME_OFFSET));
+
+    List<AdaptationSet> adaptationSets = manifest.getPeriod(0).adaptationSets;
+
+    // Segmented TTML (SegmentTemplate) - @presentationTimeOffset must be honored.
+    Representation segmentedTtml = adaptationSets.get(2).representations.get(0);
+    assertThat(segmentedTtml.format.containerMimeType).isEqualTo(MimeTypes.APPLICATION_TTML);
+    assertThat(segmentedTtml.presentationTimeOffsetUs).isEqualTo(2_000_000);
+    DashSegmentIndex ttmlIndex = (MultiSegmentRepresentation) segmentedTtml;
+    assertThat(ttmlIndex.getTimeUs(ttmlIndex.getFirstSegmentNum())).isEqualTo(0);
+
+    // Segmented WebVTT (SegmentTemplate) - @presentationTimeOffset must be honored.
+    Representation segmentedVttTemplate = adaptationSets.get(3).representations.get(0);
+    assertThat(segmentedVttTemplate.format.containerMimeType).isEqualTo(MimeTypes.TEXT_VTT);
+    assertThat(segmentedVttTemplate.presentationTimeOffsetUs).isEqualTo(3_000_000);
+    DashSegmentIndex vttTemplateIndex = (MultiSegmentRepresentation) segmentedVttTemplate;
+    assertThat(vttTemplateIndex.getTimeUs(vttTemplateIndex.getFirstSegmentNum())).isEqualTo(0);
+
+    // Segmented WebVTT (SegmentList) - @presentationTimeOffset must be honored.
+    Representation segmentedVttList = adaptationSets.get(4).representations.get(0);
+    assertThat(segmentedVttList.format.containerMimeType).isEqualTo(MimeTypes.TEXT_VTT);
+    assertThat(segmentedVttList.presentationTimeOffsetUs).isEqualTo(4_000_000);
+    DashSegmentIndex vttListIndex = (MultiSegmentRepresentation) segmentedVttList;
+    assertThat(vttListIndex.getTimeUs(vttListIndex.getFirstSegmentNum())).isEqualTo(0);
+
+    // Segmented text muxed in mp4 - @presentationTimeOffset must be honored.
+    Representation mp4Representation = adaptationSets.get(5).representations.get(0);
     assertThat(mp4Representation.format.containerMimeType).isEqualTo(MimeTypes.APPLICATION_MP4);
     assertThat(mp4Representation.presentationTimeOffsetUs).isEqualTo(5_000_000);
-    DashSegmentIndex mp4Index = ((MultiSegmentRepresentation) mp4Representation);
+    DashSegmentIndex mp4Index = (MultiSegmentRepresentation) mp4Representation;
     assertThat(mp4Index.getTimeUs(mp4Index.getFirstSegmentNum())).isEqualTo(0);
   }
 

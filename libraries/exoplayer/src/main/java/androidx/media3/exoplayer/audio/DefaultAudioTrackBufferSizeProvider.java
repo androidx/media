@@ -16,9 +16,10 @@
 package androidx.media3.exoplayer.audio;
 
 import static androidx.media3.common.util.Util.constrainValue;
-import static androidx.media3.exoplayer.audio.DefaultAudioSink.OUTPUT_MODE_OFFLOAD;
+import static androidx.media3.exoplayer.audio.DefaultAudioSink.OUTPUT_MODE_ENCODED_OFFLOAD;
 import static androidx.media3.exoplayer.audio.DefaultAudioSink.OUTPUT_MODE_PASSTHROUGH;
 import static androidx.media3.exoplayer.audio.DefaultAudioSink.OUTPUT_MODE_PCM;
+import static androidx.media3.exoplayer.audio.DefaultAudioSink.OUTPUT_MODE_PCM_OFFLOAD;
 import static com.google.common.base.Preconditions.checkState;
 import static com.google.common.math.IntMath.divide;
 import static com.google.common.primitives.Ints.checkedCast;
@@ -170,8 +171,8 @@ public class DefaultAudioTrackBufferSizeProvider
     }
 
     /**
-     * The length for offload {@link AudioTrack} buffers, in microseconds. Default is {@link
-     * #OFFLOAD_BUFFER_DURATION_US}.
+     * Sets the length for encoded offload {@link AudioTrack} buffers, in microseconds. Default is
+     * {@link #OFFLOAD_BUFFER_DURATION_US}.
      */
     @CanIgnoreReturnValue
     public Builder setOffloadBufferDurationUs(int offloadBufferDurationUs) {
@@ -234,7 +235,7 @@ public class DefaultAudioTrackBufferSizeProvider
   /** The length for passthrough {@link AudioTrack} buffers, in microseconds. */
   protected final int passthroughBufferDurationUs;
 
-  /** The length for offload {@link AudioTrack} buffers, in microseconds. */
+  /** The length for encoded offload {@link AudioTrack} buffers, in microseconds. */
   protected final int offloadBufferDurationUs;
 
   /**
@@ -263,6 +264,12 @@ public class DefaultAudioTrackBufferSizeProvider
     targetPcmBufferDurationUs = builder.targetPcmBufferDurationUs;
   }
 
+  /**
+   * {@inheritDoc}
+   *
+   * <p>For PCM offload, {@code maxAudioTrackPlaybackSpeed} is ignored because playback speed
+   * changes are handled in software rather than on the {@link AudioTrack}.
+   */
   @Override
   public int getBufferSizeInBytes(
       int minBufferSizeInBytes,
@@ -275,8 +282,11 @@ public class DefaultAudioTrackBufferSizeProvider
     int bufferSize =
         get1xBufferSizeInBytes(
             minBufferSizeInBytes, encoding, outputMode, pcmFrameSize, sampleRate, bitrate);
-    // Maintain the buffer duration by scaling the size accordingly.
-    bufferSize = (int) (bufferSize * maxAudioTrackPlaybackSpeed);
+    // Maintain the buffer duration by scaling the size accordingly, except for PCM offload where
+    // playback speed changes are handled in software rather than on the AudioTrack.
+    if (outputMode != OUTPUT_MODE_PCM_OFFLOAD) {
+      bufferSize = (int) (bufferSize * maxAudioTrackPlaybackSpeed);
+    }
     // Buffer size must not be lower than the AudioTrack min buffer size for this format.
     bufferSize = max(minBufferSizeInBytes, bufferSize);
     // Increase if needed to make sure the buffers contains an integer number of frames.
@@ -296,8 +306,13 @@ public class DefaultAudioTrackBufferSizeProvider
         return getPcmBufferSizeInBytes(minBufferSizeInBytes, sampleRate, pcmFrameSize);
       case OUTPUT_MODE_PASSTHROUGH:
         return getPassthroughBufferSizeInBytes(encoding, bitrate);
-      case OUTPUT_MODE_OFFLOAD:
+      case OUTPUT_MODE_ENCODED_OFFLOAD:
         return getOffloadBufferSizeInBytes(encoding);
+      case OUTPUT_MODE_PCM_OFFLOAD:
+        // TODO(b/595635370): Make this configurable once buffer management for PCM offload is
+        // finalized. Until then, use the default offload buffer duration rather than the value
+        // set with Builder#setOffloadBufferDurationUs(int).
+        return durationUsToBytes(OFFLOAD_BUFFER_DURATION_US, sampleRate, pcmFrameSize);
       default:
         throw new IllegalArgumentException();
     }
@@ -334,7 +349,7 @@ public class DefaultAudioTrackBufferSizeProvider
     return checkedCast((long) bufferSizeUs * byteRate / C.MICROS_PER_SECOND);
   }
 
-  /** Returns the buffer size for offload playback. */
+  /** Returns the buffer size for encoded offload playback. */
   protected int getOffloadBufferSizeInBytes(@C.Encoding int encoding) {
     int maxByteRate = getNonPcmMaximumEncodedRateBytesPerSecond(encoding);
     return checkedCast((long) offloadBufferDurationUs * maxByteRate / C.MICROS_PER_SECOND);

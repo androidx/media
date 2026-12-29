@@ -15,15 +15,16 @@
  */
 package androidx.media3.transformer;
 
+import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkState;
 
 import android.graphics.Bitmap;
+import android.graphics.PixelFormat;
 import androidx.media3.common.Format;
 import androidx.media3.common.video.DefaultImagePlanesFrame;
 import androidx.media3.common.video.DefaultImagePlanesFrame.DefaultPlane;
 import androidx.media3.common.video.Frame;
 import androidx.media3.common.video.ImagePlanesFrame;
-import androidx.media3.common.video.ReleaseCallback;
 import com.google.common.collect.ImmutableList;
 import java.nio.ByteBuffer;
 import java.util.Map;
@@ -55,7 +56,7 @@ import java.util.concurrent.Executor;
       Format format,
       Map<String, Object> metadata,
       Executor releaseExecutor,
-      ReleaseCallback onFrameReleased) {
+      Runnable onFrameReleased) {
     ImagePlanesFrame.Plane plane =
         new DefaultPlane(
             bitmapBuffer.duplicate(),
@@ -67,5 +68,12 @@ import java.util.concurrent.Executor;
         .setMetadata(metadata)
         .setInternalImage(bitmap)
         .build();
+  }
+
+  @Override
+  protected Format amendFormatFromBitmap(Bitmap bitmap, Format format) {
+    // TODO(b/582230137): Investigate whether non-ARGB_8888 Bitmap configs need to be supported.
+    checkArgument(bitmap.getConfig() == Bitmap.Config.ARGB_8888);
+    return format.buildUpon().setPixelFormat(PixelFormat.RGBA_8888).build();
   }
 }

@@ -26,6 +26,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.test.utils.FakePlayer
 import com.google.errorprone.annotations.CanIgnoreReturnValue
+import kotlinx.coroutines.CompletableDeferred
 
 internal val testMediaItem: MediaItem = MediaItem.fromUri("file:///motion_photo.jpg")
 
@@ -100,6 +101,15 @@ internal fun ComposeUiTest.renderFirstFrameAndCompleteTransition(
 ) {
   player.renderFirstFrame(true)
   runOnIdle { mainClock.advanceTimeBy(transitionDurationMs) }
+}
+
+/**
+ * Completes [overlay] (simulating [MotionPhoto] finishing its crossfade or leaving composition) and
+ * waits for [MotionPhotoState] to run reconciliation.
+ */
+internal fun ComposeUiTest.completePhotoCrossfade(overlay: CompletableDeferred<Unit>) {
+  overlay.complete(Unit)
+  waitForIdle()
 }
 
 /**

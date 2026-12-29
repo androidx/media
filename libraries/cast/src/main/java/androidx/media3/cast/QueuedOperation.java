@@ -46,11 +46,18 @@ import java.util.List;
 import java.util.Map;
 import org.jspecify.annotations.Nullable;
 
-/** Encapsulates a mutating operation on the Cast media queue or playback position. */
+/**
+ * Encapsulates a mutating operation on the Cast media queue, playback position, or playback state.
+ */
 /* package */ abstract class QueuedOperation {
 
   /** Returns a human-readable label for logging. */
   public abstract String getName();
+
+  /** Returns whether this is a playback-state operation rather than a queue/timeline operation. */
+  public boolean isPlaybackStateOperation() {
+    return false;
+  }
 
   /**
    * Returns whether this operation replaces all prior pending operations (for example, {@link
@@ -80,6 +87,22 @@ import org.jspecify.annotations.Nullable;
    */
   public long getReloadStartPositionMs() {
     return C.TIME_UNSET;
+  }
+
+  /**
+   * Returns whether dispatching this operation must wait until all pending {@code MediaQueue} item
+   * fetches have completed so receiver item IDs are resolved.
+   */
+  public boolean requiresCompleteTimeline() {
+    return true;
+  }
+
+  /**
+   * Returns whether executing this operation dispatches a {@code load()} request that replaces the
+   * receiver's media session.
+   */
+  public boolean executesLoad(RemoteMediaClient remoteMediaClient) {
+    return false;
   }
 
   /**
@@ -290,6 +313,16 @@ import org.jspecify.annotations.Nullable;
     }
 
     @Override
+    public boolean requiresCompleteTimeline() {
+      return false;
+    }
+
+    @Override
+    public boolean executesLoad(RemoteMediaClient remoteMediaClient) {
+      return true;
+    }
+
+    @Override
     public CastPlayerStateSnapshot createMaskedSnapshot(
         CastPlayerStateSnapshot snapshot, CastTimelineTracker timelineTracker) {
       CastTimeline maskedTimeline =
@@ -345,6 +378,11 @@ import org.jspecify.annotations.Nullable;
     @Override
     public boolean shouldReloadOnQueueEnd(CastPlayerStateSnapshot baseSnapshot) {
       return baseSnapshot.timeline.isEmpty();
+    }
+
+    @Override
+    public boolean executesLoad(RemoteMediaClient remoteMediaClient) {
+      return isReceiverQueueEmpty(remoteMediaClient);
     }
 
     @Override
@@ -425,6 +463,7 @@ import org.jspecify.annotations.Nullable;
 
     private static boolean isReceiverQueueEmpty(RemoteMediaClient remoteMediaClient) {
       return remoteMediaClient.getMediaStatus() == null
+          || remoteMediaClient.getMediaQueue() == null
           || remoteMediaClient.getMediaQueue().getItemIds().length == 0;
     }
   }
@@ -692,6 +731,11 @@ import org.jspecify.annotations.Nullable;
     }
 
     @Override
+    public boolean requiresCompleteTimeline() {
+      return isWindowChange;
+    }
+
+    @Override
     public CastPlayerStateSnapshot createMaskedSnapshot(
         CastPlayerStateSnapshot snapshot, CastTimelineTracker timelineTracker) {
       resolvedDefaultPositionMs = 0L;
@@ -770,6 +814,98 @@ import org.jspecify.annotations.Nullable;
               .setPosition(seekPositionMs)
               .setIsSeekToInfinite(isSeekToInfinite)
               .build());
+    }
+  }
+
+  /** Command for {@code setPlayWhenReady(...)}. */
+  public static final class SetPlayWhenReadyOperation extends QueuedOperation {
+    private final boolean playWhenReady;
+
+    public SetPlayWhenReadyOperation(boolean playWhenReady) {
+      this.playWhenReady = playWhenReady;
+    }
+
+    @Override
+    public String getName() {
+      return playWhenReady ? "Play" : "Pause";
+    }
+
+    @Override
+    public boolean isPlaybackStateOperation() {
+      return true;
+    }
+
+    @Override
+    public boolean requiresCompleteTimeline() {
+      return false;
+    }
+
+    @Override
+    public CastPlayerStateSnapshot createMaskedSnapshot(
+        CastPlayerStateSnapshot snapshot, CastTimelineTracker timelineTracker) {
+      return snapshot.buildUpon().setPlayWhenReady(playWhenReady).build();
+    }
+
+    @Override
+    public boolean canExecute(
+        CastTimelineTracker timelineTracker, RemoteMediaClient remoteMediaClient) {
+      return remoteMediaClient.getMediaStatus() != null
+          && !CastUtils.hasQueueEnded(remoteMediaClient);
+    }
+
+    @Override
+    public PendingResult<MediaChannelResult> execute(
+        RemoteMediaClient remoteMediaClient,
+        CastTimelineTracker timelineTracker,
+        PlayerTransferState playerTransferState) {
+      return playWhenReady ? remoteMediaClient.play() : remoteMediaClient.pause();
+    }
+  }
+
+  /** Command for {@code setRepeatMode(...)}. */
+  public static final class SetRepeatModeOperation extends QueuedOperation {
+    private final @Player.RepeatMode int repeatMode;
+    private final int castRepeatMode;
+
+    public SetRepeatModeOperation(@Player.RepeatMode int repeatMode) {
+      this.repeatMode = repeatMode;
+      this.castRepeatMode = toCastRepeatMode(repeatMode);
+    }
+
+    @Override
+    public String getName() {
+      return "Set repeat mode";
+    }
+
+    @Override
+    public boolean isPlaybackStateOperation() {
+      return true;
+    }
+
+    @Override
+    public boolean requiresCompleteTimeline() {
+      return false;
+    }
+
+    @Override
+    public CastPlayerStateSnapshot createMaskedSnapshot(
+        CastPlayerStateSnapshot snapshot, CastTimelineTracker timelineTracker) {
+      return snapshot.buildUpon().setRepeatMode(repeatMode).build();
+    }
+
+    @Override
+    public boolean canExecute(
+        CastTimelineTracker timelineTracker, RemoteMediaClient remoteMediaClient) {
+      return remoteMediaClient.getMediaStatus() != null
+          && !CastUtils.hasQueueEnded(remoteMediaClient);
+    }
+
+    @Override
+    public PendingResult<MediaChannelResult> execute(
+        RemoteMediaClient remoteMediaClient,
+        CastTimelineTracker timelineTracker,
+        PlayerTransferState playerTransferState) {
+      return remoteMediaClient.queueSetRepeatMode(castRepeatMode, /* customData= */ null);
     }
   }
 }

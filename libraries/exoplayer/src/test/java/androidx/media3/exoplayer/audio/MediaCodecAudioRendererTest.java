@@ -15,6 +15,7 @@
  */
 package androidx.media3.exoplayer.audio;
 
+import static androidx.media3.exoplayer.DecoderReuseEvaluation.DISCARD_REASON_AUDIO_ENCODING_CHANGED;
 import static androidx.media3.exoplayer.DecoderReuseEvaluation.DISCARD_REASON_DRM_SESSION_CHANGED;
 import static androidx.media3.exoplayer.DecoderReuseEvaluation.DISCARD_REASON_REUSE_NOT_IMPLEMENTED;
 import static androidx.media3.exoplayer.DecoderReuseEvaluation.REUSE_RESULT_NO;
@@ -108,6 +109,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import org.jspecify.annotations.Nullable;
 import org.junit.After;
 import org.junit.Before;
@@ -181,6 +183,8 @@ public class MediaCodecAudioRendererTest {
           new RendererConfiguration(
               AudioSink.OFFLOAD_MODE_ENCODED_OFFLOAD_ENABLED_GAPLESS_REQUIRED,
               /* tunneling= */ false);
+  private static final RendererConfiguration RENDERER_CONFIGURATION_PCM_OFFLOAD_ENABLED =
+      new RendererConfiguration(AudioSink.OFFLOAD_MODE_PCM_OFFLOAD_ENABLED, /* tunneling= */ false);
 
   private final AtomicReference<AudioSink.Listener> audioSinkListener = new AtomicReference<>();
   private final List<MediaCodecAudioRenderer> renderersToRelease = new ArrayList<>();
@@ -1003,19 +1007,17 @@ public class MediaCodecAudioRendererTest {
 
   @Test
   @Config(minSdk = 29) // Audio offload is only supported on API 29+.
-  public void render_withPcmOffloadConfigured_doesNotUseEncodedBypass() throws Exception {
+  public void render_encodedFormatWithPcmOffloadPreferred_decodesAndSetsPcmOffloadModeOnSink()
+      throws Exception {
+    Flags.enableFlag(Flags.FLAG_ENABLE_PCM_AUDIO_OFFLOAD);
     Format format = AUDIO_AAC.buildUpon().setEncoderDelay(0).setEncoderPadding(0).build();
     when(audioSink.getFormatOffloadSupport(format))
         .thenReturn(AUDIO_OFFLOAD_ENCODED_SUPPORTED_GAPLESS_SUPPORTED);
-    enableRendererWithSingleSampleStream(
-        new RendererConfiguration(
-            AudioSink.OFFLOAD_MODE_PCM_OFFLOAD_ENABLED, /* tunneling= */ false),
-        format);
-    mediaCodecAudioRenderer.start();
+    enableAndStartRendererWithPcmOffloadPreferred(format);
 
     renderUntilEnded();
 
-    verify(audioSink).setOffloadMode(AudioSink.OFFLOAD_MODE_DISABLED);
+    verify(audioSink).setOffloadMode(AudioSink.OFFLOAD_MODE_PCM_OFFLOAD_ENABLED);
     ArgumentCaptor<AudioSink.AudioSinkConfig> configCaptor =
         ArgumentCaptor.forClass(AudioSink.AudioSinkConfig.class);
     verify(audioSink).configure(configCaptor.capture());
@@ -1024,7 +1026,8 @@ public class MediaCodecAudioRendererTest {
 
   @Test
   @Config(minSdk = 29) // Audio offload is only supported on API 29+.
-  public void render_rawPcmWithPcmOffloadConfigured_setsOffloadModeDisabled() throws Exception {
+  public void render_rawPcmWithPcmOffloadPreferred_setsPcmOffloadModeOnSink() throws Exception {
+    Flags.enableFlag(Flags.FLAG_ENABLE_PCM_AUDIO_OFFLOAD);
     Format rawPcmFormat =
         new Format.Builder()
             .setSampleMimeType(MimeTypes.AUDIO_RAW)
@@ -1032,15 +1035,102 @@ public class MediaCodecAudioRendererTest {
             .setChannelCount(2)
             .setSampleRate(44100)
             .build();
-    enableRendererWithSingleSampleStream(
-        new RendererConfiguration(
-            AudioSink.OFFLOAD_MODE_PCM_OFFLOAD_ENABLED, /* tunneling= */ false),
-        rawPcmFormat);
-    mediaCodecAudioRenderer.start();
+    enableAndStartRendererWithPcmOffloadPreferred(rawPcmFormat);
+
+    renderUntilEnded();
+
+    verify(audioSink).setOffloadMode(AudioSink.OFFLOAD_MODE_PCM_OFFLOAD_ENABLED);
+  }
+
+  @Test
+  @Config(minSdk = 29) // Audio offload is only supported on API 29+.
+  public void
+      onOutputFormatChanged_encodedFormatDecryptOnlyWithPcmOffloadPreferred_setsOffloadModeDisabledOnSink()
+          throws Exception {
+    Flags.enableFlag(Flags.FLAG_ENABLE_PCM_AUDIO_OFFLOAD);
+    enableAndStartRendererWithPcmOffloadPreferred(AUDIO_AAC);
+    MediaCodecInfo rawCodecInfo =
+        MediaCodecInfo.newInstance(
+            /* name= */ "raw-decoder",
+            /* mimeType= */ MimeTypes.AUDIO_RAW,
+            /* codecMimeType= */ MimeTypes.AUDIO_RAW,
+            /* capabilities= */ null,
+            /* hardwareAccelerated= */ false,
+            /* softwareOnly= */ true,
+            /* vendor= */ false);
+    // Configuring a raw codec for an encoded format makes the renderer use the codec for decryption
+    // only, so the encoded format is passed to the sink.
+    MediaCodecAdapter.Configuration unusedCodecConfiguration =
+        mediaCodecAudioRenderer.getMediaCodecConfiguration(
+            rawCodecInfo, AUDIO_AAC, /* crypto= */ null, /* codecOperatingRate= */ -1f);
+
+    mediaCodecAudioRenderer.onOutputFormatChanged(AUDIO_AAC, /* mediaFormat= */ null);
+
+    verify(audioSink).setOffloadMode(AudioSink.OFFLOAD_MODE_DISABLED);
+    verify(audioSink, never()).setOffloadMode(AudioSink.OFFLOAD_MODE_PCM_OFFLOAD_ENABLED);
+    ArgumentCaptor<AudioSink.AudioSinkConfig> configCaptor =
+        ArgumentCaptor.forClass(AudioSink.AudioSinkConfig.class);
+    verify(audioSink).configure(configCaptor.capture());
+    assertThat(configCaptor.getValue().format.sampleMimeType).isEqualTo(MimeTypes.AUDIO_AAC);
+  }
+
+  @Test
+  @Config(minSdk = 29) // Audio offload is only supported on API 29+.
+  public void render_encodedFormatPassthroughWithPcmOffloadPreferred_setsOffloadModeDisabledOnSink()
+      throws Exception {
+    Flags.enableFlag(Flags.FLAG_ENABLE_PCM_AUDIO_OFFLOAD);
+    when(audioSink.supportsFormat(AUDIO_AAC)).thenReturn(true);
+    enableAndStartRendererWithPcmOffloadPreferred(AUDIO_AAC);
 
     renderUntilEnded();
 
     verify(audioSink).setOffloadMode(AudioSink.OFFLOAD_MODE_DISABLED);
+    verify(audioSink, never()).setOffloadMode(AudioSink.OFFLOAD_MODE_PCM_OFFLOAD_ENABLED);
+  }
+
+  @Test
+  @Config(minSdk = 29) // Audio offload is only supported on API 29+.
+  public void render_pcmOffloadPreferredWithFlagDisabled_setsOffloadModeDisabledOnSink()
+      throws Exception {
+    Flags.disableFlag(Flags.FLAG_ENABLE_PCM_AUDIO_OFFLOAD);
+    enableAndStartRendererWithPcmOffloadPreferred(AUDIO_AAC);
+
+    renderUntilEnded();
+
+    verify(audioSink).setOffloadMode(AudioSink.OFFLOAD_MODE_DISABLED);
+  }
+
+  @Test
+  @Config(minSdk = 29) // Audio offload is only supported on API 29+.
+  public void disable_afterPcmOffload_clearsOffloadModeOnSharedSink() throws Exception {
+    Flags.enableFlag(Flags.FLAG_ENABLE_PCM_AUDIO_OFFLOAD);
+    List<Boolean> capturedEnableOffload = new ArrayList<>();
+    AudioOutputProvider audioOutputProvider =
+        new ForwardingAudioOutputProvider(
+            new AudioTrackAudioOutputProvider.Builder(ApplicationProvider.getApplicationContext())
+                .build()) {
+          @Override
+          public OutputConfig getOutputConfig(FormatConfig formatConfig)
+              throws ConfigurationException {
+            capturedEnableOffload.add(formatConfig.enableOffload);
+            return super.getOutputConfig(formatConfig);
+          }
+        };
+    DefaultAudioSink sharedAudioSink =
+        new DefaultAudioSink.Builder(ApplicationProvider.getApplicationContext())
+            .setAudioOutputProvider(audioOutputProvider)
+            .build();
+    MediaCodecAudioRenderer renderer = createRendererWithAudioSink(sharedAudioSink);
+    Format rawPcmFormat =
+        Util.getPcmFormat(C.ENCODING_PCM_16BIT, /* channels= */ 2, /* sampleRate= */ 44_100);
+    enableWithConfiguration(renderer, RENDERER_CONFIGURATION_PCM_OFFLOAD_ENABLED, rawPcmFormat);
+    renderer.onOutputFormatChanged(rawPcmFormat, /* mediaFormat= */ null);
+
+    renderer.disable();
+    // Simulate a DecoderAudioRenderer configuring the shared sink without calling setOffloadMode().
+    sharedAudioSink.configure(new AudioSink.AudioSinkConfig.Builder(rawPcmFormat).build());
+
+    assertThat(capturedEnableOffload).containsExactly(true, false).inOrder();
   }
 
   @Test
@@ -2512,6 +2602,135 @@ public class MediaCodecAudioRendererTest {
     assertThat(RendererCapabilities.getAudioOffloadSupport(capabilities))
         .isEqualTo(RendererCapabilities.AUDIO_OFFLOAD_NOT_SUPPORTED);
     verify(audioSink, never()).getFormatOffloadSupport(pcmFormat);
+  }
+
+  @Test
+  @Config(minSdk = 29) // Audio offload is only supported on API 29+.
+  public void getMediaFormat_pcmOffloadFloatUnsupported_omitsFloatEncoding() throws Exception {
+    Flags.enableFlag(Flags.FLAG_ENABLE_PCM_AUDIO_OFFLOAD);
+    Format pcmFloatFormat =
+        Util.getPcmFormat(C.ENCODING_PCM_FLOAT, AUDIO_AAC.channelCount, AUDIO_AAC.sampleRate);
+    when(audioSink.getFormatSupport(pcmFloatFormat))
+        .thenReturn(AudioSink.SINK_FORMAT_SUPPORTED_DIRECTLY);
+    when(audioSink.getFormatOffloadSupport(pcmFloatFormat))
+        .thenReturn(AudioOffloadSupport.DEFAULT_UNSUPPORTED);
+    enableWithConfiguration(
+        mediaCodecAudioRenderer, RENDERER_CONFIGURATION_PCM_OFFLOAD_ENABLED, AUDIO_AAC);
+
+    MediaFormat mediaFormat =
+        mediaCodecAudioRenderer.getMediaFormat(
+            AUDIO_AAC,
+            MimeTypes.AUDIO_AAC,
+            /* codecMaxInputSize= */ 1024,
+            /* codecOperatingRate= */ -1f);
+
+    assertThat(mediaFormat.containsKey(MediaFormat.KEY_PCM_ENCODING)).isFalse();
+  }
+
+  @Test
+  @Config(minSdk = 29) // Audio offload is only supported on API 29+.
+  public void getMediaFormat_pcmOffloadFloatSupported_setsFloatEncoding() throws Exception {
+    Flags.enableFlag(Flags.FLAG_ENABLE_PCM_AUDIO_OFFLOAD);
+    Format pcmFloatFormat =
+        Util.getPcmFormat(C.ENCODING_PCM_FLOAT, AUDIO_AAC.channelCount, AUDIO_AAC.sampleRate);
+    when(audioSink.getFormatSupport(pcmFloatFormat))
+        .thenReturn(AudioSink.SINK_FORMAT_SUPPORTED_DIRECTLY);
+    when(audioSink.getFormatOffloadSupport(pcmFloatFormat)).thenReturn(AUDIO_OFFLOAD_PCM_SUPPORTED);
+    enableWithConfiguration(
+        mediaCodecAudioRenderer, RENDERER_CONFIGURATION_PCM_OFFLOAD_ENABLED, AUDIO_AAC);
+
+    MediaFormat mediaFormat =
+        mediaCodecAudioRenderer.getMediaFormat(
+            AUDIO_AAC,
+            MimeTypes.AUDIO_AAC,
+            /* codecMaxInputSize= */ 1024,
+            /* codecOperatingRate= */ -1f);
+
+    assertThat(mediaFormat.getInteger(MediaFormat.KEY_PCM_ENCODING))
+        .isEqualTo(AudioFormat.ENCODING_PCM_FLOAT);
+  }
+
+  @Test
+  @Config(minSdk = 29) // Audio offload is only supported on API 29+.
+  public void getMediaFormat_pcmOffloadFlagDisabled_setsFloatEncoding() throws Exception {
+    Flags.disableFlag(Flags.FLAG_ENABLE_PCM_AUDIO_OFFLOAD);
+    Format pcmFloatFormat =
+        Util.getPcmFormat(C.ENCODING_PCM_FLOAT, AUDIO_AAC.channelCount, AUDIO_AAC.sampleRate);
+    when(audioSink.getFormatSupport(pcmFloatFormat))
+        .thenReturn(AudioSink.SINK_FORMAT_SUPPORTED_DIRECTLY);
+    enableWithConfiguration(
+        mediaCodecAudioRenderer, RENDERER_CONFIGURATION_PCM_OFFLOAD_ENABLED, AUDIO_AAC);
+
+    MediaFormat mediaFormat =
+        mediaCodecAudioRenderer.getMediaFormat(
+            AUDIO_AAC,
+            MimeTypes.AUDIO_AAC,
+            /* codecMaxInputSize= */ 1024,
+            /* codecOperatingRate= */ -1f);
+
+    assertThat(mediaFormat.getInteger(MediaFormat.KEY_PCM_ENCODING))
+        .isEqualTo(AudioFormat.ENCODING_PCM_FLOAT);
+    verify(audioSink, never()).getFormatOffloadSupport(pcmFloatFormat);
+  }
+
+  @Test
+  @Config(minSdk = 29) // Audio offload is only supported on API 29+.
+  public void getMediaFormat_pcmOffloadNotPreferred_setsFloatEncoding() throws Exception {
+    Flags.enableFlag(Flags.FLAG_ENABLE_PCM_AUDIO_OFFLOAD);
+    Format pcmFloatFormat =
+        Util.getPcmFormat(C.ENCODING_PCM_FLOAT, AUDIO_AAC.channelCount, AUDIO_AAC.sampleRate);
+    when(audioSink.getFormatSupport(pcmFloatFormat))
+        .thenReturn(AudioSink.SINK_FORMAT_SUPPORTED_DIRECTLY);
+    enableWithConfiguration(mediaCodecAudioRenderer, RendererConfiguration.DEFAULT, AUDIO_AAC);
+
+    MediaFormat mediaFormat =
+        mediaCodecAudioRenderer.getMediaFormat(
+            AUDIO_AAC,
+            MimeTypes.AUDIO_AAC,
+            /* codecMaxInputSize= */ 1024,
+            /* codecOperatingRate= */ -1f);
+
+    assertThat(mediaFormat.getInteger(MediaFormat.KEY_PCM_ENCODING))
+        .isEqualTo(AudioFormat.ENCODING_PCM_FLOAT);
+    verify(audioSink, never()).getFormatOffloadSupport(pcmFloatFormat);
+  }
+
+  @Test
+  @Config(minSdk = 29) // Audio offload is only supported on API 29+.
+  public void enable_pcmOffloadEnabledWithoutFloatOffload_discardsCodec() throws Exception {
+    DecoderReuseEvaluation evaluation =
+        reenableAacWithFloatOffloadSupport(
+            AudioOffloadSupport.DEFAULT_UNSUPPORTED,
+            RendererConfiguration.DEFAULT,
+            RENDERER_CONFIGURATION_PCM_OFFLOAD_ENABLED);
+
+    assertThat(evaluation.result).isEqualTo(REUSE_RESULT_NO);
+    assertThat(evaluation.discardReasons).isEqualTo(DISCARD_REASON_AUDIO_ENCODING_CHANGED);
+  }
+
+  @Test
+  @Config(minSdk = 29) // Audio offload is only supported on API 29+.
+  public void enable_pcmOffloadDisabledWithoutFloatOffload_discardsCodec() throws Exception {
+    DecoderReuseEvaluation evaluation =
+        reenableAacWithFloatOffloadSupport(
+            AudioOffloadSupport.DEFAULT_UNSUPPORTED,
+            RENDERER_CONFIGURATION_PCM_OFFLOAD_ENABLED,
+            RendererConfiguration.DEFAULT);
+
+    assertThat(evaluation.result).isEqualTo(REUSE_RESULT_NO);
+    assertThat(evaluation.discardReasons).isEqualTo(DISCARD_REASON_AUDIO_ENCODING_CHANGED);
+  }
+
+  @Test
+  @Config(minSdk = 29) // Audio offload is only supported on API 29+.
+  public void enable_pcmOffloadEnabledWithFloatOffload_reusesCodec() throws Exception {
+    DecoderReuseEvaluation evaluation =
+        reenableAacWithFloatOffloadSupport(
+            AUDIO_OFFLOAD_PCM_SUPPORTED,
+            RendererConfiguration.DEFAULT,
+            RENDERER_CONFIGURATION_PCM_OFFLOAD_ENABLED);
+
+    assertThat(evaluation.result).isNotEqualTo(REUSE_RESULT_NO);
   }
 
   @Test
@@ -4398,7 +4617,7 @@ public class MediaCodecAudioRendererTest {
   }
 
   @Test
-  public void getMediaFormat_opusNoFields_resolvesInitData() {
+  public void getMediaFormat_opusNoFields_resolvesInitData() throws Exception {
     Flags.enableFlag(Flags.FLAG_UNIFIED_DECODER_RENDERER);
     MediaCodecAudioRenderer renderer =
         createRendererWithAudioSink(
@@ -4409,6 +4628,8 @@ public class MediaCodecAudioRendererTest {
             .setSampleMimeType(MimeTypes.AUDIO_OPUS)
             .setInitializationData(ImmutableList.of(OGG_OPUS_ID_HEADER_PAYLOAD))
             .build();
+    enableWithConfiguration(
+        renderer, RendererConfiguration.DEFAULT, opusWithoutChannelCountOrSampleRate);
 
     MediaFormat mediaFormat =
         renderer.getMediaFormat(
@@ -4468,7 +4689,7 @@ public class MediaCodecAudioRendererTest {
   }
 
   @Test
-  public void getMediaFormat_opus16kHz_keepsContainerRateAndRequestsFloat() {
+  public void getMediaFormat_opus16kHz_keepsContainerRateAndRequestsFloat() throws Exception {
     Flags.enableFlag(Flags.FLAG_UNIFIED_DECODER_RENDERER);
     MediaCodecAudioRenderer renderer =
         createRendererWithAudioSink(
@@ -4481,6 +4702,8 @@ public class MediaCodecAudioRendererTest {
             .setSampleRate(16_000)
             .setInitializationData(ImmutableList.of(OGG_OPUS_ID_HEADER_PAYLOAD))
             .build();
+    enableWithConfiguration(
+        renderer, RendererConfiguration.DEFAULT, opusWith16kHzContainerInputSampleRate);
 
     MediaFormat mediaFormat =
         renderer.getMediaFormat(
@@ -4907,6 +5130,38 @@ public class MediaCodecAudioRendererTest {
         .inOrder();
   }
 
+  @Test
+  public void handleMessage_queryAudibleOutputWithAudibleSink_reportsTrue() throws Exception {
+    MediaCodecAudioRenderer renderer =
+        createRendererWithAudioSink(
+            new DefaultAudioSink.Builder(ApplicationProvider.getApplicationContext()).build());
+    AtomicReference<@Nullable Boolean> reportedValue = new AtomicReference<>();
+
+    renderer.handleMessage(
+        Renderer.MSG_QUERY_HAS_AUDIBLE_AUDIO_OUTPUT, (Consumer<Boolean>) reportedValue::set);
+
+    assertThat(reportedValue.get()).isTrue();
+  }
+
+  @Test
+  public void handleMessage_queryAudibleOutputWithNonAudibleSink_reportsFalse() throws Exception {
+    AudioSink nonAudibleSink =
+        new ForwardingAudioSink(
+            new DefaultAudioSink.Builder(ApplicationProvider.getApplicationContext()).build()) {
+          @Override
+          public boolean hasAudibleOutput() {
+            return false;
+          }
+        };
+    MediaCodecAudioRenderer renderer = createRendererWithAudioSink(nonAudibleSink);
+    AtomicReference<@Nullable Boolean> reportedValue = new AtomicReference<>();
+
+    renderer.handleMessage(
+        Renderer.MSG_QUERY_HAS_AUDIBLE_AUDIO_OUTPUT, (Consumer<Boolean>) reportedValue::set);
+
+    assertThat(reportedValue.get()).isFalse();
+  }
+
   private static byte[] createOpusHeader(int channelCount) {
     byte[] header = Arrays.copyOf(OGG_OPUS_ID_HEADER_PAYLOAD, 27);
     header[9] = (byte) channelCount;
@@ -5076,6 +5331,62 @@ public class MediaCodecAudioRendererTest {
     if (callbackThread != null) {
       shadowOf(callbackThread.getLooper()).idle();
     }
+  }
+
+  private DecoderReuseEvaluation reenableAacWithFloatOffloadSupport(
+      AudioOffloadSupport floatOffloadSupport,
+      RendererConfiguration firstConfig,
+      RendererConfiguration secondConfig)
+      throws Exception {
+    Flags.enableFlag(Flags.FLAG_ENABLE_PCM_AUDIO_OFFLOAD);
+    Format pcmFloatFormat =
+        Util.getPcmFormat(C.ENCODING_PCM_FLOAT, AUDIO_AAC.channelCount, AUDIO_AAC.sampleRate);
+    when(audioSink.getFormatSupport(pcmFloatFormat))
+        .thenReturn(AudioSink.SINK_FORMAT_SUPPORTED_DIRECTLY);
+    when(audioSink.getFormatOffloadSupport(pcmFloatFormat)).thenReturn(floatOffloadSupport);
+    enableRendererWithSingleSampleStream(firstConfig, AUDIO_AAC);
+    mediaCodecAudioRenderer.start();
+    renderUntilEnded();
+    mediaCodecAudioRenderer.stop();
+    mediaCodecAudioRenderer.disable();
+    enableRendererWithSingleSampleStream(secondConfig, AUDIO_AAC);
+    mediaCodecAudioRenderer.start();
+    renderUntilEnded();
+    shadowOf(Looper.getMainLooper()).idle();
+    ArgumentCaptor<DecoderReuseEvaluation> captor =
+        ArgumentCaptor.forClass(DecoderReuseEvaluation.class);
+    verify(audioRendererEventListener, times(2)).onAudioInputFormatChanged(any(), captor.capture());
+    return captor.getAllValues().get(1);
+  }
+
+  /**
+   * Enables and starts {@link #mediaCodecAudioRenderer} with PCM offload preferred and a final
+   * stream that contains a single sample in the given {@code format}.
+   */
+  private void enableAndStartRendererWithPcmOffloadPreferred(Format format) throws Exception {
+    enableRendererWithSingleSampleStream(RENDERER_CONFIGURATION_PCM_OFFLOAD_ENABLED, format);
+    mediaCodecAudioRenderer.start();
+  }
+
+  /**
+   * Enables {@code renderer} with {@code configuration} and an empty stream in the given {@code
+   * format}.
+   */
+  private static void enableWithConfiguration(
+      MediaCodecAudioRenderer renderer, RendererConfiguration configuration, Format format)
+      throws Exception {
+    FakeSampleStream fakeSampleStream =
+        createFakeSampleStream(format, ImmutableList.of(END_OF_STREAM_ITEM));
+    renderer.enable(
+        configuration,
+        new Format[] {format},
+        fakeSampleStream,
+        /* positionUs= */ 0,
+        /* joining= */ false,
+        /* mayRenderStartOfStream= */ true,
+        /* startPositionUs= */ 0,
+        /* offsetUs= */ 0,
+        new MediaSource.MediaPeriodId(new Object()));
   }
 
   private static Format getAudioSinkFormat(Format inputFormat) {

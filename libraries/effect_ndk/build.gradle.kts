@@ -20,5 +20,4 @@ dependencies {
   implementation(libs.androidx.annotation)
   api(project(":lib-common"))
   api(project(":lib-effect"))
-  compileOnly(libs.errorprone.annotations)
 }

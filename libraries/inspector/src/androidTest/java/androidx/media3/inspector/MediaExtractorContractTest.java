@@ -48,6 +48,7 @@ import androidx.test.filters.SdkSuppress;
 import com.google.common.base.Supplier;
 import com.google.common.collect.ImmutableList;
 import com.google.common.io.Files;
+import com.google.common.primitives.Bytes;
 import java.io.File;
 import java.io.FileDescriptor;
 import java.io.FileInputStream;
@@ -197,6 +198,18 @@ public class MediaExtractorContractTest {
     mediaExtractorProxy.selectTrack(0);
     mediaExtractorProxy.seekTo(/* timeUs= */ 0, MediaExtractorCompat.SEEK_TO_CLOSEST_SYNC);
     assertThat(mediaExtractorProxy.advance()).isTrue();
+  }
+
+  @Test
+  public void setDataSource_closedFileDescriptor_throwsIOException() throws IOException {
+    File file = tempFolder.newFile();
+    Files.write(TestUtil.getByteArray(context, /* fileName= */ "media/mp4/sample.mp4"), file);
+    FileDescriptor fileDescriptor;
+    try (FileInputStream inputStream = new FileInputStream(file)) {
+      fileDescriptor = inputStream.getFD();
+    }
+
+    assertThrows(IOException.class, () -> mediaExtractorProxy.setDataSource(fileDescriptor));
   }
 
   @Test
@@ -735,6 +748,54 @@ public class MediaExtractorContractTest {
     assertThat(audioFormat.containsKey(MediaFormat.KEY_LEVEL)).isFalse();
   }
 
+  // Platform MediaExtractor reports the constrained AVC profiles from API 27.
+  @Test
+  @SdkSuppress(minSdkVersion = 27)
+  public void getTrackFormat_constrainedBaselineAvc_returnsConstrainedProfile() throws Exception {
+    try (AssetFileDescriptor afd =
+        context.getAssets().openFd("media/mp4/checkerboard_854x356_avc_baseline.mp4")) {
+      mediaExtractorProxy.setDataSource(afd);
+    }
+
+    MediaFormat videoFormat = mediaExtractorProxy.getTrackFormat(/* trackIndex= */ 0);
+
+    assertThat(videoFormat.getString(MediaFormat.KEY_MIME)).isEqualTo(MimeTypes.VIDEO_H264);
+    assertThat(videoFormat.getInteger(MediaFormat.KEY_PROFILE))
+        .isEqualTo(MediaCodecInfo.CodecProfileLevel.AVCProfileConstrainedBaseline);
+  }
+
+  @Test
+  @SdkSuppress(maxSdkVersion = 26)
+  public void getTrackFormat_constrainedBaselineAvcBelowApi27_returnsBaseline() throws Exception {
+    try (AssetFileDescriptor afd =
+        context.getAssets().openFd("media/mp4/checkerboard_854x356_avc_baseline.mp4")) {
+      mediaExtractorProxy.setDataSource(afd);
+    }
+
+    MediaFormat videoFormat = mediaExtractorProxy.getTrackFormat(/* trackIndex= */ 0);
+
+    assertThat(videoFormat.getString(MediaFormat.KEY_MIME)).isEqualTo(MimeTypes.VIDEO_H264);
+    assertThat(videoFormat.getInteger(MediaFormat.KEY_PROFILE))
+        .isEqualTo(MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline);
+  }
+
+  @Test
+  @SdkSuppress(minSdkVersion = 27)
+  public void getTrackFormat_constrainedHighAvc_returnsConstrainedProfile() throws Exception {
+    byte[] data = TestUtil.getByteArray(context, /* fileName= */ "media/mp4/sample.mp4");
+    // Set constraint_set4_flag and constraint_set5_flag in avcC and its SPS.
+    int avcCOffset = Bytes.indexOf(data, new byte[] {'a', 'v', 'c', 'C'});
+    data[avcCOffset + 6] |= 0x0C;
+    data[avcCOffset + 14] |= 0x0C;
+    mediaExtractorProxy.setDataSource(new ByteArrayMediaDataSource(data));
+
+    MediaFormat videoFormat = mediaExtractorProxy.getTrackFormat(/* trackIndex= */ 0);
+
+    assertThat(videoFormat.getString(MediaFormat.KEY_MIME)).isEqualTo(MimeTypes.VIDEO_H264);
+    assertThat(videoFormat.getInteger(MediaFormat.KEY_PROFILE))
+        .isEqualTo(MediaCodecInfo.CodecProfileLevel.AVCProfileConstrainedHigh);
+  }
+
   // Before API 30, platform MediaExtractor exposes a single track for a Dolby Vision stream.
   @Test
   @SdkSuppress(minSdkVersion = 30)
@@ -776,6 +837,25 @@ public class MediaExtractorContractTest {
         .isEqualTo(MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel4);
   }
 
+  // This profile 10 asset uses full range with unspecified transfer (no AV1 fallback). Before
+  // API 30, platform MediaExtractor reports application/octet-stream for dav1 streams.
+  @Test
+  @SdkSuppress(minSdkVersion = 30)
+  public void setDataSource_dolbyVisionProfile10_exposesSingleTrack() throws IOException {
+    try (AssetFileDescriptor afd =
+        context.getAssets().openFd("media/mp4/video_dovi_3840x2160_30fps_dav1_10.mp4")) {
+      mediaExtractorProxy.setDataSource(afd);
+    }
+
+    assertThat(mediaExtractorProxy.getTrackCount()).isEqualTo(1);
+    MediaFormat format = mediaExtractorProxy.getTrackFormat(/* trackIndex= */ 0);
+    assertThat(format.getString(MediaFormat.KEY_MIME)).isEqualTo(MimeTypes.VIDEO_DOLBY_VISION);
+    assertThat(format.getInteger(MediaFormat.KEY_PROFILE))
+        .isEqualTo(MediaCodecInfo.CodecProfileLevel.DolbyVisionProfileDvav110);
+    assertThat(format.getInteger(MediaFormat.KEY_LEVEL))
+        .isEqualTo(MediaCodecInfo.CodecProfileLevel.DolbyVisionLevelUhd30);
+  }
+
   @Test
   public void getTrackFormat_mvHevcStream_returnsHevcProfileAndLevel() throws Exception {
     // Uses a MediaDataSource because openFd() only works for assets that are stored uncompressed.
@@ -796,6 +876,38 @@ public class MediaExtractorContractTest {
   }
 
   @Test
+  public void getTrackFormat_mpeg4VideoTrack_returnsProfileAndLevel() throws IOException {
+    try (AssetFileDescriptor afd =
+        context.getAssets().openFd("media/mp4/bbb_176x144_192kbps_15fps_mpeg4.mp4")) {
+      mediaExtractorProxy.setDataSource(afd);
+    }
+
+    MediaFormat videoFormat = mediaExtractorProxy.getTrackFormat(/* trackIndex= */ 0);
+
+    assertThat(videoFormat.getString(MediaFormat.KEY_MIME)).isEqualTo(MimeTypes.VIDEO_MP4V);
+    assertThat(videoFormat.getInteger(MediaFormat.KEY_PROFILE))
+        .isEqualTo(MediaCodecInfo.CodecProfileLevel.MPEG4ProfileSimple);
+    assertThat(videoFormat.getInteger(MediaFormat.KEY_LEVEL))
+        .isEqualTo(MediaCodecInfo.CodecProfileLevel.MPEG4Level1);
+  }
+
+  @Test
+  public void getTrackFormat_h263VideoTrack_returnsProfileAndLevel() throws IOException {
+    try (AssetFileDescriptor afd =
+        context.getAssets().openFd("media/3gp/bbb_176x144_128kbps_15fps_h263.3gp")) {
+      mediaExtractorProxy.setDataSource(afd);
+    }
+
+    MediaFormat videoFormat = mediaExtractorProxy.getTrackFormat(/* trackIndex= */ 0);
+
+    assertThat(videoFormat.getString(MediaFormat.KEY_MIME)).isEqualTo(MimeTypes.VIDEO_H263);
+    assertThat(videoFormat.getInteger(MediaFormat.KEY_PROFILE))
+        .isEqualTo(MediaCodecInfo.CodecProfileLevel.H263ProfileBaseline);
+    assertThat(videoFormat.getInteger(MediaFormat.KEY_LEVEL))
+        .isEqualTo(MediaCodecInfo.CodecProfileLevel.H263Level10);
+  }
+
+  @Test
   // Platform MediaExtractor did not expose KEY_LANGUAGE for MP4 tracks prior to API 26.
   @SdkSuppress(minSdkVersion = 26)
   public void getTrackFormat_forMp4Tracks_returnsIso6392Language() throws IOException {
@@ -809,6 +921,47 @@ public class MediaExtractorContractTest {
 
     assertThat(videoFormat.getString(MediaFormat.KEY_LANGUAGE)).isEqualTo("eng");
     assertThat(audioFormat.getString(MediaFormat.KEY_LANGUAGE)).isEqualTo("und");
+  }
+
+  // Platform MediaExtractor added MPEG-H support and KEY_MPEGH_* keys in API 31.
+  @Test
+  @SdkSuppress(minSdkVersion = 31)
+  public void getTrackFormat_forMpeghMha1Track_returnsMpeghKeys() throws IOException {
+    try (AssetFileDescriptor afd = context.getAssets().openFd("media/mp4/sample_mpegh_mha1.mp4")) {
+      mediaExtractorProxy.setDataSource(afd);
+    }
+
+    MediaFormat audioFormat = mediaExtractorProxy.getTrackFormat(/* trackIndex= */ 0);
+
+    assertThat(audioFormat.getString(MediaFormat.KEY_MIME)).isEqualTo(MimeTypes.AUDIO_MPEGH_MHA1);
+    assertThat(audioFormat.getInteger(MediaFormat.KEY_MPEGH_PROFILE_LEVEL_INDICATION))
+        .isEqualTo(0x0D);
+    assertThat(audioFormat.getInteger(MediaFormat.KEY_MPEGH_REFERENCE_CHANNEL_LAYOUT))
+        .isEqualTo(0x13);
+    assertThat(audioFormat.containsKey(MediaFormat.KEY_MPEGH_COMPATIBLE_SETS)).isFalse();
+    assertThat(audioFormat.containsKey("csd-0")).isTrue();
+    assertThat(audioFormat.containsKey("csd-1")).isFalse();
+  }
+
+  // Platform MediaExtractor added MPEG-H support and KEY_MPEGH_* keys in API 31.
+  @Test
+  @SdkSuppress(minSdkVersion = 31)
+  public void getTrackFormat_forMpeghMhm1Track_returnsMpeghKeys() throws IOException {
+    try (AssetFileDescriptor afd = context.getAssets().openFd("media/mp4/sample_mpegh_mhm1.mp4")) {
+      mediaExtractorProxy.setDataSource(afd);
+    }
+
+    MediaFormat audioFormat = mediaExtractorProxy.getTrackFormat(/* trackIndex= */ 0);
+
+    assertThat(audioFormat.getString(MediaFormat.KEY_MIME)).isEqualTo(MimeTypes.AUDIO_MPEGH_MHM1);
+    assertThat(audioFormat.getInteger(MediaFormat.KEY_MPEGH_PROFILE_LEVEL_INDICATION))
+        .isEqualTo(0x0D);
+    assertThat(audioFormat.getInteger(MediaFormat.KEY_MPEGH_REFERENCE_CHANNEL_LAYOUT))
+        .isEqualTo(0x13);
+    assertThat(audioFormat.getByteBuffer(MediaFormat.KEY_MPEGH_COMPATIBLE_SETS))
+        .isEqualTo(ByteBuffer.wrap(new byte[] {0x12}));
+    assertThat(audioFormat.containsKey("csd-0")).isTrue();
+    assertThat(audioFormat.containsKey("csd-1")).isFalse();
   }
 
   @Test
@@ -958,6 +1111,61 @@ public class MediaExtractorContractTest {
 
     assertThat(secondMediaDataSource.isClosed()).isTrue();
     assertThat(firstMediaDataSource.isClosed()).isFalse();
+  }
+
+  @Test
+  public void setDataSource_nullFileDescriptor_throwsIllegalArgumentException() throws Exception {
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> mediaExtractorProxy.setDataSource((FileDescriptor) null));
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            mediaExtractorProxy.setDataSource(
+                (FileDescriptor) null, /* offset= */ 0, /* length= */ 0));
+
+    // Verify the rejected null call left the extractor unprepared and reusable.
+    try (AssetFileDescriptor afd = context.getAssets().openFd("media/mp4/sample.mp4")) {
+      mediaExtractorProxy.setDataSource(afd);
+    }
+
+    assertThat(mediaExtractorProxy.getTrackCount()).isEqualTo(2);
+  }
+
+  @Test
+  public void setDataSource_nullMediaDataSource_throwsIllegalArgumentException() throws Exception {
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> mediaExtractorProxy.setDataSource((MediaDataSource) null));
+
+    // Verify the rejected null call left the extractor unprepared and reusable.
+    try (AssetFileDescriptor afd = context.getAssets().openFd("media/mp4/sample.mp4")) {
+      mediaExtractorProxy.setDataSource(afd);
+    }
+
+    assertThat(mediaExtractorProxy.getTrackCount()).isEqualTo(2);
+  }
+
+  @Test
+  public void setDataSource_nullAfterSet_throwsIllegalArgumentException() throws Exception {
+    try (AssetFileDescriptor afd = context.getAssets().openFd("media/mp4/sample.mp4")) {
+      mediaExtractorProxy.setDataSource(afd);
+    }
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> mediaExtractorProxy.setDataSource((FileDescriptor) null));
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            mediaExtractorProxy.setDataSource(
+                (FileDescriptor) null, /* offset= */ 0, /* length= */ 0));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> mediaExtractorProxy.setDataSource((MediaDataSource) null));
+
+    // Verify the rejected null calls left the prepared extractor intact.
+    assertThat(mediaExtractorProxy.getTrackCount()).isEqualTo(2);
   }
 
   @Test

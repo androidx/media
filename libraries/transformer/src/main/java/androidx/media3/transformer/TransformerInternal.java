@@ -44,6 +44,7 @@ import static java.lang.Math.max;
 import static java.lang.annotation.ElementType.TYPE_USE;
 
 import android.content.Context;
+import android.graphics.ImageFormat;
 import android.media.metrics.LogSessionId;
 import android.os.HandlerThread;
 import android.os.Looper;
@@ -262,6 +263,12 @@ import org.jspecify.annotations.Nullable;
           new DefaultAssetLoaderFactory(
               context, new DefaultDecoderFactory.Builder(context).build(), clock, logSessionId);
     }
+    // FrameProcessor reads decoded video from an ImageReader surface (ImageFormat.PRIVATE on
+    // API 28+ and ImageFormat.YUV_420_888 below API 28).
+    int videoDecoderOutputPixelFormat =
+        frameProcessorFactory == null
+            ? Format.NO_VALUE
+            : (SDK_INT >= 28 ? ImageFormat.PRIVATE : ImageFormat.YUV_420_888);
     for (int i = 0; i < composition.sequences.size(); i++) {
       SequenceAssetLoaderListener sequenceAssetLoaderListener =
           new SequenceAssetLoaderListener(
@@ -281,9 +288,7 @@ import org.jspecify.annotations.Nullable;
               new CompositionSettings(
                   transformationRequest.hdrMode,
                   composition.retainHdrFromUltraHdrImage,
-                  // Below API 28, FrameProcessor reads decoded video from a YUV_420_888
-                  // ImageReader surface.
-                  /* decodeVideoToYuv420= */ SDK_INT < 28 && frameProcessorFactory != null),
+                  videoDecoderOutputPixelFormat),
               sequenceAssetLoaderListener,
               clock,
               internalLooper));

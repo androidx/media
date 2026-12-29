@@ -62,13 +62,13 @@ import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.platform.graphics.HardwareRendererCompat
 import com.google.common.truth.Truth.assertThat
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -326,7 +326,7 @@ class PlayerSurfaceAndroidTest {
         exoPlayer.prepare()
         firstFrameDeferred.await()
       }
-    } catch (e: TimeoutCancellationException) {
+    } catch (e: TimeoutException) {
       assumeActivityHasWindowFocus()
       throw e
     }

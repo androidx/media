@@ -39,6 +39,7 @@ import static androidx.media3.exoplayer.hls.playlist.HlsMediaPlaylist.Interstiti
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
+import static com.google.common.util.concurrent.Futures.immediateFailedFuture;
 import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
 import static java.lang.Math.abs;
 import static java.lang.Math.max;
@@ -87,7 +88,7 @@ import androidx.media3.exoplayer.upstream.Loader;
 import androidx.media3.exoplayer.upstream.ParsingLoadable;
 import com.google.common.collect.ImmutableList;
 import com.google.common.util.concurrent.ListenableFuture;
-import com.google.common.util.concurrent.SettableFuture;
+import com.google.common.util.concurrent.ListenableFutureTask;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.io.IOException;
 import java.util.ArrayList;
@@ -101,8 +102,8 @@ import java.util.NavigableMap;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.Callable;
 import java.util.function.Consumer;
-import java.util.function.Supplier;
 import org.json.JSONObject;
 import org.jspecify.annotations.Nullable;
 
@@ -791,9 +792,9 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
     checkState(this.player != null);
     AdPlaybackState adPlaybackState = getAdPlaybackState();
     if (adPlaybackState != null) {
-      checkArgument(adGroupIndex < adPlaybackState.adGroupCount);
+      checkArgument(isValidAdGroupIndex(adPlaybackState, adGroupIndex));
       AdGroup adGroup = adPlaybackState.getAdGroup(adGroupIndex);
-      checkArgument(adIndexInAdGroup < adGroup.count);
+      checkArgument(adIndexInAdGroup >= 0 && adIndexInAdGroup < adGroup.count);
       if (adGroup.states[adIndexInAdGroup] == AD_STATE_PLAYED
           || adGroup.states[adIndexInAdGroup] == AD_STATE_ERROR) {
         Log.w(
@@ -825,11 +826,40 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
    *     set}.
    */
   public void setWithSkippedAdGroup(int adGroupIndex) {
+    setWithSkippedAdGroup(adGroupIndex, /* contentResumeOffsetUs= */ C.TIME_UNSET);
+  }
+
+  /**
+   * Skips the ad group as in {@link #setWithSkippedAdGroup(int)} and overrides its content resume
+   * offset in the same ad playback state update.
+   *
+   * <p>An offset of zero targets the start of the ad group. When skipping a playing ad, the player
+   * may resume at a later requested content position. For live streams, the target should be within
+   * the available live window.
+   *
+   * @param adGroupIndex The index of the ad group in the ad playback state.
+   * @param contentResumeOffsetUs The signed offset in microseconds from the start of the ad group
+   *     at which to resume content, or {@link C#TIME_UNSET} to keep the current offset.
+   * @throws IllegalArgumentException if there is no ad group available for the given index.
+   * @throws IllegalStateException if called when the player {@linkplain #setPlayer(Player) is not
+   *     set}.
+   */
+  public void setWithSkippedAdGroup(int adGroupIndex, long contentResumeOffsetUs) {
     checkState(this.player != null);
     AdPlaybackState adPlaybackState = getAdPlaybackState();
     if (adPlaybackState != null) {
-      checkArgument(adGroupIndex < adPlaybackState.adGroupCount);
+      checkArgument(isValidAdGroupIndex(adPlaybackState, adGroupIndex));
       adPlaybackState = adPlaybackState.withSkippedAdGroup(adGroupIndex);
+      if (contentResumeOffsetUs != C.TIME_UNSET) {
+        HlsAdSession session =
+            adsMediaSourceSessionManager.getSession(checkNotNull(adPlaybackState.adsId));
+        if (session != null) {
+          // Prevent a pending snap-in from changing the explicit offset on playlist refresh.
+          session.removePendingSnapInResolutions(adGroupIndex);
+        }
+        adPlaybackState =
+            adPlaybackState.withContentResumeOffsetUs(adGroupIndex, contentResumeOffsetUs);
+      }
       AdGroup adGroup = adPlaybackState.getAdGroup(adGroupIndex);
       putAndNotifyAdPlaybackStateUpdate(checkNotNull(adPlaybackState.adsId), adPlaybackState);
       removeUnresolvedAssetListOfAdGroup(adPlaybackState, adGroup);
@@ -856,9 +886,9 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
     }
     AdPlaybackState adPlaybackState = getAdPlaybackState();
     if (adPlaybackState != null) {
-      checkArgument(adGroupIndex < adPlaybackState.adGroupCount);
+      checkArgument(isValidAdGroupIndex(adPlaybackState, adGroupIndex));
       AdGroup adGroup = adPlaybackState.getAdGroup(adGroupIndex);
-      checkArgument(adIndexInAdGroup < adGroup.count);
+      checkArgument(adIndexInAdGroup >= 0 && adIndexInAdGroup < adGroup.count);
       if (mediaItem == null) {
         mediaItem = adGroup.mediaItems[adIndexInAdGroup];
         checkState(mediaItem != null);
@@ -886,7 +916,7 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
     checkState(this.player != null);
     AdPlaybackState adPlaybackState = getAdPlaybackState();
     if (adPlaybackState != null) {
-      checkArgument(adGroupIndex < adPlaybackState.adGroupCount);
+      checkArgument(isValidAdGroupIndex(adPlaybackState, adGroupIndex));
       AdGroup adGroup = adPlaybackState.getAdGroup(adGroupIndex);
       for (int adIndexInAdGroup = 0; adIndexInAdGroup < adGroup.states.length; adIndexInAdGroup++) {
         if ((adGroup.states[adIndexInAdGroup] == AD_STATE_PLAYED
@@ -932,8 +962,7 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
     HlsAdSession session = adsMediaSourceSessionManager.getSession(adsId);
     if (session == null
         || session.adPlaybackState.equals(AdPlaybackState.NONE)
-        || adGroupIndex < 0
-        || adGroupIndex >= session.adPlaybackState.adGroupCount) {
+        || !isValidAdGroupIndex(session.adPlaybackState, adGroupIndex)) {
       Log.w(
           TAG,
           "no ad playback state or ad group found for ads ID "
@@ -1090,28 +1119,19 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
     return postResetTask(() -> setWithAssetListReset(adsId, interstitialsId));
   }
 
-  private ListenableFuture<Boolean> postResetTask(Supplier<Boolean> resetAction) {
-    SettableFuture<Boolean> future = SettableFuture.create();
-    Runnable resetTask =
+  private ListenableFuture<Boolean> postResetTask(Callable<Boolean> resetAction) {
+    ListenableFutureTask<Boolean> task = ListenableFutureTask.create(resetAction);
+    if (!handler.post(task)) {
+      return immediateFailedFuture(new IllegalStateException("Handler looper is exiting."));
+    }
+    task.addListener(
         () -> {
-          try {
-            future.set(resetAction.get());
-          } catch (RuntimeException e) {
-            future.setException(e);
-          }
-        };
-
-    handler.post(resetTask);
-
-    future.addListener(
-        () -> {
-          if (future.isCancelled()) {
-            handler.removeCallbacks(resetTask);
+          if (task.isCancelled()) {
+            handler.removeCallbacks(task);
           }
         },
         directExecutor());
-
-    return future;
+    return task;
   }
 
   private boolean validateAdGroupForReset(Interstitial interstitial, AdGroup adGroup) {
@@ -1128,6 +1148,12 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
       }
     }
     return true;
+  }
+
+  private static boolean isValidAdGroupIndex(AdPlaybackState adPlaybackState, int adGroupIndex) {
+    return adGroupIndex >= adPlaybackState.removedAdGroupCount
+        && adGroupIndex < adPlaybackState.adGroupCount
+        && !adPlaybackState.isLivePostrollPlaceholder(adGroupIndex);
   }
 
   private void removeUnresolvedAssetListOfAdGroup(
@@ -2520,6 +2546,12 @@ public final class HlsInterstitialsAdsLoader implements AdsLoader {
       pendingSnapInResolutions.put(
           resumeTimeUs,
           new PendingSnapInResolution(adGroupIndex, interstitial.id, assetListDurationUs));
+    }
+
+    /* package */ void removePendingSnapInResolutions(int adGroupIndex) {
+      pendingSnapInResolutions
+          .values()
+          .removeIf(resolution -> resolution.adGroupIndex == adGroupIndex);
     }
 
     @CanIgnoreReturnValue

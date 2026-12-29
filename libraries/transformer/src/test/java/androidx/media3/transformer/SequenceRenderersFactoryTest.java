@@ -20,11 +20,14 @@ import static androidx.media3.test.utils.FakeSampleStream.FakeSampleStreamItem.o
 import static androidx.media3.test.utils.FakeSampleStream.FakeSampleStreamItem.sample;
 import static androidx.media3.test.utils.TestUtil.createByteArray;
 import static androidx.media3.test.utils.robolectric.ShadowMediaCodecConfig.CODEC_INFO_AVC;
+import static androidx.media3.test.utils.robolectric.ShadowMediaCodecConfig.CODEC_INFO_HEVC;
 import static androidx.media3.transformer.Composition.KEY_COMPOSITION_ITEM_INDEX;
+import static androidx.media3.transformer.DefaultDecoderFactory.KEY_EXYNOS_COMPRESSED_COLOR_FORMAT;
 import static androidx.media3.transformer.EditedMediaItemSequence.withAudioFrom;
 import static androidx.media3.transformer.EditedMediaItemSequence.withVideoFrom;
 import static androidx.media3.transformer.TransformerUtil.releaseIfNeeded;
 import static androidx.test.core.app.ApplicationProvider.getApplicationContext;
+import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.util.concurrent.Futures.immediateFuture;
 import static org.mockito.ArgumentMatchers.any;
@@ -33,9 +36,12 @@ import static org.mockito.Mockito.when;
 import static org.robolectric.Shadows.shadowOf;
 
 import android.graphics.Bitmap;
+import android.media.MediaCrypto;
+import android.media.MediaFormat;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
+import android.view.Surface;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
@@ -65,6 +71,7 @@ import androidx.media3.test.utils.FakeSampleStream;
 import androidx.media3.test.utils.FakeSampleStream.FakeSampleStreamItem;
 import androidx.media3.test.utils.FakeTimeline;
 import androidx.media3.test.utils.robolectric.ShadowMediaCodecConfig;
+import androidx.media3.test.utils.robolectric.ShadowMediaCodecConfig.CodecInfo;
 import androidx.media3.transformer.TestUtil.FakeImageReaderAdapter;
 import androidx.media3.transformer.TestUtil.FakeImageReaderAdapterFactory;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
@@ -72,13 +79,19 @@ import com.google.common.base.Supplier;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.primitives.Bytes;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
+import org.jspecify.annotations.Nullable;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowMediaCodec;
+import org.robolectric.shadows.ShadowSystemProperties;
 
 /** Unit test for {@link SequenceRenderersFactory}. */
 @RunWith(AndroidJUnit4.class)
@@ -111,6 +124,7 @@ public final class SequenceRenderersFactoryTest {
     createdFrames.clear();
     shadowOf(handlerThread.getLooper()).idle();
     handlerThread.quitSafely();
+    ShadowSystemProperties.reset();
   }
 
   @Test
@@ -344,6 +358,61 @@ public final class SequenceRenderersFactoryTest {
                 .get(CompositionFrameMetadata.KEY_COMPOSITION_FRAME_METADATA);
     assertThat(metadata.itemIndex).isEqualTo(0);
     assertThat(receivedFrames.get(0).frame.getMetadata().get(KEY_COMPOSITION_ITEM_INDEX))
+        .isEqualTo(0);
+  }
+
+  @Test
+  @Config(sdk = 36)
+  public void hardwareBufferVideoRenderer_exynosVendorApiLevel34_disablesSbwc() throws Exception {
+    ShadowSystemProperties.override("ro.vendor.api_level", "34");
+    AtomicReference<@Nullable MediaFormat> configuredFormat = new AtomicReference<>();
+    shadowMediaCodecConfig.addCodec(
+        new CodecInfo(
+            /* codecName= */ "c2.exynos.hevc.decoder",
+            CODEC_INFO_HEVC.mimeType,
+            CODEC_INFO_HEVC.profileLevels,
+            CODEC_INFO_HEVC.colorFormats),
+        /* isEncoder= */ false,
+        new ShadowMediaCodec.CodecConfig(
+            /* inputBufferSize= */ 0,
+            /* outputBufferSize= */ 0,
+            new ShadowMediaCodec.CodecConfig.Codec() {
+              @Override
+              public void process(ByteBuffer in, ByteBuffer out) {}
+
+              @Override
+              public void onConfigured(
+                  MediaFormat format, Surface surface, MediaCrypto crypto, int flags) {
+                configuredFormat.set(format);
+              }
+            }));
+    EditedMediaItemSequence sequence = createVideoSequence();
+    SequenceFrameReader sequenceFrameReader =
+        createSequenceFrameReader(
+            sequence,
+            /* receivedFrames= */ new ArrayList<>(),
+            handlerThread.getLooper(),
+            new FakeImageReaderAdapterFactory());
+    Renderer videoRenderer =
+        createRenderer(
+            createFactoryForHardwareBuffer(/* sequenceFrameReaderSupplier= */ () ->
+                sequenceFrameReader),
+            C.TRACK_TYPE_VIDEO);
+    Timeline timeline =
+        new CompositionPlayer.CompositionForwardingTimeline(new FakeTimeline(), sequence);
+    Format videoFormat =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.VIDEO_H265)
+            .setWidth(1_920)
+            .setHeight(1_080)
+            .build();
+
+    enableRenderer(videoRenderer, timeline, /* periodIndex= */ 0, videoFormat);
+    videoRenderer.render(/* positionUs= */ 0L, /* elapsedRealtimeUs= */ 0L);
+    videoRenderer.disable();
+    videoRenderer.reset();
+
+    assertThat(checkNotNull(configuredFormat.get()).getInteger(KEY_EXYNOS_COMPRESSED_COLOR_FORMAT))
         .isEqualTo(0);
   }
 

@@ -46,6 +46,7 @@ import com.google.common.base.Stopwatch
 import com.google.common.truth.Truth.assertThat
 import com.google.common.truth.Truth.assertWithMessage
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlin.test.assertFailsWith
@@ -179,9 +180,7 @@ class PlayerFenceTest {
       // Don't prepare the player, so it will never become ready.
 
       val stopwatch = Stopwatch.createStarted(ElapsedRealtimeTicker())
-      assertFailsWith<TimeoutCancellationException> {
-        player.awaitPlaybackState(Player.STATE_READY)
-      }
+      assertFailsWith<TimeoutException> { player.awaitPlaybackState(Player.STATE_READY) }
       assertThat(stopwatch.elapsed(TimeUnit.MILLISECONDS)).isGreaterThan(9_000)
       player.release()
     }
@@ -194,9 +193,11 @@ class PlayerFenceTest {
       // Don't prepare the player, so it will never become ready.
 
       val stopwatch = Stopwatch.createStarted(ElapsedRealtimeTicker())
-      assertFailsWith<TimeoutCancellationException> {
-        player.awaitPlaybackState(Player.STATE_READY, timeout = 100.milliseconds)
-      }
+      val exception =
+        assertFailsWith<TimeoutException> {
+          player.awaitPlaybackState(Player.STATE_READY, timeout = 100.milliseconds)
+        }
+      assertThat(exception).hasMessageThat().contains("100ms")
       assertThat(stopwatch.elapsed(TimeUnit.MILLISECONDS)).isLessThan(1000)
       player.release()
     }
@@ -730,6 +731,36 @@ class PlayerFenceTest {
       }
       // Should fail fast (~100ms), far before the outer 10s timeout
       assertThat(stopwatch.elapsed(TimeUnit.MILLISECONDS)).isLessThan(1000)
+    }
+
+  @Test
+  fun awaitSupervised_outerTimeout_throwsTimeoutCancellationException() =
+    runBlocking(Dispatchers.Main) {
+      val player = FakePlayer()
+      val stopwatch = Stopwatch.createStarted(ElapsedRealtimeTicker())
+
+      assertFailsWith<TimeoutCancellationException> {
+        withTimeout(100.milliseconds) {
+          player.awaitSupervised(timeout = 10.seconds) {
+            CompletableDeferred<Unit>().await() // Never completes.
+          }
+        }
+      }
+
+      // Should fail fast (~100ms), far before the inner 10s timeout.
+      assertThat(stopwatch.elapsed(TimeUnit.MILLISECONDS)).isLessThan(1000)
+      player.release()
+    }
+
+  @Test
+  fun awaitSupervised_nullResult_returnsNull() =
+    runBlocking(Dispatchers.Main) {
+      val player = FakePlayer()
+
+      val result: String? = player.awaitSupervised { null }
+
+      assertThat(result).isNull()
+      player.release()
     }
 
   @Test

@@ -17,15 +17,11 @@ package androidx.media3.transformer;
 
 import static android.os.Build.VERSION.SDK_INT;
 import static androidx.media3.transformer.TransformerUtil.END_OF_STREAM_ASYNC_FRAME;
-import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
 
 import android.graphics.Bitmap;
-import android.graphics.ColorSpace;
 import android.graphics.ImageFormat;
-import android.graphics.PixelFormat;
-import android.hardware.DataSpace;
 import android.hardware.HardwareBuffer;
 import android.os.Handler;
 import android.os.Looper;
@@ -39,13 +35,11 @@ import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.util.HandlerExecutor;
 import androidx.media3.common.util.HandlerWrapper;
-import androidx.media3.common.util.Log;
 import androidx.media3.common.util.TimestampIterator;
 import androidx.media3.common.video.AsyncFrame;
 import androidx.media3.common.video.DefaultHardwareBufferFrame;
 import androidx.media3.common.video.DefaultImagePlanesFrame;
 import androidx.media3.common.video.Frame;
-import androidx.media3.common.video.SyncFenceWrapper;
 import androidx.media3.effect.HardwareBufferJniWrapper;
 import androidx.media3.exoplayer.Renderer;
 import com.google.common.collect.ImmutableList;
@@ -95,8 +89,6 @@ import org.jspecify.annotations.Nullable;
   /* package */ static final int CAPACITY = SDK_INT >= 29 ? 3 : 2;
 
   private static final int DEFAULT_FRAME_RATE = 30;
-  private static final String TAG = "SequenceFrameReader";
-  private static final long RELEASE_TIMEOUT_MS = 2000;
 
   private final Composition composition;
   private final int sequenceIndex;
@@ -204,15 +196,11 @@ import org.jspecify.annotations.Nullable;
         return;
       }
       Format format =
-          frameReaderImpl.decorateBitmapFrameFormat(
-              bitmap,
-              new Format.Builder()
-                  .setSampleMimeType(MimeTypes.IMAGE_RAW)
-                  .setWidth(bitmap.getWidth())
-                  .setHeight(bitmap.getHeight())
-                  .setColorInfo(resolveColorInfoFromBitmap(bitmap))
-                  .setFrameRate(/* frameRate= */ DEFAULT_FRAME_RATE)
-                  .build());
+          getOrCreateBitmapToFrameConverter()
+              .createFormat(bitmap)
+              .buildUpon()
+              .setFrameRate(/* frameRate= */ DEFAULT_FRAME_RATE)
+              .build();
       pendingFrameInfo.add(
           FrameInfo.createForBitmap(
               bitmap, timestampIterator, sequenceOffsetUs, indexOfItem, format));
@@ -443,7 +431,7 @@ import org.jspecify.annotations.Nullable;
             .convert(
                 bitmap,
                 /* contentTimeUs= */ presentationTimeUs + sequenceOffsetUs,
-                resolveFrameFormat(format),
+                replaceWithWidelySupportedColorTransfer(format),
                 createFrameMetadata(
                     presentationTimeUs, itemIndex, /* additionalMetadata= */ ImmutableMap.of()),
                 playbackExecutor,
@@ -451,7 +439,7 @@ import org.jspecify.annotations.Nullable;
     return new AsyncFrame(frame, /* acquireFence= */ null);
   }
 
-  private static Format resolveFrameFormat(Format format) {
+  private static Format replaceWithWidelySupportedColorTransfer(Format format) {
     // COLOR_TRANSFER_SRGB may not be supported by the encoder or display, but is equivalent to
     // COLOR_TRANSFER_SDR on Android which is widely supported.
     if (format.colorInfo != null
@@ -477,8 +465,7 @@ import org.jspecify.annotations.Nullable;
         .buildOrThrow();
   }
 
-  private void releaseFrame(@Nullable SyncFenceWrapper releaseFence) {
-    awaitAndCloseReleaseFence(releaseFence);
+  private void releaseFrame() {
     synchronized (this) {
       framesInUse--;
     }
@@ -486,9 +473,7 @@ import org.jspecify.annotations.Nullable;
     maybeWakeupVideoRenderer();
   }
 
-  private void releaseFrame(
-      @Nullable SyncFenceWrapper releaseFence, ImageAdapter image, InputSurface inputSurface) {
-    awaitAndCloseReleaseFence(releaseFence);
+  private void releaseFrame(ImageAdapter image, InputSurface inputSurface) {
     try {
       synchronized (this) {
         framesInUse--;
@@ -503,17 +488,15 @@ import org.jspecify.annotations.Nullable;
 
   @RequiresApi(28)
   private void releaseFrame(
-      @Nullable SyncFenceWrapper releaseFence,
-      ImageAdapter image,
-      InputSurface inputSurface,
-      HardwareBuffer hardwareBuffer) {
-    awaitAndCloseReleaseFence(releaseFence);
+      ImageAdapter image, InputSurface inputSurface, HardwareBuffer hardwareBuffer) {
     try {
       synchronized (this) {
         framesInUse--;
         try {
           hardwareBuffer.close();
         } finally {
+          // TODO: b/540859379 - Forward the release fence from FrameSharedState and use the NDK to
+          // set the fence on the Image instead of awaiting on CPU.
           image.close();
         }
       }
@@ -522,16 +505,6 @@ import org.jspecify.annotations.Nullable;
     }
     maybeOutputPendingBitmaps();
     maybeWakeupVideoRenderer();
-  }
-
-  private static void awaitAndCloseReleaseFence(@Nullable SyncFenceWrapper releaseFence) {
-    if (releaseFence != null) {
-      // TODO: b/475744934 - Use the NDK to set the fence on the Image.
-      if (!releaseFence.awaitMs(RELEASE_TIMEOUT_MS)) {
-        Log.w(TAG, "Timed out waiting for release fence to signal.");
-      }
-      releaseFence.close();
-    }
   }
 
   private void maybeWakeupVideoRenderer() {
@@ -543,13 +516,6 @@ import org.jspecify.annotations.Nullable;
         rendererWakeupListenerList.get(i).onWakeup();
       }
     }
-  }
-
-  private static ColorInfo resolveColorInfoFromBitmap(Bitmap bitmap) {
-    if (SDK_INT >= 33) {
-      return Api33.resolveColorInfoFromBitmap(bitmap);
-    }
-    return ColorInfo.SRGB_BT709_FULL;
   }
 
   /** A builder for {@link SequenceFrameReader} instances. */
@@ -809,9 +775,6 @@ import org.jspecify.annotations.Nullable;
       return format;
     }
 
-    /** Decorates the output frame {@link Format} for {@code bitmap}. */
-    Format decorateBitmapFrameFormat(Bitmap bitmap, Format format);
-
     /** Creates an {@link AsyncFrame} from an acquired {@link ImageAdapter}. */
     AsyncFrame createAsyncFrameFromImage(
         ImageAdapter image,
@@ -847,14 +810,6 @@ import org.jspecify.annotations.Nullable;
     }
 
     @Override
-    public Format decorateBitmapFrameFormat(Bitmap bitmap, Format format) {
-      if (SDK_INT >= 34 && Api34.hasGainmap(bitmap)) {
-        return format.buildUpon().setSampleMimeType(MimeTypes.IMAGE_JPEG_R).build();
-      }
-      return format;
-    }
-
-    @Override
     public AsyncFrame createAsyncFrameFromImage(
         ImageAdapter image,
         InputSurface inputSurface,
@@ -871,11 +826,10 @@ import org.jspecify.annotations.Nullable;
           new DefaultHardwareBufferFrame.Builder(
                   hardwareBuffer,
                   playbackExecutor,
-                  /* releaseCallback= */ releaseFence ->
-                      releaseFrame(releaseFence, image, inputSurface, hardwareBuffer))
+                  /* releaseCallback= */ () -> releaseFrame(image, inputSurface, hardwareBuffer))
               .setContentTimeUs(presentationTimeUs + sequenceOffsetUs)
               .setMetadata(createFrameMetadata(presentationTimeUs, indexOfItem, additionalMetadata))
-              .setFormat(resolveFrameFormat(format))
+              .setFormat(replaceWithWidelySupportedColorTransfer(format))
               .setInternalImage(image.getInternalImage())
               .build();
       return new AsyncFrame(frame, /* acquireFence= */ null);
@@ -901,13 +855,6 @@ import org.jspecify.annotations.Nullable;
     }
 
     @Override
-    public Format decorateBitmapFrameFormat(Bitmap bitmap, Format format) {
-      // TODO(b/582230137): Investigate whether non-ARGB_8888 Bitmap configs need to be supported.
-      checkArgument(bitmap.getConfig() == Bitmap.Config.ARGB_8888);
-      return format.buildUpon().setPixelFormat(PixelFormat.RGBA_8888).build();
-    }
-
-    @Override
     public AsyncFrame createAsyncFrameFromImage(
         ImageAdapter image,
         InputSurface inputSurface,
@@ -919,10 +866,9 @@ import org.jspecify.annotations.Nullable;
       DefaultImagePlanesFrame frame =
           new DefaultImagePlanesFrame.Builder(
                   image.getPlanes(),
-                  resolveFrameFormat(format),
+                  replaceWithWidelySupportedColorTransfer(format),
                   playbackExecutor,
-                  /* releaseCallback= */ releaseFence ->
-                      releaseFrame(releaseFence, image, inputSurface))
+                  /* releaseCallback= */ () -> releaseFrame(image, inputSurface))
               .setContentTimeUs(presentationTimeUs + sequenceOffsetUs)
               .setMetadata(createFrameMetadata(presentationTimeUs, indexOfItem, additionalMetadata))
               .setInternalImage(image.getInternalImage())
@@ -1016,49 +962,6 @@ import org.jspecify.annotations.Nullable;
       this.itemIndex = itemIndex;
       this.format = format;
       this.additionalMetadata = additionalMetadata;
-    }
-  }
-
-  @RequiresApi(33)
-  private static final class Api33 {
-    private static final ColorInfo BT2020_HLG_FULL =
-        new ColorInfo.Builder()
-            .setColorSpace(C.COLOR_SPACE_BT2020)
-            .setColorRange(C.COLOR_RANGE_FULL)
-            .setColorTransfer(C.COLOR_TRANSFER_HLG)
-            .build();
-
-    private static final ColorInfo BT2020_PQ_FULL =
-        new ColorInfo.Builder()
-            .setColorSpace(C.COLOR_SPACE_BT2020)
-            .setColorRange(C.COLOR_RANGE_FULL)
-            .setColorTransfer(C.COLOR_TRANSFER_ST2084)
-            .build();
-
-    private static ColorInfo resolveColorInfoFromBitmap(Bitmap bitmap) {
-      ColorSpace colorSpace = bitmap.getColorSpace();
-      if (colorSpace != null) {
-        return dataSpaceToColorInfo(colorSpace.getDataSpace());
-      }
-      return ColorInfo.SRGB_BT709_FULL;
-    }
-
-    private static ColorInfo dataSpaceToColorInfo(int dataSpace) {
-      switch (dataSpace) {
-        case DataSpace.STANDARD_BT2020 | DataSpace.TRANSFER_HLG | DataSpace.RANGE_FULL:
-          return BT2020_HLG_FULL;
-        case DataSpace.STANDARD_BT2020 | DataSpace.TRANSFER_ST2084 | DataSpace.RANGE_FULL:
-          return BT2020_PQ_FULL;
-        default:
-          return ColorInfo.SRGB_BT709_FULL;
-      }
-    }
-  }
-
-  @RequiresApi(34)
-  private static final class Api34 {
-    private static boolean hasGainmap(Bitmap bitmap) {
-      return bitmap.hasGainmap();
     }
   }
 }

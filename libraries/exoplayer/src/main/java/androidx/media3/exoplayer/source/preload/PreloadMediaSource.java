@@ -15,7 +15,6 @@
  */
 package androidx.media3.exoplayer.source.preload;
 
-import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
 
@@ -166,7 +165,6 @@ public final class PreloadMediaSource extends WrappingMediaSource {
      * @param preloadLooper The {@link Looper} that will be used for preloading. It should be the
      *     same looper with {@link ExoPlayer.Builder#setPlaybackLooper(Looper)} that will play the
      *     created {@link PreloadMediaSource} instances.
-     * @throws IllegalArgumentException If {@code bandwidthMeter} is {@link BandwidthMeter#NO_OP}.
      */
     public Factory(
         MediaSource.Factory mediaSourceFactory,
@@ -179,7 +177,6 @@ public final class PreloadMediaSource extends WrappingMediaSource {
       this.mediaSourceFactory = mediaSourceFactory;
       this.preloadControl = preloadControl;
       this.trackSelector = trackSelector;
-      checkArgument(bandwidthMeter != BandwidthMeter.NO_OP);
       this.bandwidthMeter = bandwidthMeter;
       this.rendererCapabilities = Arrays.copyOf(rendererCapabilities, rendererCapabilities.length);
       this.loadControl = loadControl;
@@ -354,6 +351,21 @@ public final class PreloadMediaSource extends WrappingMediaSource {
   }
 
   /**
+   * Cancels any queued {@link #preload(long)} requests and, if a preloading {@link
+   * PreloadMediaPeriod} has continued loading after track selection, asynchronously stops active
+   * preloading and releases it on the preload thread.
+   *
+   * <p>Can be called from any thread, including while holding external locks, because clearing is
+   * always posted to the preload thread.
+   */
+  /* package */ void clearIfLoadedAsync() {
+    synchronized (startPreloadLock) {
+      preloadHandler.removeMessages(MSG_PRELOAD);
+      preloadHandler.post(this::clearIfLoadedInternal);
+    }
+  }
+
+  /**
    * Cancels any queued {@link #preload(long)} requests and stops active preloading while preserving
    * any already-preloaded {@link PreloadMediaPeriod}.
    *
@@ -430,6 +442,13 @@ public final class PreloadMediaSource extends WrappingMediaSource {
     if (preloadingMediaPeriodAndKey != null) {
       mediaSource.releasePeriod(preloadingMediaPeriodAndKey.first.mediaPeriod);
       preloadingMediaPeriodAndKey = null;
+    }
+  }
+
+  private void clearIfLoadedInternal() {
+    if (preloadingMediaPeriodAndKey != null
+        && preloadingMediaPeriodAndKey.first.hasContinuedLoadingForCurrentTrackSelection()) {
+      clearInternal();
     }
   }
 

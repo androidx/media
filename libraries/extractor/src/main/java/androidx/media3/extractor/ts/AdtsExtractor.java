@@ -121,10 +121,19 @@ public final class AdtsExtractor implements Extractor {
   private static final int FIXED_HEADER_MASK = 0xFFFEFDC0;
 
   /**
+   * The minimum number of consecutive valid frames required to synchronize or retain an average
+   * frame size.
+   */
+  private static final int MIN_CONSECUTIVE_FRAMES_FOR_SYNC = 4;
+
+  /**
    * The maximum number of frames to use when calculating the average frame size for constant
    * bitrate seeking.
    */
   private static final int NUM_FRAMES_FOR_AVERAGE_FRAME_SIZE = 1000;
+
+  /** Maximum ID3 bytes to peek past when checking for interleaved ID3 tags. */
+  private static final int MAX_ID3_PEEK_BYTES = 64 * 1024;
 
   private final @Flags int flags;
 
@@ -138,10 +147,13 @@ public final class AdtsExtractor implements Extractor {
 
   private long firstSampleTimestampUs;
   private long firstFramePosition;
+  private long seekMapDataEndPosition;
+  private long endPositionOfLastSampleRead;
   private int averageFrameSize;
   private boolean hasCalculatedAverageFrameSize;
   private boolean startedPacket;
   private boolean hasOutputSeekMap;
+  private boolean hasRefinedSeekMap;
 
   /** Creates a new extractor for ADTS bitstreams. */
   public AdtsExtractor() {
@@ -164,6 +176,8 @@ public final class AdtsExtractor implements Extractor {
     packetBuffer = new ParsableByteArray();
     averageFrameSize = C.LENGTH_UNSET;
     firstFramePosition = C.INDEX_UNSET;
+    seekMapDataEndPosition = C.INDEX_UNSET;
+    endPositionOfLastSampleRead = C.INDEX_UNSET;
     // Allocate scratch space for an ID3 header. The same buffer is also used to read 4 byte values.
     scratch = new ParsableByteArray(ID3_HEADER_LENGTH);
     scratchBits = new ParsableBitArray(scratch.getData());
@@ -212,7 +226,8 @@ public final class AdtsExtractor implements Extractor {
         scratch.setPosition(0);
         currentFixedHeader = ((syncBytes << 16) | scratch.readUnsignedShort()) & FIXED_HEADER_MASK;
       }
-      if (frameSize <= 6 || (validFramesCount > 0 && currentFixedHeader != fixedHeader)) {
+      int minFrameSize = (syncBytes & 0x1) == 0 ? 9 : 7;
+      if (frameSize < minFrameSize || (validFramesCount > 0 && currentFixedHeader != fixedHeader)) {
         // We didn't find an ADTS sync word, the size is too small or the header doesn't match the
         // previous frames, so we're probably not reading an ADTS frame. Start searching again from
         // one byte further into the start of the stream.
@@ -223,7 +238,8 @@ public final class AdtsExtractor implements Extractor {
         input.advancePeekPosition(headerPosition);
       } else {
         fixedHeader = currentFixedHeader;
-        if (++validFramesCount >= 4 && totalValidFramesSize > TsExtractor.TS_PACKET_SIZE) {
+        if (++validFramesCount >= MIN_CONSECUTIVE_FRAMES_FOR_SYNC
+            && totalValidFramesSize > TsExtractor.TS_PACKET_SIZE) {
           return headerPosition;
         }
 
@@ -250,6 +266,7 @@ public final class AdtsExtractor implements Extractor {
     startedPacket = false;
     reader.seek();
     firstSampleTimestampUs = timeUs;
+    endPositionOfLastSampleRead = C.INDEX_UNSET;
   }
 
   @Override
@@ -276,9 +293,10 @@ public final class AdtsExtractor implements Extractor {
       calculateAverageFrameSize(input);
     }
 
+    long bufferStartPosition = input.getPosition();
     int bytesRead = input.read(packetBuffer.getData(), 0, MAX_PACKET_SIZE);
     boolean readEndOfStream = bytesRead == RESULT_END_OF_INPUT;
-    maybeOutputSeekMap(inputLength, readEndOfStream);
+    maybeOutputSeekMap(inputLength, readEndOfStream, input.getPosition());
     if (readEndOfStream) {
       return RESULT_END_OF_INPUT;
     }
@@ -292,9 +310,19 @@ public final class AdtsExtractor implements Extractor {
       reader.packetStarted(firstSampleTimestampUs, FLAG_DATA_ALIGNMENT_INDICATOR);
       startedPacket = true;
     }
+    int knownAudioEndOffset = C.INDEX_UNSET;
+    if (hasRefinedSeekMap
+        && seekMapDataEndPosition > bufferStartPosition
+        && seekMapDataEndPosition - bufferStartPosition <= bytesRead) {
+      knownAudioEndOffset = (int) (seekMapDataEndPosition - bufferStartPosition);
+    }
     // TODO: Make it possible for reader to consume the dataSource directly, so that it becomes
     // unnecessary to copy the data through packetBuffer.
-    reader.consume(packetBuffer);
+    reader.consume(packetBuffer, knownAudioEndOffset);
+    int lastAudioSampleEndOffset = reader.getLastAudioSampleEndOffset();
+    if (lastAudioSampleEndOffset != C.INDEX_UNSET) {
+      endPositionOfLastSampleRead = bufferStartPosition + lastAudioSampleEndOffset;
+    }
     return RESULT_CONTINUE;
   }
 
@@ -337,8 +365,18 @@ public final class AdtsExtractor implements Extractor {
   }
 
   @RequiresNonNull("extractorOutput")
-  private void maybeOutputSeekMap(long inputLength, boolean readEndOfStream) {
+  private void maybeOutputSeekMap(long inputLength, boolean readEndOfStream, long inputPosition) {
     if (hasOutputSeekMap) {
+      if (canRefineSeekMapDataEndPosition(
+          inputLength, readEndOfStream, inputPosition, seekMapDataEndPosition)) {
+        seekMapDataEndPosition = endPositionOfLastSampleRead;
+        hasRefinedSeekMap = true;
+        extractorOutput.seekMap(
+            getConstantBitrateSeekMap(
+                seekMapDataEndPosition,
+                (flags & FLAG_ENABLE_CONSTANT_BITRATE_SEEKING_ALWAYS) != 0,
+                /* isEstimated= */ false));
+      }
       return;
     }
 
@@ -353,13 +391,35 @@ public final class AdtsExtractor implements Extractor {
     }
 
     if (useConstantBitrateSeeking && reader.getSampleDurationUs() != C.TIME_UNSET) {
+      boolean refineEndPosition =
+          canRefineSeekMapDataEndPosition(
+              inputLength,
+              readEndOfStream,
+              inputPosition,
+              /* currentDataEndPosition= */ inputLength);
+      seekMapDataEndPosition = refineEndPosition ? endPositionOfLastSampleRead : inputLength;
+      hasRefinedSeekMap = refineEndPosition;
       extractorOutput.seekMap(
           getConstantBitrateSeekMap(
-              inputLength, (flags & FLAG_ENABLE_CONSTANT_BITRATE_SEEKING_ALWAYS) != 0));
+              seekMapDataEndPosition,
+              (flags & FLAG_ENABLE_CONSTANT_BITRATE_SEEKING_ALWAYS) != 0,
+              /* isEstimated= */ !refineEndPosition));
     } else {
       extractorOutput.seekMap(new SeekMap.Unseekable(C.TIME_UNSET));
     }
     hasOutputSeekMap = true;
+  }
+
+  private boolean canRefineSeekMapDataEndPosition(
+      long inputLength, boolean readEndOfStream, long inputPosition, long currentDataEndPosition) {
+    return !hasRefinedSeekMap
+        && readEndOfStream
+        && inputPosition == inputLength
+        && firstFramePosition != C.INDEX_UNSET
+        && currentDataEndPosition != C.INDEX_UNSET
+        && endPositionOfLastSampleRead != C.INDEX_UNSET
+        && endPositionOfLastSampleRead > firstFramePosition
+        && endPositionOfLastSampleRead < currentDataEndPosition;
   }
 
   private void calculateAverageFrameSize(ExtractorInput input) throws IOException {
@@ -381,9 +441,12 @@ public final class AdtsExtractor implements Extractor {
         scratch.setPosition(0);
         int syncBytes = scratch.readUnsignedShort();
         if (!AdtsReader.isAdtsSyncWord(syncBytes)) {
-          // Invalid sync byte pattern.
-          // Constant bit-rate seeking will probably fail for this stream.
-          numValidFrames = 0;
+          // Keep the average frame size after enough valid frames unless an interleaved ID3 tag is
+          // followed by more audio.
+          if (numValidFrames < MIN_CONSECUTIVE_FRAMES_FOR_SYNC
+              || isInterleavedId3Tag(input, syncBytes)) {
+            numValidFrames = 0;
+          }
           break;
         } else {
           // Read the frame size.
@@ -393,17 +456,21 @@ public final class AdtsExtractor implements Extractor {
           }
           scratchBits.setPosition(14);
           int currentFrameSize = scratchBits.readBits(13);
+          int minFrameSize = (syncBytes & 0x1) == 0 ? 9 : 7;
           // Either the stream is malformed OR we're not parsing an ADTS stream.
-          if (currentFrameSize <= 6) {
+          if (currentFrameSize < minFrameSize) {
+            if (numValidFrames >= MIN_CONSECUTIVE_FRAMES_FOR_SYNC) {
+              break;
+            }
             hasCalculatedAverageFrameSize = true;
             throw ParserException.createForMalformedContainer(
                 "Malformed ADTS stream", /* cause= */ null);
           }
-          totalValidFramesSize += currentFrameSize;
-          if (++numValidFrames == NUM_FRAMES_FOR_AVERAGE_FRAME_SIZE) {
+          if (!input.advancePeekPosition(currentFrameSize - 6, /* allowEndOfInput= */ true)) {
             break;
           }
-          if (!input.advancePeekPosition(currentFrameSize - 6, /* allowEndOfInput= */ true)) {
+          totalValidFramesSize += currentFrameSize;
+          if (++numValidFrames == NUM_FRAMES_FOR_AVERAGE_FRAME_SIZE) {
             break;
           }
         }
@@ -423,10 +490,68 @@ public final class AdtsExtractor implements Extractor {
     hasCalculatedAverageFrameSize = true;
   }
 
-  private SeekMap getConstantBitrateSeekMap(long inputLength, boolean allowSeeksIfLengthUnknown) {
+  /**
+   * Returns whether {@code syncBytes} starts an ID3v2 tag followed by audio (or too large to peek
+   * past safely).
+   */
+  private boolean isInterleavedId3Tag(ExtractorInput input, int syncBytes) throws IOException {
+    if (syncBytes != (('I' << 8) | 'D')) {
+      return false;
+    }
+    int totalId3BytesPeeked = 0;
+    while (syncBytes == (('I' << 8) | 'D')) {
+      if (!input.peekFully(
+          scratch.getData(),
+          /* offset= */ 2,
+          /* length= */ ID3_HEADER_LENGTH - 2,
+          /* allowEndOfInput= */ true)) {
+        return false;
+      }
+      scratch.setPosition(0);
+      if (scratch.readUnsignedInt24() != ID3_TAG) {
+        return false;
+      }
+      int majorVersion = scratch.readUnsignedByte();
+      int minorVersion = scratch.readUnsignedByte();
+      scratch.skipBytes(1);
+      if (!Id3Decoder.isSupportedMajorVersion(majorVersion)
+          || minorVersion >= 0xFF
+          || (scratch.peekInt() & 0x80808080) != 0) {
+        return false;
+      }
+      int framesLength = scratch.readSynchSafeInt();
+      long inputLength = input.getLength();
+      if (inputLength != C.LENGTH_UNSET && framesLength >= inputLength - input.getPeekPosition()) {
+        return false;
+      }
+      if (totalId3BytesPeeked > MAX_ID3_PEEK_BYTES - ID3_HEADER_LENGTH
+          || framesLength > MAX_ID3_PEEK_BYTES - ID3_HEADER_LENGTH - totalId3BytesPeeked) {
+        return true;
+      }
+      totalId3BytesPeeked += ID3_HEADER_LENGTH + framesLength;
+      if (!input.advancePeekPosition(framesLength, /* allowEndOfInput= */ true)) {
+        return false;
+      }
+      if (!input.peekFully(
+          scratch.getData(), /* offset= */ 0, /* length= */ 2, /* allowEndOfInput= */ true)) {
+        return false;
+      }
+      scratch.setPosition(0);
+      syncBytes = scratch.readUnsignedShort();
+    }
+    return AdtsReader.isAdtsSyncWord(syncBytes);
+  }
+
+  private SeekMap getConstantBitrateSeekMap(
+      long inputLength, boolean allowSeeksIfLengthUnknown, boolean isEstimated) {
     int bitrate = getBitrateFromFrameSize(averageFrameSize, reader.getSampleDurationUs());
     return new ConstantBitrateSeekMap(
-        inputLength, firstFramePosition, bitrate, averageFrameSize, allowSeeksIfLengthUnknown);
+        inputLength,
+        firstFramePosition,
+        bitrate,
+        averageFrameSize,
+        allowSeeksIfLengthUnknown,
+        isEstimated);
   }
 
   /**

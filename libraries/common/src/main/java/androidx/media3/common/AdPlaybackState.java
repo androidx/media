@@ -35,7 +35,6 @@ import androidx.media3.common.util.BundleCollectionUtil;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
 import com.google.common.math.LongMath;
-import com.google.errorprone.annotations.InlineMe;
 import java.lang.annotation.Documented;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
@@ -255,7 +254,7 @@ public final class AdPlaybackState {
     }
 
     /**
-     * Returns whether this is a is a placeholder ad group.
+     * Returns whether this is a placeholder ad group.
      *
      * @param isServerSideInserted Whether the postroll placeholder must be server-side inserted.
      * @return true only if this ad group has a matching {@link #isServerSideInserted} flag.
@@ -481,6 +480,10 @@ public final class AdPlaybackState {
               : Arrays.copyOf(this.mediaItems, states.length);
       @Nullable String[] ids = Arrays.copyOf(this.ids, states.length);
       ids[index] = adId;
+      @Nullable SkipInfo[] skipInfos =
+          this.skipInfos.length == states.length
+              ? this.skipInfos
+              : copySkipInfosWithSpaceForAdCount(this.skipInfos, states.length);
       return new AdGroup(
           timeUs,
           count,
@@ -620,8 +623,8 @@ public final class AdPlaybackState {
             /* durationsUs= */ new long[0],
             contentResumeOffsetUs,
             isServerSideInserted,
-            ids,
-            skipInfos,
+            /* ids= */ new String[0],
+            /* skipInfos= */ new SkipInfo[0],
             isPlaceholder);
       }
       int count = this.states.length;
@@ -1643,16 +1646,6 @@ public final class AdPlaybackState {
     adGroups[adjustedIndex] = adGroups[adjustedIndex].withAllAdsUnavailable();
     return new AdPlaybackState(
         adsId, adGroups, adResumePositionUs, contentDurationUs, removedAdGroupCount);
-  }
-
-  /**
-   * @deprecated Use {@link #withLivePostrollPlaceholderAppended(boolean)} and pass {@code true}
-   *     instead.
-   */
-  @InlineMe(replacement = "this.withLivePostrollPlaceholderAppended(true)")
-  @Deprecated
-  public AdPlaybackState withLivePostrollPlaceholderAppended() {
-    return withLivePostrollPlaceholderAppended(/* isServerSideInserted= */ true);
   }
 
   /**

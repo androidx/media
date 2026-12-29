@@ -46,7 +46,8 @@ public class Av1ConfigUtilTest {
               0x0A, 0x0B, 0x20, 0x00, 0x00, 0x2D, 0x3D, 0xAB, 0xDF, 0x3E, 0xFE, 0x24, 0x04));
 
   @Test
-  public void createAv1ConfigRecord_withSequenceHeaderAndMetaData_matchesExpected() {
+  public void createAv1ConfigRecord_withSequenceHeaderAndMetaData_matchesExpected()
+      throws Exception {
     byte[] initializationData = createAv1CodecConfigurationRecord(SEQUENCE_HEADER_AND_METADATA);
 
     byte[] expectedInitializationData = {
@@ -57,7 +58,8 @@ public class Av1ConfigUtilTest {
   }
 
   @Test
-  public void createAv1ConfigRecord_withMetaDataAndSequenceHeader_matchesExpected() {
+  public void createAv1ConfigRecord_withMetaDataAndSequenceHeader_matchesExpected()
+      throws Exception {
     byte[] initializationData = createAv1CodecConfigurationRecord(METADATA_AND_SEQUENCE_HEADER);
 
     byte[] expectedInitializationData = {
@@ -68,7 +70,7 @@ public class Av1ConfigUtilTest {
   }
 
   @Test
-  public void createAv1ConfigRecord_withSequenceHeaderYuv444_matchesExpected() {
+  public void createAv1ConfigRecord_withSequenceHeaderYuv444_matchesExpected() throws Exception {
     byte[] initializationData = createAv1CodecConfigurationRecord(SEQUENCE_HEADER_YUV444);
 
     byte[] expectedInitializationData = {

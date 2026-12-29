@@ -1,10 +1,10 @@
 seekMap:
   isSeekable = true
-  duration = 3355717
+  duration = 3322546
   getPosition(0) = [[timeUs=0, position=0]]
-  getPosition(1) = [[timeUs=0, position=0], [timeUs=23219, position=220]]
-  getPosition(1677858) = [[timeUs=1671789, position=15840], [timeUs=1695009, position=16060]]
-  getPosition(3355717) = [[timeUs=3332497, position=31575]]
+  getPosition(1) = [[timeUs=0, position=0], [timeUs=23219, position=221]]
+  getPosition(1661273) = [[timeUs=1648560, position=15691], [timeUs=1671779, position=15912]]
+  getPosition(3322546) = [[timeUs=3299327, position=31403]]
 numberOfTracks = 2
 track 0:
   total output bytes = 164

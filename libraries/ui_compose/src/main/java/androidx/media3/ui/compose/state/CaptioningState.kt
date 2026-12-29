@@ -53,7 +53,9 @@ fun rememberCaptioningState(): CaptioningState {
  * @property subtitleStyle The [SubtitleStyle] from [CaptioningManager.getUserStyle], or
  *   [SubtitleStyle.DEFAULT] if [CaptioningManager] isn't available.
  * @property fontScale The font scale from [CaptioningManager.getFontScale], where 1 is the default
- *   size, or 1 if [CaptioningManager] isn't available.
+ *   size, or 1 if [CaptioningManager] isn't available. Unlike [CaptioningManager.getFontScale],
+ *   which returns any value stored in the system settings unchecked, this is also 1 if that value
+ *   isn't positive and finite.
  */
 @Stable
 @UnstableApi
@@ -64,7 +66,7 @@ class CaptioningState(context: Context) {
   var subtitleStyle: SubtitleStyle by mutableStateOf(userSubtitleStyle())
     private set
 
-  var fontScale: Float by mutableFloatStateOf(captioningManager?.fontScale ?: 1f)
+  var fontScale: Float by mutableFloatStateOf(sanitizeFontScale(captioningManager?.fontScale))
     private set
 
   /**
@@ -83,14 +85,14 @@ class CaptioningState(context: Context) {
         }
 
         override fun onFontScaleChanged(fontScale: Float) {
-          this@CaptioningState.fontScale = fontScale
+          this@CaptioningState.fontScale = sanitizeFontScale(fontScale)
         }
       }
     captioningManager.addCaptioningChangeListener(listener)
     try {
       // Re-read the preferences in case they changed before the listener was added.
       subtitleStyle = userSubtitleStyle()
-      fontScale = captioningManager.fontScale
+      fontScale = sanitizeFontScale(captioningManager.fontScale)
       // Keeps the listener registered until the coroutine is cancelled.
       awaitCancellation()
     } finally {
@@ -100,4 +102,7 @@ class CaptioningState(context: Context) {
 
   private fun userSubtitleStyle(): SubtitleStyle =
     captioningManager?.let { SubtitleStyle.fromCaptionStyle(it.userStyle) } ?: SubtitleStyle.DEFAULT
+
+  private fun sanitizeFontScale(fontScale: Float?): Float =
+    fontScale?.takeIf { it > 0f && it.isFinite() } ?: 1f
 }

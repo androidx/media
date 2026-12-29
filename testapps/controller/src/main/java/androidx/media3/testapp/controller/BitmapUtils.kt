@@ -62,10 +62,10 @@ object BitmapUtils {
       // Calculate the new size based on which dimension is larger.
       if (height > width) {
         scaleHeight = iconSize
-        scaleWidth = (width * iconSize.toFloat() / height).toInt()
+        scaleWidth = (width * iconSize.toFloat() / height).toInt().coerceAtLeast(1)
       } else {
         scaleWidth = iconSize
-        scaleHeight = (height * iconSize.toFloat() / width).toInt()
+        scaleHeight = (height * iconSize.toFloat() / width).toInt().coerceAtLeast(1)
       }
       Bitmap.createScaledBitmap(bitmap, scaleWidth, scaleHeight, false)
     } else {

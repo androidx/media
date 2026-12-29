@@ -631,6 +631,7 @@ public class DefaultMediaNotificationProvider implements MediaNotification.Provi
 
   private static long getPlaybackStartTimeEpochMs(Player player) {
     if (player.isPlaying()
+        && player.isCommandAvailable(Player.COMMAND_GET_CURRENT_MEDIA_ITEM)
         && !player.isPlayingAd()
         && !player.isCurrentMediaItemDynamic()
         && player.getPlaybackParameters().speed == 1f) {

@@ -16,6 +16,7 @@
 package androidx.media3.transformer;
 
 import static androidx.media3.exoplayer.DefaultRenderersFactory.MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY;
+import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
 
@@ -89,6 +90,65 @@ import org.jspecify.annotations.Nullable;
   private static final int MSG_SET_AUDIO_ATTRIBUTES = 10;
   private static final int MSG_REDRAW = 11;
 
+  /**
+   * Creates an instance that processes video using a {@link PlaybackVideoGraphWrapper}.
+   *
+   * @param playbackLooper The playback thread {@link Looper}.
+   * @param clock The {@link Clock} used.
+   * @param playbackAudioGraphWrapper The {@link PlaybackAudioGraphWrapper}.
+   * @param playbackVideoGraphWrapper The {@link PlaybackVideoGraphWrapper}.
+   * @param listener A {@link Listener} to send callbacks back to the player.
+   * @param listenerHandler A {@link HandlerWrapper} to dispatch {@link Listener} callbacks.
+   */
+  public static CompositionPlayerInternal createForVideoGraph(
+      Looper playbackLooper,
+      Clock clock,
+      PlaybackAudioGraphWrapper playbackAudioGraphWrapper,
+      PlaybackVideoGraphWrapper playbackVideoGraphWrapper,
+      Listener listener,
+      HandlerWrapper listenerHandler) {
+    return new CompositionPlayerInternal(
+        playbackLooper,
+        clock,
+        playbackAudioGraphWrapper,
+        playbackVideoGraphWrapper,
+        listener,
+        listenerHandler,
+        /* videoPacketReleaseControl= */ null,
+        /* frameProcessor= */ null);
+  }
+
+  /**
+   * Creates an instance that processes video using a {@link FrameProcessor} and {@link
+   * CompositionVideoPacketReleaseControl}.
+   *
+   * @param playbackLooper The playback thread {@link Looper}.
+   * @param clock The {@link Clock} used.
+   * @param playbackAudioGraphWrapper The {@link PlaybackAudioGraphWrapper}.
+   * @param videoPacketReleaseControl The {@link CompositionVideoPacketReleaseControl}.
+   * @param frameProcessor The {@link FrameProcessor}.
+   * @param listener A {@link Listener} to send callbacks back to the player.
+   * @param listenerHandler A {@link HandlerWrapper} to dispatch {@link Listener} callbacks.
+   */
+  public static CompositionPlayerInternal createForFrameProcessor(
+      Looper playbackLooper,
+      Clock clock,
+      PlaybackAudioGraphWrapper playbackAudioGraphWrapper,
+      CompositionVideoPacketReleaseControl videoPacketReleaseControl,
+      FrameProcessor frameProcessor,
+      Listener listener,
+      HandlerWrapper listenerHandler) {
+    return new CompositionPlayerInternal(
+        playbackLooper,
+        clock,
+        playbackAudioGraphWrapper,
+        /* playbackVideoGraphWrapper= */ null,
+        listener,
+        listenerHandler,
+        videoPacketReleaseControl,
+        frameProcessor);
+  }
+
   private final Clock clock;
   private final HandlerWrapper handler;
 
@@ -96,7 +156,7 @@ import org.jspecify.annotations.Nullable;
   private PlaybackAudioGraphWrapper playbackAudioGraphWrapper;
 
   /** Must be accessed on the playback thread only. */
-  private final PlaybackVideoGraphWrapper playbackVideoGraphWrapper;
+  private final @Nullable PlaybackVideoGraphWrapper playbackVideoGraphWrapper;
 
   private final Listener listener;
   private final HandlerWrapper listenerHandler;
@@ -111,29 +171,22 @@ import org.jspecify.annotations.Nullable;
   private boolean replayAllowed;
   private boolean released;
 
-  /**
-   * Creates an instance.
-   *
-   * @param playbackLooper The playback thread {@link Looper}.
-   * @param clock The {@link Clock} used.
-   * @param playbackAudioGraphWrapper The {@link PlaybackAudioGraphWrapper}.
-   * @param playbackVideoGraphWrapper The {@link PlaybackVideoGraphWrapper}.
-   * @param listener A {@link Listener} to send callbacks back to the player.
-   * @param listenerHandler A {@link HandlerWrapper} to dispatch {@link Listener} callbacks.
-   * @param videoPacketReleaseControl The {@link CompositionVideoPacketReleaseControl}, or {@code
-   *     null} if not using the {@link FrameProcessor} pipeline.
-   * @param frameProcessor The {@link FrameProcessor}, or {@code null} if not using the {@link
-   *     FrameProcessor} pipeline.
-   */
-  public CompositionPlayerInternal(
+  private CompositionPlayerInternal(
       Looper playbackLooper,
       Clock clock,
       PlaybackAudioGraphWrapper playbackAudioGraphWrapper,
-      PlaybackVideoGraphWrapper playbackVideoGraphWrapper,
+      @Nullable PlaybackVideoGraphWrapper playbackVideoGraphWrapper,
       Listener listener,
       HandlerWrapper listenerHandler,
       @Nullable CompositionVideoPacketReleaseControl videoPacketReleaseControl,
       @Nullable FrameProcessor frameProcessor) {
+    checkArgument(
+        (playbackVideoGraphWrapper != null
+                && videoPacketReleaseControl == null
+                && frameProcessor == null)
+            || (playbackVideoGraphWrapper == null
+                && videoPacketReleaseControl != null
+                && frameProcessor != null));
     this.clock = clock;
     this.handler = clock.createHandler(playbackLooper, /* callback= */ this);
     this.playbackAudioGraphWrapper = playbackAudioGraphWrapper;
@@ -164,15 +217,17 @@ import org.jspecify.annotations.Nullable;
     handler.obtainMessage(MSG_SET_VOLUME, volume).sendToTarget();
   }
 
-  /** Sets the output surface information on the video pipeline. */
+  /** Sets the output surface information on the {@link PlaybackVideoGraphWrapper}. */
   public void setOutputSurfaceInfo(Surface surface, Size size) {
+    checkState(playbackVideoGraphWrapper != null);
     handler
         .obtainMessage(MSG_SET_OUTPUT_SURFACE_INFO, new OutputSurfaceInfo(surface, size))
         .sendToTarget();
   }
 
-  /** Clears the output surface from the video pipeline. */
+  /** Clears the output surface from the {@link PlaybackVideoGraphWrapper}. */
   public void clearOutputSurface(ConditionVariable surfaceCleared) {
+    checkState(playbackVideoGraphWrapper != null);
     handler.obtainMessage(MSG_CLEAR_OUTPUT_SURFACE, surfaceCleared).sendToTarget();
   }
 
@@ -291,8 +346,10 @@ import org.jspecify.annotations.Nullable;
           playbackAudioGraphWrapper.setAudioAttributes((AudioAttributes) message.obj);
           break;
         case MSG_REDRAW:
-          if (videoPacketReleaseControl != null && replayAllowed) {
-            videoPacketReleaseControl.redraw();
+          if (playbackVideoGraphWrapper != null) {
+            playbackVideoGraphWrapper.getSink(/* inputIndex= */ 0).redraw();
+          } else if (replayAllowed) {
+            checkNotNull(videoPacketReleaseControl).redraw();
           }
           break;
         default:
@@ -316,16 +373,17 @@ import org.jspecify.annotations.Nullable;
     // TODO: b/412585856 - Allow setting Composition-level effect on AudioGraph.
     playbackAudioGraphWrapper.setAudioProcessors(composition.effects.audioProcessors);
 
-    playbackVideoGraphWrapper.setCompositionEffects(composition.effects.videoEffects);
-    playbackVideoGraphWrapper.setCompositorSettings(composition.videoCompositorSettings);
-    playbackVideoGraphWrapper.setRequestOpenGlToneMapping(
-        composition.hdrMode == Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL);
-    playbackVideoGraphWrapper.setIsInputSdrToneMapped(
-        composition.hdrMode == Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_MEDIACODEC);
-    if (videoPacketReleaseControl != null) {
+    if (playbackVideoGraphWrapper != null) {
+      playbackVideoGraphWrapper.setCompositionEffects(composition.effects.videoEffects);
+      playbackVideoGraphWrapper.setCompositorSettings(composition.videoCompositorSettings);
+      playbackVideoGraphWrapper.setRequestOpenGlToneMapping(
+          composition.hdrMode == Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL);
+      playbackVideoGraphWrapper.setIsInputSdrToneMapped(
+          composition.hdrMode == Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_MEDIACODEC);
+    } else {
       // Flush the primary sequence to reset the state of the release control when a new Composition
       // is set.
-      videoPacketReleaseControl.flush(/* sequenceIndex= */ 0);
+      checkNotNull(videoPacketReleaseControl).flush(/* sequenceIndex= */ 0);
     }
   }
 
@@ -334,8 +392,10 @@ import org.jspecify.annotations.Nullable;
       runAllAndAccumulateExceptions(
           this::maybeNotifyDroppedFrames,
           playbackAudioGraphWrapper::release,
-          playbackVideoGraphWrapper::clearOutputSurfaceInfo,
-          playbackVideoGraphWrapper::release,
+          playbackVideoGraphWrapper != null
+              ? playbackVideoGraphWrapper::clearOutputSurfaceInfo
+              : null,
+          playbackVideoGraphWrapper != null ? playbackVideoGraphWrapper::release : null,
           // Close frameProcessor before videoPacketReleaseControl so in-flight frames are not
           // released while the FrameProcessor is still reading them.
           frameProcessor != null ? frameProcessor::close : null,
@@ -371,18 +431,20 @@ import org.jspecify.annotations.Nullable;
   private void startRenderingInternal() {
     droppedFrameAccumulationStartTimeMs = clock.elapsedRealtime();
     playbackAudioGraphWrapper.startRendering();
-    playbackVideoGraphWrapper.startRendering();
-    if (videoPacketReleaseControl != null) {
-      videoPacketReleaseControl.onStarted();
+    if (playbackVideoGraphWrapper != null) {
+      playbackVideoGraphWrapper.startRendering();
+    } else {
+      checkNotNull(videoPacketReleaseControl).onStarted();
     }
   }
 
   private void stopRenderingInternal() {
     maybeNotifyDroppedFrames();
     playbackAudioGraphWrapper.stopRendering();
-    playbackVideoGraphWrapper.stopRendering();
-    if (videoPacketReleaseControl != null) {
-      videoPacketReleaseControl.onStopped();
+    if (playbackVideoGraphWrapper != null) {
+      playbackVideoGraphWrapper.stopRendering();
+    } else {
+      checkNotNull(videoPacketReleaseControl).onStopped();
     }
   }
 
@@ -394,7 +456,7 @@ import org.jspecify.annotations.Nullable;
 
   private void clearOutputSurfaceInternal(ConditionVariable surfaceCleared) {
     try {
-      playbackVideoGraphWrapper.clearOutputSurfaceInfo();
+      checkNotNull(playbackVideoGraphWrapper).clearOutputSurfaceInfo();
       surfaceCleared.open();
     } catch (RuntimeException e) {
       maybeRaiseError(
@@ -406,8 +468,8 @@ import org.jspecify.annotations.Nullable;
 
   private void setOutputSurfaceInfoOnInternalThread(OutputSurfaceInfo outputSurfaceInfo) {
     try {
-      playbackVideoGraphWrapper.setOutputSurfaceInfo(
-          outputSurfaceInfo.surface, outputSurfaceInfo.size);
+      checkNotNull(playbackVideoGraphWrapper)
+          .setOutputSurfaceInfo(outputSurfaceInfo.surface, outputSurfaceInfo.size);
     } catch (RuntimeException e) {
       maybeRaiseError(
           /* message= */ "error setting surface view",

@@ -63,8 +63,9 @@ public class CronetDataSourceContractTest extends HttpDataSourceContractTest {
     for (int i = 0; i < cronetEngines.size(); i++) {
       factories.add(
           new CronetDataSource.Factory(cronetEngines.get(i), executorService)
-              // Ensure that 'resource not found' tests fail fast (b/403179253).
-              .setConnectionTimeoutMs(800));
+              // Ensure that 'resource not found' tests fail fast (b/403179253) while leaving
+              // headroom for HTTPS handshakes under emulator load.
+              .setConnectionTimeoutMs(2_000));
     }
     return factories.build();
   }

@@ -36,6 +36,7 @@ import androidx.media3.exoplayer.source.MediaLoadData;
 import androidx.media3.exoplayer.source.MediaSource;
 import androidx.media3.exoplayer.source.MediaSourceEventListener;
 import androidx.media3.exoplayer.upstream.BandwidthMeter;
+import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter;
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy;
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy;
 import androidx.media3.exoplayer.upstream.Loader;
@@ -879,7 +880,7 @@ public class DefaultHlsPlaylistTrackerTest {
         enqueueWebServerResponses(
             new String[] {
               "/multivariant.m3u8",
-              "/steering?_HLS_pathway=CDN-A&_HLS_throughput=0",
+              "/steering?_HLS_pathway=CDN-A&_HLS_throughput=500000",
               "/cdn-a/720p.m3u8",
               "/cdn-b/720p.m3u8"
             },
@@ -891,6 +892,10 @@ public class DefaultHlsPlaylistTrackerTest {
     MediaSourceEventListener.EventDispatcher eventDispatcher =
         new MediaSourceEventListener.EventDispatcher();
     eventDispatcher.addEventListener(Util.createHandlerForCurrentLooper(), mockListener);
+    BandwidthMeter bandwidthMeter =
+        new DefaultBandwidthMeter.Builder(ApplicationProvider.getApplicationContext())
+            .setInitialBitrateEstimate(500_000L)
+            .build();
 
     // Use the directExecutor() to ensure the order of the playlist arrivals.
     List<HlsMediaPlaylist> mediaPlaylists =
@@ -899,7 +904,8 @@ public class DefaultHlsPlaylistTrackerTest {
             () -> ReleasableExecutor.from(directExecutor(), e -> {}),
             eventDispatcher,
             Uri.parse(mockWebServer.url("/multivariant.m3u8").toString()),
-            /* awaitedMediaPlaylistCount= */ 2);
+            /* awaitedMediaPlaylistCount= */ 2,
+            bandwidthMeter);
 
     assertRequestUrlsCalled(httpUrls);
     assertThat(mediaPlaylists.get(0).segments.get(0).url).endsWith("a-segment1.ts");
@@ -947,7 +953,7 @@ public class DefaultHlsPlaylistTrackerTest {
         enqueueWebServerResponses(
             new String[] {
               "/multivariant.m3u8",
-              "/steering?_HLS_pathway=CDN-A&_HLS_throughput=0",
+              "/steering?_HLS_pathway=CDN-A",
               "/cdn-a/720p.m3u8",
               "/cdn-a/360p.m3u8",
               "/cdn-b/360p.m3u8"
@@ -1040,7 +1046,7 @@ public class DefaultHlsPlaylistTrackerTest {
         enqueueWebServerResponses(
             new String[] {
               "/multivariant.m3u8",
-              "/steering?_HLS_pathway=CDN-A&_HLS_throughput=0",
+              "/steering?_HLS_pathway=CDN-A",
               "/cdn-a/720p.m3u8",
               "/cdn-a/720p.m3u8?param1=value1"
             },
@@ -1110,10 +1116,10 @@ public class DefaultHlsPlaylistTrackerTest {
         enqueueWebServerResponses(
             new String[] {
               "/multivariant.m3u8",
-              "/steering?_HLS_pathway=CDN-A&_HLS_throughput=0",
+              "/steering?_HLS_pathway=CDN-A",
               "/cdn-a/720p.m3u8",
               "/cdn-a/audio.m3u8",
-              "/steering?_HLS_pathway=CDN-A&_HLS_throughput=0",
+              "/steering?_HLS_pathway=CDN-A",
               "/cdn-b/audio.m3u8",
               "/cdn-b/audio.m3u8"
             },
@@ -2129,6 +2135,23 @@ public class DefaultHlsPlaylistTrackerTest {
       Uri multivariantPlaylistUri,
       int awaitedMediaPlaylistCount)
       throws TimeoutException {
+    return runPlaylistTrackerAndCollectMediaPlaylists(
+        dataSourceFactory,
+        downloadExecutorSupplier,
+        eventDispatcher,
+        multivariantPlaylistUri,
+        awaitedMediaPlaylistCount,
+        BandwidthMeter.NO_OP);
+  }
+
+  private static List<HlsMediaPlaylist> runPlaylistTrackerAndCollectMediaPlaylists(
+      DataSource.Factory dataSourceFactory,
+      @Nullable Supplier<ReleasableExecutor> downloadExecutorSupplier,
+      MediaSourceEventListener.EventDispatcher eventDispatcher,
+      Uri multivariantPlaylistUri,
+      int awaitedMediaPlaylistCount,
+      BandwidthMeter bandwidthMeter)
+      throws TimeoutException {
 
     DefaultHlsPlaylistTracker defaultHlsPlaylistTracker =
         new DefaultHlsPlaylistTracker(
@@ -2147,7 +2170,7 @@ public class DefaultHlsPlaylistTrackerTest {
           mediaPlaylists.add(mediaPlaylist);
           playlistCounter.addAndGet(1);
         },
-        BandwidthMeter.NO_OP);
+        bandwidthMeter);
 
     RobolectricUtil.runMainLooperUntil(
         /* maxTimeDiffMs= */ 10_000, // Account for scheduled playlist refresh delays

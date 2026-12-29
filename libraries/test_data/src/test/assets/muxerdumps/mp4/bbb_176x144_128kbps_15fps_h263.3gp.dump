@@ -15,6 +15,7 @@ track 0:
     id = 1
     containerMimeType = video/mp4
     sampleMimeType = video/3gpp
+    codecs = s263.0.10
     maxInputSize = 10464
     width = 176
     height = 144

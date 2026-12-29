@@ -112,6 +112,9 @@ import org.jspecify.annotations.Nullable;
      * onto its {@link AudioGraphInput}.
      */
     boolean shouldEnd();
+
+    /** Returns whether the final {@link AudioSink} outputs audible local audio. */
+    boolean hasAudibleOutput();
   }
 
   private final Controller controller;
@@ -298,6 +301,11 @@ import org.jspecify.annotations.Nullable;
 
   @Override
   public void pause() {}
+
+  @Override
+  public boolean hasAudibleOutput() {
+    return controller.hasAudibleOutput();
+  }
 
   @Override
   public void flush() {

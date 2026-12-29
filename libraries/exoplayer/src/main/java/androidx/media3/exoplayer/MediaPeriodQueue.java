@@ -300,6 +300,16 @@ import org.jspecify.annotations.Nullable;
     releaseAndResetPreloadPriorityList(newPreloadPriorityList);
   }
 
+  /** Returns whether any period in the preload pool has started preparing. */
+  public boolean hasStartedPreloading() {
+    for (int i = 0; i < preloadPriorityList.size(); i++) {
+      if (preloadPriorityList.get(i).prepareCalled) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /** Removes all periods from the preload pool and releases them. */
   public void releasePreloadPool() {
     if (!preloadPriorityList.isEmpty()) {

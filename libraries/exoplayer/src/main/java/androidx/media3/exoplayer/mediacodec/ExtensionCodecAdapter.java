@@ -16,6 +16,7 @@
 package androidx.media3.exoplayer.mediacodec;
 
 import static androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP;
+import static androidx.annotation.VisibleForTesting.PACKAGE_PRIVATE;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
 import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
@@ -30,6 +31,7 @@ import androidx.annotation.CallSuper;
 import androidx.annotation.GuardedBy;
 import androidx.annotation.RequiresApi;
 import androidx.annotation.RestrictTo;
+import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
@@ -588,7 +590,6 @@ public abstract class ExtensionCodecAdapter implements MediaCodecAdapter {
    * @param renderTimeStampNs The wallclock time at which the buffer should be rendered, in
    *     nanoseconds, or {@link C#TIME_UNSET} if unset.
    */
-  @SuppressWarnings("ApiWithNumericTimeUnit")
   /* package */ void renderOutputBuffer(DecoderOutputBuffer outputBuffer, long renderTimeStampNs) {
     renderOutputBuffer(outputBuffer);
   }
@@ -639,7 +640,8 @@ public abstract class ExtensionCodecAdapter implements MediaCodecAdapter {
    * @return The currently dequeued {@link DecoderInputBuffer}.
    * @throws IllegalStateException If no input buffer is currently dequeued.
    */
-  /* package */ final DecoderInputBuffer getDequeuedInputBuffer() {
+  @VisibleForTesting(otherwise = PACKAGE_PRIVATE)
+  public final DecoderInputBuffer getDequeuedInputBuffer() {
     synchronized (lock) {
       checkState(dequeuedInputBuffer != null);
       return dequeuedInputBuffer;

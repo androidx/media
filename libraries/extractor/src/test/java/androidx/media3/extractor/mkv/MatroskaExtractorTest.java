@@ -363,6 +363,72 @@ public class MatroskaExtractorTest {
     assertThat(format.sampleRate).isEqualTo(OpusUtil.SAMPLE_RATE);
   }
 
+  @Test
+  public void read_flacTrack_setsMaxInputSizeFromStreamInfoBlock() throws Exception {
+    byte[] fileBytes =
+        TestUtil.getByteArray(
+            ApplicationProvider.getApplicationContext(), "media/mka/bear-flac-16bit.mka");
+
+    FakeExtractorOutput output =
+        TestUtil.extractAllSamplesFromByteArray(
+            new MatroskaExtractor(SubtitleParser.Factory.UNSUPPORTED), fileBytes);
+
+    Format format = output.trackOutputs.get(1).lastFormat;
+    assertThat(format).isNotNull();
+    assertThat(format.maxInputSize).isEqualTo(19032);
+  }
+
+  @Test
+  public void read_flacTrackWithUnknownMaxFrameSize_leavesMaxInputSizeUnset() throws Exception {
+    byte[] fileBytes =
+        TestUtil.getByteArray(
+            ApplicationProvider.getApplicationContext(), "media/mka/bear-flac-16bit.mka");
+    int streamMarkerIndex = Bytes.indexOf(fileBytes, "fLaC".getBytes(US_ASCII));
+    // Maximum frame size is a 24-bit field at byte offset 15 from the stream marker (4-byte marker,
+    // 4-byte block header, 2-byte min block size, 2-byte max block size, 3-byte min frame size).
+    int maxFrameSizeIndex = streamMarkerIndex + 15;
+    checkState(fileBytes[maxFrameSizeIndex] == 0x00);
+    checkState(fileBytes[maxFrameSizeIndex + 1] == 0x4A);
+    checkState(fileBytes[maxFrameSizeIndex + 2] == 0x58);
+    fileBytes[maxFrameSizeIndex] = 0;
+    fileBytes[maxFrameSizeIndex + 1] = 0;
+    fileBytes[maxFrameSizeIndex + 2] = 0;
+
+    FakeExtractorOutput output =
+        TestUtil.extractAllSamplesFromByteArray(
+            new MatroskaExtractor(SubtitleParser.Factory.UNSUPPORTED), fileBytes);
+
+    Format format = output.trackOutputs.get(1).lastFormat;
+    assertThat(format).isNotNull();
+    assertThat(format.maxInputSize).isEqualTo(Format.NO_VALUE);
+  }
+
+  @Test
+  public void read_flacTrackWithUnexpectedStreamInfoBlockSize_leavesMaxInputSizeUnset()
+      throws Exception {
+    byte[] fileBytes =
+        TestUtil.getByteArray(
+            ApplicationProvider.getApplicationContext(), "media/mka/bear-flac-16bit.mka");
+    int streamMarkerIndex = Bytes.indexOf(fileBytes, "fLaC".getBytes(US_ASCII));
+    // The metadata block header follows the stream marker: one byte for the last-block flag and
+    // the block type, then the size of the block content in three bytes.
+    int blockContentSizeIndex = streamMarkerIndex + 5;
+    checkState(fileBytes[blockContentSizeIndex] == 0);
+    checkState(fileBytes[blockContentSizeIndex + 1] == 0);
+    checkState(fileBytes[blockContentSizeIndex + 2] == 34);
+    fileBytes[blockContentSizeIndex + 2] = 33;
+
+    FakeExtractorOutput output =
+        TestUtil.extractAllSamplesFromByteArray(
+            new MatroskaExtractor(SubtitleParser.Factory.UNSUPPORTED), fileBytes);
+
+    Format format = output.trackOutputs.get(1).lastFormat;
+    assertThat(format).isNotNull();
+    assertThat(format.maxInputSize).isEqualTo(Format.NO_VALUE);
+    byte[] codecPrivate = Iterables.getOnlyElement(format.initializationData);
+    assertThat(codecPrivate[7]).isEqualTo(33);
+  }
+
   private static byte[] createFourCcCodecPrivate(String fourCc, byte... extraData) {
     return createFourCcCodecPrivate(fourCc, /* bitmapInfoHeaderSize= */ 40, extraData);
   }

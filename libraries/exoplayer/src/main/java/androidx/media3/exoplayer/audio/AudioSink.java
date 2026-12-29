@@ -1024,6 +1024,19 @@ public interface AudioSink {
   }
 
   /**
+   * Returns whether this sink outputs audible local audio (for example, to a platform {@link
+   * AudioTrack} or another local device audio output), rather than consuming audio data without
+   * playing it out locally (for example, for transcoding, mixing, remote streaming, or testing).
+   *
+   * <p>The default implementation returns {@code false}. The return value is expected to remain
+   * constant unless the underlying output changes (for example, via {@link
+   * #setAudioOutputProvider(AudioOutputProvider)}).
+   */
+  default boolean hasAudibleOutput() {
+    return false;
+  }
+
+  /**
    * Sets the playback volume.
    *
    * @param volume Linear output gain to apply to all channels. Should be in the range [0.0, 1.0].

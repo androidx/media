@@ -44,6 +44,7 @@ import androidx.media3.decoder.DecoderException;
 import androidx.media3.decoder.DecoderInputBuffer;
 import androidx.media3.decoder.SimpleDecoder;
 import androidx.media3.decoder.SimpleDecoderOutputBuffer;
+import androidx.media3.exoplayer.Renderer;
 import androidx.media3.exoplayer.RendererConfiguration;
 import androidx.media3.exoplayer.analytics.PlayerId;
 import androidx.media3.exoplayer.drm.DrmSessionEventListener;
@@ -52,6 +53,7 @@ import androidx.media3.exoplayer.source.MediaSource;
 import androidx.media3.exoplayer.upstream.DefaultAllocator;
 import androidx.media3.test.utils.FakeClock;
 import androidx.media3.test.utils.FakeSampleStream;
+import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.collect.ImmutableList;
 import java.nio.ByteBuffer;
@@ -59,6 +61,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import org.jspecify.annotations.Nullable;
 import org.junit.Before;
 import org.junit.Rule;
@@ -1189,6 +1192,42 @@ public class DecoderAudioRendererTest {
         ArgumentCaptor.forClass(AudioSink.AudioSinkConfig.class);
     verify(mockAudioSink).configure(configCaptor.capture());
     assertThat(configCaptor.getValue().originalMimeType).isNull();
+  }
+
+  @Test
+  public void handleMessage_queryAudibleOutputWithAudibleSink_reportsTrue() throws Exception {
+    DecoderAudioRenderer<FakeDecoder> renderer =
+        createAudioRenderer(
+            new DefaultAudioSink.Builder(ApplicationProvider.getApplicationContext()).build());
+    renderer.init(/* index= */ 0, PlayerId.UNSET, Clock.DEFAULT);
+    AtomicReference<@Nullable Boolean> reportedValue = new AtomicReference<>();
+
+    renderer.handleMessage(
+        Renderer.MSG_QUERY_HAS_AUDIBLE_AUDIO_OUTPUT, (Consumer<Boolean>) reportedValue::set);
+    renderer.release();
+
+    assertThat(reportedValue.get()).isTrue();
+  }
+
+  @Test
+  public void handleMessage_queryAudibleOutputWithNonAudibleSink_reportsFalse() throws Exception {
+    AudioSink nonAudibleSink =
+        new ForwardingAudioSink(
+            new DefaultAudioSink.Builder(ApplicationProvider.getApplicationContext()).build()) {
+          @Override
+          public boolean hasAudibleOutput() {
+            return false;
+          }
+        };
+    DecoderAudioRenderer<FakeDecoder> renderer = createAudioRenderer(nonAudibleSink);
+    renderer.init(/* index= */ 0, PlayerId.UNSET, Clock.DEFAULT);
+    AtomicReference<@Nullable Boolean> reportedValue = new AtomicReference<>();
+
+    renderer.handleMessage(
+        Renderer.MSG_QUERY_HAS_AUDIBLE_AUDIO_OUTPUT, (Consumer<Boolean>) reportedValue::set);
+    renderer.release();
+
+    assertThat(reportedValue.get()).isFalse();
   }
 
   private void setupRendererWithFakeClock(FakeClock fakeClock) {

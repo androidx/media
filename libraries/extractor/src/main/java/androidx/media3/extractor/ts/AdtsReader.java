@@ -85,6 +85,8 @@ public final class AdtsReader implements ElementaryStreamReader {
 
   private boolean hasCrc;
   private boolean foundFirstFrame;
+  private int lastAudioSampleEndOffset;
+  private int knownAudioEndOffset;
 
   // Used to verifies sync words
   private int firstFrameVersion;
@@ -101,6 +103,7 @@ public final class AdtsReader implements ElementaryStreamReader {
   private long timeUs;
 
   private @MonotonicNonNull TrackOutput currentOutput;
+  private boolean readingAudioSample;
   private long currentSampleDuration;
 
   /**
@@ -128,6 +131,8 @@ public final class AdtsReader implements ElementaryStreamReader {
     firstFrameSampleRateIndex = C.INDEX_UNSET;
     sampleDurationUs = C.TIME_UNSET;
     timeUs = C.TIME_UNSET;
+    lastAudioSampleEndOffset = C.INDEX_UNSET;
+    knownAudioEndOffset = C.INDEX_UNSET;
     this.exposeId3 = exposeId3;
     this.language = language;
     this.roleFlags = roleFlags;
@@ -143,6 +148,8 @@ public final class AdtsReader implements ElementaryStreamReader {
   @Override
   public void seek() {
     timeUs = C.TIME_UNSET;
+    lastAudioSampleEndOffset = C.INDEX_UNSET;
+    knownAudioEndOffset = C.INDEX_UNSET;
     resetSync();
   }
 
@@ -173,7 +180,21 @@ public final class AdtsReader implements ElementaryStreamReader {
 
   @Override
   public void consume(ParsableByteArray data) throws ParserException {
+    consume(data, /* knownAudioEndOffset= */ C.INDEX_UNSET);
+  }
+
+  /**
+   * Consumes data from the given buffer.
+   *
+   * @param data The buffer to consume from.
+   * @param knownAudioEndOffset The buffer offset immediately after the last known complete audio
+   *     frame, or {@link C#INDEX_UNSET} if unknown or beyond {@code data}.
+   */
+  /* package */ void consume(ParsableByteArray data, int knownAudioEndOffset)
+      throws ParserException {
     assertTracksCreated();
+    lastAudioSampleEndOffset = C.INDEX_UNSET;
+    this.knownAudioEndOffset = knownAudioEndOffset;
     while (data.bytesLeft() > 0) {
       switch (state) {
         case STATE_FINDING_SAMPLE:
@@ -208,6 +229,15 @@ public final class AdtsReader implements ElementaryStreamReader {
    */
   public long getSampleDurationUs() {
     return sampleDurationUs;
+  }
+
+  /**
+   * Returns the buffer offset immediately after the last complete audio frame emitted during the
+   * most recent {@link #consume(ParsableByteArray, int)} call, or {@link C#INDEX_UNSET} if none was
+   * completed.
+   */
+  /* package */ int getLastAudioSampleEndOffset() {
+    return lastAudioSampleEndOffset;
   }
 
   private void resetSync() {
@@ -253,15 +283,21 @@ public final class AdtsReader implements ElementaryStreamReader {
    * Sets the state to STATE_READING_SAMPLE.
    *
    * @param outputToUse TrackOutput object to write the sample to
+   * @param readingAudioSample Whether the sample being read is an audio sample
    * @param currentSampleDuration Duration of the sample to be read
    * @param priorReadBytes Size of prior read bytes
    * @param sampleSize Size of the sample
    */
   private void setReadingSampleState(
-      TrackOutput outputToUse, long currentSampleDuration, int priorReadBytes, int sampleSize) {
+      TrackOutput outputToUse,
+      boolean readingAudioSample,
+      long currentSampleDuration,
+      int priorReadBytes,
+      int sampleSize) {
     state = STATE_READING_SAMPLE;
     bytesRead = priorReadBytes;
     this.currentOutput = outputToUse;
+    this.readingAudioSample = readingAudioSample;
     this.currentSampleDuration = currentSampleDuration;
     this.sampleSize = sampleSize;
   }
@@ -320,6 +356,7 @@ public final class AdtsReader implements ElementaryStreamReader {
           pesBuffer.setPosition(position);
           return;
         default:
+          foundFirstFrame = false;
           if (matchState != MATCH_STATE_START) {
             // If matching fails in a later state, revert to MATCH_STATE_START and
             // check this byte again
@@ -370,9 +407,9 @@ public final class AdtsReader implements ElementaryStreamReader {
    * <ul>
    *   <li>The MPEG version of this frame must match the previously detected version.
    *   <li>The sample rate index of this frame must match the previously detected sample rate index.
-   *   <li>The frame size must be at least 7 bytes
-   *   <li>The bytes following the frame must be either another SYNC word with the same MPEG
-   *       version, or the start of an ID3 header.
+   *   <li>The frame size must be at least 7 bytes (or 9 bytes with a 2-byte CRC).
+   *   <li>The bytes following the frame must be another SYNC word with the same MPEG version, the
+   *       start of an ID3 header, or the known end of audio data.
    * </ul>
    *
    * With the exception of the first check, if there is insufficient data in the buffer then checks
@@ -396,6 +433,7 @@ public final class AdtsReader implements ElementaryStreamReader {
     if (firstFrameVersion != VERSION_UNSET && currentFrameVersion != firstFrameVersion) {
       return false;
     }
+    boolean frameHasCrc = (adtsScratch.data[0] & 0x1) == 0;
 
     // The sample rate index of this frame must match the previously detected sample rate index.
     if (firstFrameSampleRateIndex != C.INDEX_UNSET) {
@@ -411,24 +449,24 @@ public final class AdtsReader implements ElementaryStreamReader {
       pesBuffer.setPosition(syncPositionCandidate + 2);
     }
 
-    // The frame size must be at least 7 bytes.
+    // The frame size must be at least 7 bytes (or 9 bytes with a 2-byte CRC).
     if (!tryRead(pesBuffer, adtsScratch.data, 4)) {
       // Insufficient data for further checks.
       return true;
     }
     adtsScratch.setPosition(14);
     int frameSize = adtsScratch.readBits(13);
-    if (frameSize < 7) {
+    int minFrameSize = frameHasCrc ? 2 + HEADER_SIZE + CRC_SIZE : 2 + HEADER_SIZE;
+    if (frameSize < minFrameSize) {
       return false;
     }
 
-    // The bytes following the frame must be either another SYNC word with the same MPEG version, or
-    // the start of an ID3 header.
+    // The bytes following the frame must be another SYNC word with the same MPEG version, the start
+    // of an ID3 header, or the known end of audio data.
     byte[] data = pesBuffer.getData();
     int dataLimit = pesBuffer.limit();
     int nextSyncPosition = syncPositionCandidate + frameSize;
-    if (nextSyncPosition >= dataLimit) {
-      // Insufficient data for further checks.
+    if (nextSyncPosition >= dataLimit || nextSyncPosition == knownAudioEndOffset) {
       return true;
     }
     if (data[nextSyncPosition] == (byte) 0xFF) {
@@ -477,15 +515,32 @@ public final class AdtsReader implements ElementaryStreamReader {
     id3Output.sampleData(id3HeaderBuffer, ID3_HEADER_SIZE);
     id3HeaderBuffer.setPosition(ID3_SIZE_OFFSET);
     setReadingSampleState(
-        id3Output, 0, ID3_HEADER_SIZE, id3HeaderBuffer.readSynchSafeInt() + ID3_HEADER_SIZE);
+        id3Output,
+        /* readingAudioSample= */ false,
+        /* currentSampleDuration= */ 0,
+        ID3_HEADER_SIZE,
+        id3HeaderBuffer.readSynchSafeInt() + ID3_HEADER_SIZE);
   }
 
   /** Parses the sample header. */
   @RequiresNonNull("output")
   private void parseAdtsHeader() throws ParserException {
-    adtsScratch.setPosition(0);
+    adtsScratch.setPosition(14);
+    int sampleSize = adtsScratch.readBits(13) - 2 /* the sync word */ - HEADER_SIZE;
+    if (hasCrc) {
+      sampleSize -= CRC_SIZE;
+    }
+    if (sampleSize < 0) {
+      if (!hasOutputFormat) {
+        firstFrameVersion = VERSION_UNSET;
+        firstFrameSampleRateIndex = C.INDEX_UNSET;
+      }
+      resetSync();
+      return;
+    }
 
     if (!hasOutputFormat) {
+      adtsScratch.setPosition(0);
       int audioObjectType = adtsScratch.readBits(2) + 1;
       if (audioObjectType != 2) {
         // The stream indicates AAC-Main (1), AAC-SSR (3) or AAC-LTP (4). When the stream indicates
@@ -525,17 +580,14 @@ public final class AdtsReader implements ElementaryStreamReader {
       sampleDurationUs = (C.MICROS_PER_SECOND * 1024) / format.sampleRate;
       output.format(format);
       hasOutputFormat = true;
-    } else {
-      adtsScratch.skipBits(10);
     }
 
-    adtsScratch.skipBits(4);
-    int sampleSize = adtsScratch.readBits(13) - 2 /* the sync word */ - HEADER_SIZE;
-    if (hasCrc) {
-      sampleSize -= CRC_SIZE;
-    }
-
-    setReadingSampleState(output, sampleDurationUs, 0, sampleSize);
+    setReadingSampleState(
+        output,
+        /* readingAudioSample= */ true,
+        sampleDurationUs,
+        /* priorReadBytes= */ 0,
+        sampleSize);
   }
 
   /** Reads the rest of the sample */
@@ -548,6 +600,9 @@ public final class AdtsReader implements ElementaryStreamReader {
       // packetStarted method must be called before reading samples.
       checkState(timeUs != C.TIME_UNSET);
       currentOutput.sampleMetadata(timeUs, C.BUFFER_FLAG_KEY_FRAME, sampleSize, 0, null);
+      if (readingAudioSample) {
+        lastAudioSampleEndOffset = data.getPosition();
+      }
       timeUs += currentSampleDuration;
       setFindingSampleState();
     }

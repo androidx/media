@@ -31,6 +31,7 @@ import androidx.media3.transformer.CompositionPlayer
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.errorprone.annotations.CanIgnoreReturnValue
 import java.io.IOException
+import java.util.concurrent.TimeoutException
 import kotlin.math.max
 import kotlin.math.roundToLong
 import kotlin.time.Duration
@@ -51,7 +52,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.guava.await
 import kotlinx.coroutines.guava.future
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 
 private val DEFAULT_TIMEOUT = if (isRunningOnEmulator()) 30.seconds else 10.seconds
 
@@ -67,6 +68,7 @@ private val DEFAULT_TIMEOUT = if (isRunningOnEmulator()) 30.seconds else 10.seco
  *   [AnalyticsListener.onAudioCodecError]) cause an exception to be thrown immediately.
  * @param timeout The max time to wait for, or `null` to use a default timeout of 10 seconds.
  * @throws IllegalStateException if not called on the player's application looper thread.
+ * @throws TimeoutException if [timeout] expires before the player enters [targetState].
  */
 @UnstableApi
 suspend fun Player.awaitPlaybackState(
@@ -108,6 +110,8 @@ suspend fun Player.awaitPlaybackState(
  *   [AnalyticsListener.onAudioCodecError]) cause an exception to be thrown immediately.
  * @param timeout The max time to wait for, or `null` to use a default timeout of 10 seconds.
  * @throws IllegalStateException if not called on the player's application looper thread.
+ * @throws TimeoutException if [timeout] expires before [Player.isPlaying] matches
+ *   [targetIsPlaying].
  */
 @UnstableApi
 suspend fun Player.awaitIsPlaying(
@@ -148,6 +152,7 @@ suspend fun Player.awaitIsPlaying(
  *   [AnalyticsListener.onAudioCodecError]) cause an exception to be thrown immediately.
  * @param timeout The max time to wait for, or `null` to use a default timeout of 10 seconds.
  * @throws IllegalStateException if not called on the player's application looper thread.
+ * @throws TimeoutException if [timeout] expires before the first frame is rendered.
  */
 @UnstableApi
 suspend fun Player.awaitFirstFrameRendered(
@@ -187,6 +192,8 @@ suspend fun Player.awaitFirstFrameRendered(
  *   [AnalyticsListener.onAudioCodecError]) cause an exception to be thrown immediately.
  * @param timeout The max time to wait for, or `null` to use a default timeout of 10 seconds.
  * @throws IllegalStateException if not called on the player's application looper thread.
+ * @throws TimeoutException if [timeout] expires before the content position reaches
+ *   [targetPositionMs].
  */
 @UnstableApi
 suspend fun Player.awaitContentPositionAtLeast(
@@ -293,6 +300,7 @@ suspend fun Player.awaitContentPositionAtLeast(
  *   [AnalyticsListener.onAudioCodecError]) cause an exception to be thrown immediately.
  * @param timeout The max time to wait for, or `null` to use a default timeout of 10 seconds.
  * @param block The suspending computation to execute within the supervision scope.
+ * @throws TimeoutException if [timeout] expires before [block] completes.
  */
 @UnstableApi
 suspend fun <T> Player.awaitSupervised(
@@ -317,8 +325,11 @@ suspend fun <T> Player.awaitSupervised(
         result.completeExceptionally(t)
       }
     }
+    val effectiveTimeout = timeout ?: DEFAULT_TIMEOUT
     try {
-      withTimeout(timeout ?: DEFAULT_TIMEOUT) { result.await() }
+      withTimeoutOrNull(effectiveTimeout) { result.join() }
+        ?: throw TimeoutException("Timed out after $effectiveTimeout")
+      result.await()
     } finally {
       removeListener(errorListener)
       maybeRemoveAnalyticsListener(analyticsListener)
@@ -351,8 +362,8 @@ private constructor(
     PlayerFence(player, failOnNonFatalErrors = false, timeout)
 
   /**
-   * Returns a new instance that will fail the future if the condition is not met within the
-   * specified timeout.
+   * Returns a new instance that will fail the future with a [TimeoutException] if the condition is
+   * not met within the specified timeout.
    */
   fun withTimeoutMs(timeoutMs: Long): PlayerFence =
     PlayerFence(player, failOnNonFatalErrors, timeout = timeoutMs.milliseconds)
@@ -430,9 +441,9 @@ private constructor(
     /**
      * Entry point for Java callers to get a [ListenableFuture] for a [Player] condition.
      *
-     * * Futures returned from the returned `PlayerFence` will fail after a default timeout (10
-     *   seconds, or 30 seconds if running on an emulator). This can be customized using
-     *   [PlayerFence.withTimeoutMs].
+     * * Futures returned from the returned `PlayerFence` will fail with a [TimeoutException] after
+     *   a default timeout (10 seconds, or 30 seconds if running on an emulator). This can be
+     *   customized using [PlayerFence.withTimeoutMs].
      * * Futures returned from the returned `PlayerFence` will fail immediately when the [Player]
      *   encounters a non-fatal error (such as [AnalyticsListener.onAudioCodecError]). This can be
      *   customized using [PlayerFence.ignoringNonFatalErrors].

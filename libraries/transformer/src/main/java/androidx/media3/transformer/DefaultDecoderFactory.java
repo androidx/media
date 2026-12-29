@@ -18,12 +18,14 @@ package androidx.media3.transformer;
 
 import static android.os.Build.VERSION.SDK_INT;
 import static androidx.media3.common.util.MediaFormatUtil.createMediaFormatFromFormat;
+import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static java.lang.Math.max;
 
 import android.annotation.SuppressLint;
 import android.content.Context;
 import android.graphics.ImageFormat;
+import android.media.ImageReader;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo.CodecCapabilities;
 import android.media.MediaCodecInfo.CodecProfileLevel;
@@ -42,11 +44,14 @@ import androidx.media3.common.util.CodecSpecificDataUtil;
 import androidx.media3.common.util.Log;
 import androidx.media3.common.util.MediaFormatUtil;
 import androidx.media3.common.util.UnstableApi;
+import androidx.media3.common.util.Util;
 import androidx.media3.exoplayer.mediacodec.MediaCodecInfo;
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector;
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil;
 import com.google.common.base.Ascii;
+import com.google.common.base.Strings;
 import com.google.common.collect.ImmutableList;
+import com.google.common.primitives.Ints;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.util.ArrayList;
 import java.util.List;
@@ -61,6 +66,9 @@ import org.jspecify.annotations.Nullable;
 public final class DefaultDecoderFactory implements Codec.DecoderFactory {
 
   private static final String TAG = "DefaultDecoderFactory";
+
+  /* package */ static final String KEY_EXYNOS_COMPRESSED_COLOR_FORMAT =
+      "vendor.sec-ext-dec-compressed-color-format.value";
 
   /** Listener for decoder factory events. */
   public interface Listener {
@@ -209,10 +217,15 @@ public final class DefaultDecoderFactory implements Codec.DecoderFactory {
   /**
    * {@inheritDoc}
    *
-   * <p>{@link Format#pixelFormat} is normally {@link Format#NO_VALUE} for encoded video; if the
-   * caller sets it to {@link ImageFormat#YUV_420_888} (for example, when {@code outputSurface} is a
-   * {@link ImageFormat#YUV_420_888} {@link android.media.ImageReader} surface), this method
-   * configures the decoder with {@link CodecCapabilities#COLOR_FormatYUV420Flexible}.
+   * <p>{@link Format#pixelFormat} must be one of:
+   *
+   * <ul>
+   *   <li>{@link Format#NO_VALUE}: Default for encoded video.
+   *   <li>{@link ImageFormat#PRIVATE}: Used for most video decoding to an {@link ImageReader}
+   *       surface. Samsung Bandwidth Compression (SBWC) is disabled on selected Samsung devices.
+   *   <li>{@link ImageFormat#YUV_420_888}: Configures {@link
+   *       CodecCapabilities#COLOR_FormatYUV420Flexible}.
+   * </ul>
    */
   @SuppressLint("InlinedApi")
   @Override
@@ -222,6 +235,12 @@ public final class DefaultDecoderFactory implements Codec.DecoderFactory {
       boolean requestSdrToneMapping,
       @Nullable LogSessionId logSessionId)
       throws ExportException {
+    checkArgument(
+        format.pixelFormat == Format.NO_VALUE
+            || format.pixelFormat == ImageFormat.PRIVATE
+            || format.pixelFormat == ImageFormat.YUV_420_888,
+        "Unsupported pixelFormat: %s",
+        format.pixelFormat);
     if (ColorInfo.isTransferHdr(format.colorInfo)) {
       if (requestSdrToneMapping
           && (SDK_INT < 31
@@ -357,6 +376,16 @@ public final class DefaultDecoderFactory implements Codec.DecoderFactory {
           mediaFormat.removeKey(MediaFormat.KEY_COLOR_TRANSFER_REQUEST);
         }
       }
+      if (SDK_INT >= 29 && outputSurface != null && format.pixelFormat == ImageFormat.PRIVATE) {
+        if (shouldDisableExynosSbwc(decoderInfo.name)) {
+          // Disable SBWC (Samsung Bandwidth Compression) so Exynos C2 decoders output uncompressed
+          // NV12/P010 HardwareBuffers that the GPU can sample directly without blocking on format
+          // conversion.
+          mediaFormat.setInteger(KEY_EXYNOS_COMPRESSED_COLOR_FORMAT, 0);
+        } else {
+          mediaFormat.removeKey(KEY_EXYNOS_COMPRESSED_COLOR_FORMAT);
+        }
+      }
       if (shouldConfigureOperatingRate) {
         configureOperatingRate(
             mediaFormat, decoderInfo.getMaxSupportedFrameRate(format.width, format.height));
@@ -445,6 +474,25 @@ public final class DefaultDecoderFactory implements Codec.DecoderFactory {
     // KEY_PRIORITY. See b/358519863.
     return SDK_INT >= 31
         && (Build.SOC_MODEL.equals("s5e8835") || Build.SOC_MODEL.equals("SA8155P"));
+  }
+
+  /**
+   * Returns whether Samsung Bandwidth Compression (SBWC) should be disabled when decoding into an
+   * {@link ImageFormat#PRIVATE} {@link ImageReader} surface.
+   */
+  /* package */ static boolean shouldDisableExynosSbwc(String decoderName) {
+    if (SDK_INT < 29 || !decoderName.startsWith("c2.exynos.")) {
+      return false;
+    }
+    // Check ro.vendor.api_level rather than SDK_INT: under vendor freeze, OS upgrades to
+    // Android 16 (SDK_INT 36) keep the older SoC's GPU and Codec2 HAL. Android 16 uses vendor API
+    // level 202504 (Android 15 uses 202404; earlier releases use their SDK level).
+    @Nullable Integer vendorApiLevel =
+        Ints.tryParse(Strings.nullToEmpty(Util.getSystemProperty("ro.vendor.api_level")));
+    if (vendorApiLevel != null && vendorApiLevel > 0) {
+      return vendorApiLevel < 202504;
+    }
+    return SDK_INT < 36;
   }
 
   private static boolean deviceNeedsDisable8kWorkaround(Format format) {

@@ -36,7 +36,6 @@ buildscript {
 plugins {
   alias(libs.plugins.android.application) apply false
   alias(libs.plugins.android.library) apply false
-  alias(libs.plugins.kotlin.android) apply false
   id("media3.android-application") apply false
   id("media3.android-library") apply false
   alias(libs.plugins.kotlin.compose.compiler) apply false
@@ -62,7 +61,6 @@ allprojects {
       }
     layout.buildDirectory.set(File(externalBuildDirFile, project.name))
   }
-  group = "androidx.media3"
 }
 
 tasks.register("printReleaseArtifactIds") {

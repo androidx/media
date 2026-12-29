@@ -42,6 +42,7 @@ import android.net.http.UrlResponseInfo;
 import android.os.ConditionVariable;
 import android.os.SystemClock;
 import androidx.media3.common.C;
+import androidx.media3.common.PlaybackException;
 import androidx.media3.common.util.Util;
 import androidx.media3.datasource.HttpDataSource.HttpDataSourceException;
 import androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException;
@@ -565,8 +566,9 @@ public final class HttpEngineDataSourceTest {
 
   @Test
   public void secondRequestNoContentLength() throws HttpDataSourceException {
-    mockResponseStartSuccess();
     testResponseHeader.put("Content-Length", Long.toString(1L));
+    testUrlResponseInfo = createUrlResponseInfo(/* statusCode= */ 200);
+    mockResponseStartSuccess();
     mockReadSuccess(0, 16);
 
     // First request.
@@ -576,6 +578,7 @@ public final class HttpEngineDataSourceTest {
     dataSourceUnderTest.close();
 
     testResponseHeader.remove("Content-Length");
+    testUrlResponseInfo = createUrlResponseInfo(/* statusCode= */ 200);
     mockReadSuccess(0, 16);
 
     // Second request.
@@ -771,6 +774,7 @@ public final class HttpEngineDataSourceTest {
   }
 
   @Test
+  @SuppressWarnings("deprecation") // Tests deprecated read(ByteBuffer) method.
   public void requestReadByteBufferTwice() throws HttpDataSourceException {
     mockResponseStartSuccess();
     mockReadSuccess(0, 16);
@@ -797,6 +801,7 @@ public final class HttpEngineDataSourceTest {
   }
 
   @Test
+  @SuppressWarnings("deprecation") // Tests deprecated read(ByteBuffer) method.
   public void requestIntermixRead() throws HttpDataSourceException {
     mockResponseStartSuccess();
     // Chunking reads into parts 6, 7, 8, 9.
@@ -839,9 +844,11 @@ public final class HttpEngineDataSourceTest {
   }
 
   @Test
+  @SuppressWarnings("deprecation") // Tests deprecated read(ByteBuffer) method.
   public void secondRequestNoContentLengthReadByteBuffer() throws HttpDataSourceException {
-    mockResponseStartSuccess();
     testResponseHeader.put("Content-Length", Long.toString(1L));
+    testUrlResponseInfo = createUrlResponseInfo(/* statusCode= */ 200);
+    mockResponseStartSuccess();
     mockReadSuccess(0, 16);
 
     // First request.
@@ -851,6 +858,7 @@ public final class HttpEngineDataSourceTest {
     dataSourceUnderTest.close();
 
     testResponseHeader.remove("Content-Length");
+    testUrlResponseInfo = createUrlResponseInfo(/* statusCode= */ 200);
     mockReadSuccess(0, 16);
 
     // Second request.
@@ -868,6 +876,7 @@ public final class HttpEngineDataSourceTest {
   }
 
   @Test
+  @SuppressWarnings("deprecation") // Tests deprecated read(ByteBuffer) method.
   public void rangeRequestWith206ResponseReadByteBuffer() throws HttpDataSourceException {
     mockResponseStartSuccess();
     mockReadSuccess(1000, 5000);
@@ -887,6 +896,7 @@ public final class HttpEngineDataSourceTest {
   }
 
   @Test
+  @SuppressWarnings("deprecation") // Tests deprecated read(ByteBuffer) method.
   public void rangeRequestWith200ResponseReadByteBuffer() throws HttpDataSourceException {
     // Tests for skipping bytes.
     mockResponseStartSuccess();
@@ -907,6 +917,7 @@ public final class HttpEngineDataSourceTest {
   }
 
   @Test
+  @SuppressWarnings("deprecation") // Tests deprecated read(ByteBuffer) method.
   public void readByteBufferWithUnsetLength() throws HttpDataSourceException {
     testResponseHeader.remove("Content-Length");
     mockResponseStartSuccess();
@@ -925,6 +936,7 @@ public final class HttpEngineDataSourceTest {
   }
 
   @Test
+  @SuppressWarnings("deprecation") // Tests deprecated read(ByteBuffer) method.
   public void readByteBufferReturnsWhatItCan() throws HttpDataSourceException {
     mockResponseStartSuccess();
     mockReadSuccess(0, 16);
@@ -941,6 +953,7 @@ public final class HttpEngineDataSourceTest {
   }
 
   @Test
+  @SuppressWarnings("deprecation") // Tests deprecated read(ByteBuffer) method.
   public void overreadByteBuffer() throws HttpDataSourceException {
     testDataSpec = new DataSpec(Uri.parse(TEST_URL), 0, 16);
     testResponseHeader.put("Content-Length", Long.toString(16L));
@@ -997,6 +1010,7 @@ public final class HttpEngineDataSourceTest {
   }
 
   @Test
+  @SuppressWarnings("deprecation") // Tests deprecated read(ByteBuffer) method.
   public void closedMeansClosedReadByteBuffer() throws HttpDataSourceException {
     mockResponseStartSuccess();
     mockReadSuccess(0, 16);
@@ -1392,6 +1406,7 @@ public final class HttpEngineDataSourceTest {
   }
 
   @Test
+  @SuppressWarnings("deprecation") // Tests deprecated read(ByteBuffer) method.
   public void readByteBufferFailure() throws HttpDataSourceException {
     mockResponseStartSuccess();
     mockReadFailure();
@@ -1407,6 +1422,7 @@ public final class HttpEngineDataSourceTest {
   }
 
   @Test
+  @SuppressWarnings("deprecation") // Tests deprecated read(ByteBuffer) method.
   public void readNonDirectedByteBufferFailure() throws HttpDataSourceException {
     mockResponseStartSuccess();
     mockReadFailure();
@@ -1453,6 +1469,7 @@ public final class HttpEngineDataSourceTest {
   }
 
   @Test
+  @SuppressWarnings("deprecation") // Tests deprecated read(ByteBuffer) method.
   public void readByteBufferInterrupted() throws HttpDataSourceException, InterruptedException {
     mockResponseStartSuccess();
     dataSourceUnderTest.open(testDataSpec);
@@ -1554,22 +1571,7 @@ public final class HttpEngineDataSourceTest {
 
   @Test
   public void open_reusedRedirectWithSetCookie_forwardsCookieAndUpdatesCache() throws Exception {
-    List<Map<String, String>> capturedHeaders = new ArrayList<>();
-    when(mockHttpEngine.newUrlRequestBuilder(anyString(), any(), any()))
-        .thenAnswer(invocation -> {
-          Map<String, String> headers = new HashMap<>();
-          capturedHeaders.add(headers);
-          UrlRequest.Builder builder = mock(UrlRequest.Builder.class);
-          when(builder.setPriority(anyInt())).thenReturn(builder);
-          when(builder.setDirectExecutorAllowed(anyBoolean())).thenReturn(builder);
-          when(builder.addHeader(anyString(), anyString()))
-              .thenAnswer(headerInvocation -> {
-                headers.put(headerInvocation.getArgument(0), headerInvocation.getArgument(1));
-                return builder;
-              });
-          when(builder.build()).thenReturn(mockUrlRequest);
-          return builder;
-        });
+    List<Map<String, String>> capturedHeaders = mockCapturingUrlRequestBuilder();
     dataSourceUnderTest =
         (HttpEngineDataSource)
             new HttpEngineDataSource.Factory(mockHttpEngine, executorService)
@@ -1685,6 +1687,7 @@ public final class HttpEngineDataSourceTest {
   }
 
   @Test
+  @SuppressWarnings("deprecation") // Tests deprecated read(ByteBuffer) method.
   public void read_byteBufferReusedFailAfterBytes_preservesCache() throws Exception {
     dataSourceUnderTest = createReuseRedirectedUriDataSource();
     String redirectedUrl = "http://cdn.example.com/redirected";
@@ -1710,6 +1713,7 @@ public final class HttpEngineDataSourceTest {
   }
 
   @Test
+  @SuppressWarnings("deprecation") // Tests deprecated read(ByteBuffer) method.
   public void read_byteBufferReusedFailAtZeroBytes_clearsCache() throws Exception {
     dataSourceUnderTest = createReuseRedirectedUriDataSource();
     String redirectedUrl = "http://cdn.example.com/redirected";
@@ -1734,7 +1738,219 @@ public final class HttpEngineDataSourceTest {
     assertRequestedUrls(TEST_URL, redirectedUrl, TEST_URL);
   }
 
+  @Test
+  public void open_permanentThenTemporaryRedirect_reusesPermanentPrefix() throws Exception {
+    String permanentUrl = "http://cdn.example.com/permanent";
+    String temp1Url = "http://cdn.example.com/temp1";
+    String temp2Url = "http://cdn.example.com/temp2";
+    String temp3Url = "http://cdn.example.com/temp3";
+    mockStartActions(
+        () ->
+            dataSourceUnderTest
+                .getCurrentUrlRequestCallback()
+                .onRedirectReceived(mockUrlRequest, createUrlResponseInfo(301), permanentUrl),
+        () ->
+            dataSourceUnderTest
+                .getCurrentUrlRequestCallback()
+                .onRedirectReceived(
+                    mockUrlRequest, createUrlResponseInfoWithUrl(permanentUrl, 302), temp2Url),
+        () ->
+            dataSourceUnderTest
+                .getCurrentUrlRequestCallback()
+                .onRedirectReceived(
+                    mockUrlRequest, createUrlResponseInfoWithUrl(permanentUrl, 302), temp3Url));
+    mockFollowRedirectActions(
+        () ->
+            dataSourceUnderTest
+                .getCurrentUrlRequestCallback()
+                .onRedirectReceived(
+                    mockUrlRequest, createUrlResponseInfoWithUrl(permanentUrl, 302), temp1Url),
+        onResponseStartedAction(temp1Url),
+        onResponseStartedAction(temp2Url),
+        onResponseStartedAction(temp3Url));
+
+    dataSourceUnderTest.open(testDataSpec);
+    dataSourceUnderTest.close();
+    dataSourceUnderTest.open(testDataSpec);
+    Uri secondUri = dataSourceUnderTest.getUri();
+    dataSourceUnderTest.close();
+    dataSourceUnderTest.open(testDataSpec);
+    Uri thirdUri = dataSourceUnderTest.getUri();
+    dataSourceUnderTest.close();
+
+    assertThat(secondUri).isEqualTo(Uri.parse(temp2Url));
+    assertThat(thirdUri).isEqualTo(Uri.parse(temp3Url));
+    assertRequestedUrls(TEST_URL, permanentUrl, permanentUrl);
+  }
+
+  @Test
+  public void open_permanentRedirectWithSetCookie_stopsBeforeCookieHop() throws Exception {
+    List<Map<String, String>> capturedHeaders = mockCapturingUrlRequestBuilder();
+    dataSourceUnderTest =
+        (HttpEngineDataSource)
+            new HttpEngineDataSource.Factory(mockHttpEngine, executorService)
+                .setConnectionTimeoutMs(TEST_CONNECT_TIMEOUT_MS)
+                .setReadTimeoutMs(TEST_READ_TIMEOUT_MS)
+                .setHandleSetCookieRequests(true)
+                .createDataSource();
+    String perm1Url = "https://cdn.example.com/perm1";
+    String perm2Url = "https://cdn.example.com/perm2";
+    String perm3Url = "https://cdn.example.com/perm3";
+    mockStartActions(
+        () ->
+            dataSourceUnderTest
+                .getCurrentUrlRequestCallback()
+                .onRedirectReceived(mockUrlRequest, createUrlResponseInfo(301), perm1Url),
+        () -> {
+          testResponseHeader.remove("Set-Cookie");
+          dataSourceUnderTest
+              .getCurrentUrlRequestCallback()
+              .onRedirectReceived(
+                  mockUrlRequest, createUrlResponseInfoWithUrl(perm2Url, 301), perm3Url);
+        },
+        () -> {
+          testResponseHeader.put("Set-Cookie", "session=fresh; Path=/");
+          dataSourceUnderTest
+              .getCurrentUrlRequestCallback()
+              .onRedirectReceived(
+                  mockUrlRequest, createUrlResponseInfoWithUrl(perm1Url, 301), perm2Url);
+        },
+        () -> {
+          testResponseHeader.remove("Set-Cookie");
+          dataSourceUnderTest
+              .getCurrentUrlRequestCallback()
+              .onRedirectReceived(
+                  mockUrlRequest, createUrlResponseInfoWithUrl(perm2Url, 301), perm3Url);
+        });
+    mockFollowRedirectActions(
+        () -> {
+          testResponseHeader.put("Set-Cookie", "session=fresh; Path=/");
+          dataSourceUnderTest
+              .getCurrentUrlRequestCallback()
+              .onRedirectReceived(
+                  mockUrlRequest, createUrlResponseInfoWithUrl(perm1Url, 301), perm2Url);
+        },
+        onResponseStartedAction(perm3Url),
+        onResponseStartedAction(perm3Url));
+    DataSpec specWithHeaders =
+        new DataSpec.Builder()
+            .setUri(TEST_URL)
+            .setHttpRequestHeaders(ImmutableMap.of("X-Custom", "keep"))
+            .build();
+
+    dataSourceUnderTest.open(specWithHeaders);
+    dataSourceUnderTest.close();
+    dataSourceUnderTest.open(specWithHeaders);
+    Uri resolvedUri = dataSourceUnderTest.getUri();
+    dataSourceUnderTest.close();
+
+    assertThat(resolvedUri).isEqualTo(Uri.parse(perm3Url));
+    assertThat(capturedHeaders).hasSize(4);
+    assertThat(capturedHeaders.get(1)).containsEntry("Cookie", "session=fresh;");
+    assertThat(capturedHeaders.get(1)).containsEntry("X-Custom", "keep");
+    assertThat(capturedHeaders.get(3)).containsEntry("Cookie", "session=fresh;");
+    assertThat(capturedHeaders.get(3)).containsEntry("X-Custom", "keep");
+    verify(mockUrlRequest, times(3)).followRedirect();
+    assertRequestedUrls(TEST_URL, perm2Url, perm1Url, perm2Url);
+  }
+
+  @Test
+  public void open_readFailureDuringSkip_throwsOpenException() {
+    mockResponseStartSuccess();
+    mockReadFailure();
+    testUrlResponseInfo = createUrlResponseInfo(/* statusCode= */ 200);
+    testDataSpec = new DataSpec(Uri.parse(TEST_URL), /* position= */ 1000, /* length= */ 5000);
+
+    HttpEngineDataSource.OpenException exception =
+        assertThrows(
+            HttpEngineDataSource.OpenException.class, () -> dataSourceUnderTest.open(testDataSpec));
+
+    assertThat(exception.type).isEqualTo(HttpDataSourceException.TYPE_OPEN);
+    assertThat(exception.reason)
+        .isEqualTo(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED);
+    assertThat(exception.httpEngineConnectionStatus).isEqualTo(UrlRequest.Status.READING_RESPONSE);
+    assertThat(exception).hasCauseThat().isInstanceOf(NetworkException.class);
+  }
+
+  @Test
+  public void open_readTimeoutDuringSkip_throwsOpenExceptionWithTimeoutReason() {
+    dataSourceUnderTest =
+        (HttpEngineDataSource)
+            new HttpEngineDataSource.Factory(mockHttpEngine, executorService)
+                .setConnectionTimeoutMs(TEST_CONNECT_TIMEOUT_MS)
+                .setReadTimeoutMs(0)
+                .createDataSource();
+    mockResponseStartSuccess();
+    testUrlResponseInfo = createUrlResponseInfo(/* statusCode= */ 200);
+    testDataSpec = new DataSpec(Uri.parse(TEST_URL), /* position= */ 1000, /* length= */ 5000);
+
+    HttpEngineDataSource.OpenException exception =
+        assertThrows(
+            HttpEngineDataSource.OpenException.class, () -> dataSourceUnderTest.open(testDataSpec));
+
+    assertThat(exception.type).isEqualTo(HttpDataSourceException.TYPE_OPEN);
+    assertThat(exception.reason)
+        .isEqualTo(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT);
+    assertThat(exception.httpEngineConnectionStatus).isEqualTo(UrlRequest.Status.READING_RESPONSE);
+    assertThat(exception).hasCauseThat().isInstanceOf(SocketTimeoutException.class);
+  }
+
+  @Test
+  public void open_interruptedDuringSkip_throwsOpenException() {
+    mockResponseStartSuccess();
+    doAnswer(invocation -> {
+          ByteBuffer inputBuffer = (ByteBuffer) invocation.getArguments()[0];
+          inputBuffer.put(buildTestDataBuffer(/* position= */ 0, /* length= */ 100));
+          Thread.currentThread().interrupt();
+          dataSourceUnderTest
+              .getCurrentUrlRequestCallback()
+              .onReadCompleted(mockUrlRequest, testUrlResponseInfo, inputBuffer);
+          return null;
+        })
+        .when(mockUrlRequest)
+        .read(any(ByteBuffer.class));
+    testUrlResponseInfo = createUrlResponseInfo(/* statusCode= */ 200);
+    testDataSpec = new DataSpec(Uri.parse(TEST_URL), /* position= */ 1000, /* length= */ 5000);
+
+    HttpEngineDataSource.OpenException exception;
+    boolean wasInterrupted;
+    try {
+      exception =
+          assertThrows(
+              HttpEngineDataSource.OpenException.class,
+              () -> dataSourceUnderTest.open(testDataSpec));
+    } finally {
+      wasInterrupted = Thread.interrupted();
+    }
+
+    assertThat(wasInterrupted).isTrue();
+    assertThat(exception.type).isEqualTo(HttpDataSourceException.TYPE_OPEN);
+    assertThat(exception.reason).isEqualTo(PlaybackException.ERROR_CODE_FAILED_RUNTIME_CHECK);
+    assertThat(exception.httpEngineConnectionStatus).isEqualTo(UrlRequest.Status.READING_RESPONSE);
+    assertThat(exception).hasCauseThat().isInstanceOf(InterruptedIOException.class);
+  }
+
   // Helper methods.
+
+  private List<Map<String, String>> mockCapturingUrlRequestBuilder() {
+    List<Map<String, String>> capturedHeaders = new ArrayList<>();
+    when(mockHttpEngine.newUrlRequestBuilder(anyString(), any(), any()))
+        .thenAnswer(invocation -> {
+          Map<String, String> headers = new HashMap<>();
+          capturedHeaders.add(headers);
+          UrlRequest.Builder builder = mock(UrlRequest.Builder.class);
+          when(builder.setPriority(anyInt())).thenReturn(builder);
+          when(builder.setDirectExecutorAllowed(anyBoolean())).thenReturn(builder);
+          when(builder.addHeader(anyString(), anyString()))
+              .thenAnswer(headerInvocation -> {
+                headers.put(headerInvocation.getArgument(0), headerInvocation.getArgument(1));
+                return builder;
+              });
+          when(builder.build()).thenReturn(mockUrlRequest);
+          return builder;
+        });
+    return capturedHeaders;
+  }
 
   private void mockStatusResponse() {
     doAnswer(invocation -> {
@@ -1975,6 +2191,16 @@ public final class HttpEngineDataSourceTest {
         })
         .when(mockUrlRequest)
         .start();
+  }
+
+  private void mockFollowRedirectActions(Runnable... actions) {
+    Queue<Runnable> actionQueue = new ArrayDeque<>(Arrays.asList(actions));
+    doAnswer(invocation -> {
+          actionQueue.remove().run();
+          return null;
+        })
+        .when(mockUrlRequest)
+        .followRedirect();
   }
 
   private void mockReadBytesThenFail(int bytesBeforeFailure) {

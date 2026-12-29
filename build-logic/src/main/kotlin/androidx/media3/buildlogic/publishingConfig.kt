@@ -31,44 +31,45 @@ internal fun Project.configurePublishing(
   libs: VersionCatalog,
   moduleInfo: Media3Module,
 ) {
+  if (gradle.parent != null) {
+    return
+  }
+
   apply(plugin = "maven-publish")
   android.publishing { singleVariant("release") { withSourcesJar() } }
 
   afterEvaluate {
-    // Check if this is the root standalone build
-    if (gradle.parent == null) {
-      configure<PublishingExtension> {
-        repositories {
-          maven {
-            val mavenRepo = findProperty("mavenRepo") as String?
-            url = uri(mavenRepo ?: layout.buildDirectory.dir("repo").get())
-          }
+    configure<PublishingExtension> {
+      repositories {
+        maven {
+          val mavenRepo = findProperty("mavenRepo") as String?
+          url = uri(mavenRepo ?: layout.buildDirectory.dir("repo").get())
         }
+      }
 
-        publications {
-          register<MavenPublication>("release") {
-            from(components["release"])
-            groupId = "androidx.media3"
-            artifactId = moduleInfo.artifactId!!
-            version = libs.findVersion("releaseVersion").get().requiredVersion
+      publications {
+        register<MavenPublication>("release") {
+          from(components["release"])
+          groupId = "androidx.media3"
+          artifactId = moduleInfo.artifactId!!
+          version = libs.findVersion("releaseVersion").get().requiredVersion
 
-            pom {
-              name.set(moduleInfo.name!!)
+          pom {
+            name.set(moduleInfo.name!!)
 
-              licenses {
-                license {
-                  name.set("The Apache Software License, Version 2.0")
-                  url.set("http://www.apache.org/licenses/LICENSE-2.0.txt")
-                  distribution.set("repo")
-                }
+            licenses {
+              license {
+                name.set("The Apache Software License, Version 2.0")
+                url.set("http://www.apache.org/licenses/LICENSE-2.0.txt")
+                distribution.set("repo")
               }
-              developers { developer { name.set("The Android Open Source Project") } }
-              scm {
-                connection.set("scm:git:https://github.com/androidx/media.git")
-                url.set("https://github.com/androidx/media")
-              }
-              withXml { addMissingAarTypeToXml(this) }
             }
+            developers { developer { name.set("The Android Open Source Project") } }
+            scm {
+              connection.set("scm:git:https://github.com/androidx/media.git")
+              url.set("https://github.com/androidx/media")
+            }
+            withXml { addMissingAarTypeToXml(this) }
           }
         }
       }

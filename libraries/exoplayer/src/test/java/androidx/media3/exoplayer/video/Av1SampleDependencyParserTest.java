@@ -234,4 +234,39 @@ public class Av1SampleDependencyParserTest {
 
     assertThat(sampleLimitAfterSkippingNonReferenceFrame).isEqualTo(frameHeader.length);
   }
+
+  @Test
+  public void sampleLimitAfterSkippingNonReferenceFrame_malformedLeb128ObuSize_returnsFullSample() {
+    // Valid temporal delimiter followed by an OBU with a 5-byte LEB128 size > 0xFFFF_FFFFL.
+    ByteBuffer sample =
+        ByteBuffer.wrap(createByteArray(0x12, 0x00, 0x12, 0x80, 0x80, 0x80, 0x80, 0x10));
+    Av1SampleDependencyParser av1SampleDependencyParser = new Av1SampleDependencyParser();
+
+    int sampleLimit =
+        av1SampleDependencyParser.sampleLimitAfterSkippingNonReferenceFrame(
+            sample, /* skipFrameHeaders= */ true);
+
+    assertThat(sampleLimit).isEqualTo(sample.limit());
+  }
+
+  @Test
+  public void
+      sampleLimitAfterSkippingNonReferenceFrame_malformedDelayedKeyframe_clearsSequenceHeader() {
+    Av1SampleDependencyParser av1SampleDependencyParser = new Av1SampleDependencyParser();
+    av1SampleDependencyParser.queueInputBuffer(ByteBuffer.wrap(sequenceHeader));
+    int initialLimit =
+        av1SampleDependencyParser.sampleLimitAfterSkippingNonReferenceFrame(
+            ByteBuffer.wrap(notDependedOnFrame), /* skipFrameHeaders= */ true);
+    ByteBuffer malformedKeyframe =
+        ByteBuffer.wrap(createByteArray(0x12, 0x80, 0x80, 0x80, 0x80, 0x10));
+    ByteBuffer nextFrame = ByteBuffer.wrap(notDependedOnFrame);
+
+    av1SampleDependencyParser.queueInputBuffer(malformedKeyframe);
+    int sampleLimit =
+        av1SampleDependencyParser.sampleLimitAfterSkippingNonReferenceFrame(
+            nextFrame, /* skipFrameHeaders= */ true);
+
+    assertThat(initialLimit).isEqualTo(0);
+    assertThat(sampleLimit).isEqualTo(nextFrame.limit());
+  }
 }

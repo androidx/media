@@ -85,6 +85,7 @@ import androidx.media3.exoplayer.trackselection.TrackSelectorResult;
 import androidx.media3.exoplayer.upstream.BandwidthMeter;
 import androidx.media3.exoplayer.video.VideoFrameMetadataListener;
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableSet;
 import com.google.common.math.DoubleMath;
 import java.io.IOException;
 import java.math.RoundingMode;
@@ -229,6 +230,7 @@ import org.jspecify.annotations.Nullable;
   private final RendererCapabilities[] rendererCapabilities;
   private final boolean[] rendererReportedReady;
   private final TrackSelector trackSelector;
+  private final @Nullable ScrubbingTrackSelector scrubbingTrackSelector;
   private final TrackSelectorResult emptyTrackSelectorResult;
   private final LoadControl loadControl;
   private final HandlerWrapper handler;
@@ -312,6 +314,10 @@ import org.jspecify.annotations.Nullable;
       boolean enforceAdPlaybackOnTimelineRefresh) {
     this.playbackInfoUpdateListener = playbackInfoUpdateListener;
     this.trackSelector = trackSelector;
+    this.scrubbingTrackSelector =
+        Flags.isEnabled(Flags.FLAG_KEEP_TRACKS_SELECTED_DURING_SCRUBBING)
+            ? new ScrubbingTrackSelector(trackSelector)
+            : null;
     this.emptyTrackSelectorResult = emptyTrackSelectorResult;
     this.loadControl = loadControl;
     this.repeatMode = repeatMode;
@@ -415,7 +421,7 @@ import org.jspecify.annotations.Nullable;
     return new MediaPeriodHolder(
         rendererCapabilities,
         rendererPositionOffsetUs,
-        trackSelector,
+        scrubbingTrackSelector != null ? scrubbingTrackSelector : trackSelector,
         loadControl.getAllocator(playerId),
         mediaSourceList,
         mediaPeriodInfo,
@@ -2050,6 +2056,7 @@ import org.jspecify.annotations.Nullable;
 
   private void setScrubbingModeEnabledInternal(boolean scrubbingModeEnabled)
       throws ExoPlaybackException {
+    boolean disabledTrackTypesChanged = updateScrubbingDisabledTrackTypes(scrubbingModeEnabled);
     if (!scrubbingModeEnabled) {
       if (queuedSeekWhileScrubbing != null
           && seekIsPendingWhileScrubbing
@@ -2066,26 +2073,41 @@ import org.jspecify.annotations.Nullable;
       handler.removeMessages(MSG_SEEK_COMPLETED_IN_SCRUBBING_MODE);
       if (queuedSeekWhileScrubbing != null) {
         // Immediately seek to the latest received scrub position (interrupting a pending seek).
-        seekToInternal(queuedSeekWhileScrubbing);
+        SeekPosition seekPosition = queuedSeekWhileScrubbing;
         queuedSeekWhileScrubbing = null;
-        // Set value to false as subsequent seeks should pre-empt the newly-queued seek.
-        seekIsPendingWhileScrubbing = false;
+        try {
+          seekToInternal(seekPosition);
+        } finally {
+          // Set value to false as subsequent seeks should pre-empt the newly-queued seek.
+          seekIsPendingWhileScrubbing = false;
+          this.scrubbingModeEnabled = false;
+        }
       }
     }
     this.scrubbingModeEnabled = scrubbingModeEnabled;
-    applyScrubbingModeParameters();
+    applyScrubbingModeParameters(disabledTrackTypesChanged);
     // TODO: b/351775500 - Work out how to keep the boosted op rate until the final seek completes.
   }
 
   private void setScrubbingModeParametersInternal(ScrubbingModeParameters scrubbingModeParameters)
       throws ExoPlaybackException {
     this.scrubbingModeParameters = scrubbingModeParameters;
-    applyScrubbingModeParameters();
+    applyScrubbingModeParameters(updateScrubbingDisabledTrackTypes(scrubbingModeEnabled));
   }
 
-  private void applyScrubbingModeParameters() throws ExoPlaybackException {
+  private boolean updateScrubbingDisabledTrackTypes(boolean scrubbingModeEnabled) {
+    return scrubbingTrackSelector != null
+        && scrubbingTrackSelector.setDisabledTrackTypes(
+            scrubbingModeEnabled ? scrubbingModeParameters.disabledTrackTypes : ImmutableSet.of());
+  }
+
+  private void applyScrubbingModeParameters(boolean disabledTrackTypesChanged)
+      throws ExoPlaybackException {
     for (RendererHolder renderer : renderers) {
       renderer.setScrubbingMode(scrubbingModeEnabled ? scrubbingModeParameters : null);
+    }
+    if (disabledTrackTypesChanged) {
+      reselectTracksInternal();
     }
   }
 
@@ -2235,7 +2257,6 @@ import org.jspecify.annotations.Nullable;
             playbackInfo.playbackState,
             resetError ? null : playbackInfo.playbackError,
             /* isLoading= */ false,
-            resetTrackInfo ? TrackGroupArray.EMPTY : playbackInfo.trackGroups,
             resetTrackInfo ? emptyTrackSelectorResult : playbackInfo.trackSelectorResult,
             resetTrackInfo ? ImmutableList.of() : playbackInfo.staticMetadata,
             mediaPeriodId,
@@ -3905,17 +3926,25 @@ import org.jspecify.annotations.Nullable;
             targetLiveOffsetUs,
             lastRebufferRealtimeMs);
     boolean shouldContinueLoading = loadControl.shouldContinueLoading(loadParameters);
-    MediaPeriodHolder playingPeriodHolder = queue.getPlayingPeriod();
-    if (!shouldContinueLoading
-        && playingPeriodHolder.prepared
-        && bufferedDurationUs < PLAYBACK_BUFFER_EMPTY_THRESHOLD_US
-        && (loadControl.getBackBufferDurationUs(playerId) > 0
-            || loadControl.retainBackBufferFromKeyframe(playerId))) {
-      // LoadControl doesn't want to continue loading despite no buffered data. Clear back buffer
-      // and try again in case it's blocked on memory usage of the back buffer.
-      playingPeriodHolder.mediaPeriod.discardBuffer(
-          playbackInfo.positionUs, /* toKeyframe= */ false);
-      shouldContinueLoading = loadControl.shouldContinueLoading(loadParameters);
+    if (!shouldContinueLoading && bufferedDurationUs < PLAYBACK_BUFFER_EMPTY_THRESHOLD_US) {
+      if (Flags.isEnabled(Flags.FLAG_LIMIT_PLAYLIST_PRELOAD_BUFFER_BYTES)
+          && queue.hasStartedPreloading()) {
+        // LoadControl doesn't want to continue loading despite no buffered data. Release any
+        // preloaded periods and try again in case it's blocked on memory usage of the preload pool.
+        queue.releasePreloadPool();
+        shouldContinueLoading = loadControl.shouldContinueLoading(loadParameters);
+      }
+      MediaPeriodHolder playingPeriodHolder = queue.getPlayingPeriod();
+      if (!shouldContinueLoading
+          && playingPeriodHolder.prepared
+          && (loadControl.getBackBufferDurationUs(playerId) > 0
+              || loadControl.retainBackBufferFromKeyframe(playerId))) {
+        // LoadControl doesn't want to continue loading despite no buffered data. Clear back buffer
+        // and try again in case it's blocked on memory usage of the back buffer.
+        playingPeriodHolder.mediaPeriod.discardBuffer(
+            playbackInfo.positionUs, /* toKeyframe= */ false);
+        shouldContinueLoading = loadControl.shouldContinueLoading(loadParameters);
+      }
     }
     return shouldContinueLoading;
   }
@@ -3953,15 +3982,10 @@ import org.jspecify.annotations.Nullable;
             || positionUs != playbackInfo.positionUs
             || !mediaPeriodId.equals(playbackInfo.periodId);
     resetPendingPauseAtEndOfPlayingPeriod();
-    TrackGroupArray trackGroupArray = playbackInfo.trackGroups;
     TrackSelectorResult trackSelectorResult = playbackInfo.trackSelectorResult;
     List<Metadata> staticMetadata = playbackInfo.staticMetadata;
     if (mediaSourceList.isPrepared()) {
       @Nullable MediaPeriodHolder playingPeriodHolder = queue.getPlayingPeriod();
-      trackGroupArray =
-          playingPeriodHolder == null
-              ? TrackGroupArray.EMPTY
-              : playingPeriodHolder.getTrackGroups();
       trackSelectorResult =
           playingPeriodHolder == null
               ? emptyTrackSelectorResult
@@ -3976,7 +4000,6 @@ import org.jspecify.annotations.Nullable;
       maybeUpdateOffloadScheduling();
     } else if (!mediaPeriodId.equals(playbackInfo.periodId)) {
       // Reset previously kept track info if unprepared and the period changes.
-      trackGroupArray = TrackGroupArray.EMPTY;
       trackSelectorResult = emptyTrackSelectorResult;
       staticMetadata = ImmutableList.of();
     }
@@ -3990,7 +4013,6 @@ import org.jspecify.annotations.Nullable;
         discontinuityStartPositionUs,
         getTotalBufferedDurationUs(),
         clock.elapsedRealtime(),
-        trackGroupArray,
         trackSelectorResult,
         staticMetadata);
   }

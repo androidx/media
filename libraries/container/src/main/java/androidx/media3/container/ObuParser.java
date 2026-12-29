@@ -18,12 +18,16 @@ package androidx.media3.container;
 import static com.google.common.base.Preconditions.checkArgument;
 import static java.lang.Math.min;
 
+import androidx.media3.common.ParserException;
 import androidx.media3.common.util.ParsableBitArray;
 import androidx.media3.common.util.UnstableApi;
+import androidx.media3.common.util.Util;
+import com.google.common.primitives.Ints;
 import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.IntSupplier;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -52,6 +56,8 @@ public final class ObuParser {
 
   /** OBU type padding. */
   public static final int OBU_PADDING = 15;
+
+  private static final int MAX_LEB128_BYTES = 8;
 
   /** Open bitstream unit. */
   public static final class Obu {
@@ -85,11 +91,14 @@ public final class ObuParser {
    *
    * @param sample The sample data.
    * @return The list of OBUs contained within the sample data.
+   * @throws ParserException If the sample contains a malformed LEB128 {@code obu_size} (exceeding 8
+   *     bytes or {@code 0xFFFF_FFFFL}).
    */
-  public static List<Obu> split(ByteBuffer sample) {
+  public static List<Obu> split(ByteBuffer sample) throws ParserException {
     // Create a read-only buffer that shares content with the sample to avoid modifying the
     // input buffer's position, mark or limit.
     ByteBuffer readOnlySample = sample.asReadOnlyBuffer();
+    IntSupplier readUnsignedByte = () -> readOnlySample.get() & 0xFF;
     List<Obu> obuList = new ArrayList<>();
     while (readOnlySample.hasRemaining()) {
       int obuType;
@@ -104,7 +113,12 @@ public final class ObuParser {
         }
         int obuHasSizeField = (headerByte >> 1) & 0x1;
         if (obuHasSizeField != 0) {
-          obuSize = leb128(readOnlySample);
+          long parsedObuSize = leb128(readUnsignedByte);
+          if (parsedObuSize > readOnlySample.remaining()) {
+            // The input sample was truncated and doesn't hold the full OBU.
+            break;
+          }
+          obuSize = Ints.checkedCast(parsedObuSize);
         } else {
           // Only the last sample is allowed to have obu_has_size_field == 0, and the size is
           // assumed to fill the remainder of the sample.
@@ -116,10 +130,6 @@ public final class ObuParser {
         // ByteBuffer reading fails with underflow exception if the input sample is truncated.
         break;
       }
-      if (readOnlySample.position() + obuSize > readOnlySample.limit()) {
-        // The input sample was truncated and doesn't hold the full OBU.
-        break;
-      }
       header.limit(readOnlySample.position());
       ByteBuffer payload = readOnlySample.duplicate();
       payload.limit(readOnlySample.position() + obuSize);
@@ -129,14 +139,25 @@ public final class ObuParser {
     return obuList;
   }
 
-  private static int leb128(ByteBuffer data) {
-    int value = 0;
-    for (int i = 0; i < 8; i++) {
-      int leb128Byte = data.get();
-      value |= ((leb128Byte & 0x7F) << (i * 7));
-      if ((leb128Byte & 0x80) == 0) {
-        break;
-      }
+  /**
+   * Reads an AV1 {@code leb128()} unsigned integer (up to 8 bytes and at most {@code
+   * 0xFFFF_FFFFL}).
+   *
+   * @throws BufferUnderflowException If the underlying buffer ends before the LEB128 sequence
+   *     terminates.
+   * @throws ParserException If the LEB128 sequence exceeds 8 bytes or {@code 0xFFFF_FFFFL}.
+   */
+  private static long leb128(IntSupplier readUnsignedByte) throws ParserException {
+    long value;
+    try {
+      value = Util.readUnsignedLeb128(readUnsignedByte, MAX_LEB128_BYTES);
+    } catch (IllegalStateException e) {
+      throw ParserException.createForMalformedContainer(e.getMessage(), e);
+    }
+    // Per the AV1 specification, a conforming leb128() value is <= (1 << 32) - 1.
+    if (value > 0xFFFF_FFFFL) {
+      throw ParserException.createForMalformedContainer(
+          "Invalid LEB128 value exceeding uint32 max: " + value, /* cause= */ null);
     }
     return value;
   }
@@ -523,7 +544,10 @@ public final class ObuParser {
     /** Metadata type Timecode. */
     public static final int METADATA_TYPE_TIMECODE = 5;
 
-    /** The Metadata type. See {@code metadata_type} in the AV1 spec. */
+    /**
+     * The Metadata type. See {@code metadata_type} in the AV1 spec. Values above {@link
+     * Integer#MAX_VALUE} are represented as negative {@code int}s.
+     */
     public final int type;
 
     /** The Metadata payload. */
@@ -533,12 +557,21 @@ public final class ObuParser {
      * Returns a {@link Metadata} parsed from the input OBU.
      *
      * @param obu The input OBU with type {@link #OBU_METADATA}.
+     * @throws IllegalArgumentException If {@code obu.type} is not {@link #OBU_METADATA}.
+     * @throws ParserException If {@code metadata_type} is truncated or has a malformed LEB128
+     *     encoding.
      */
-    public static Metadata parse(Obu obu) {
+    public static Metadata parse(Obu obu) throws ParserException {
       checkArgument(obu.type == OBU_METADATA);
       ByteBuffer buffer = obu.payload.asReadOnlyBuffer();
-      int type = leb128(buffer);
-      return new Metadata(type, buffer);
+      long type;
+      try {
+        type = leb128(() -> buffer.get() & 0xFF);
+      } catch (BufferUnderflowException e) {
+        throw ParserException.createForMalformedContainer(
+            "Truncated metadata_type LEB128 encoding.", e);
+      }
+      return new Metadata((int) type, buffer);
     }
 
     private Metadata(int type, ByteBuffer payload) {

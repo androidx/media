@@ -15,6 +15,8 @@
  */
 package androidx.media3.exoplayer.source.ads;
 
+import static com.google.common.util.concurrent.Futures.immediateFuture;
+
 import androidx.media3.common.AdPlaybackState;
 import androidx.media3.common.AdViewProvider;
 import androidx.media3.common.C;
@@ -25,6 +27,7 @@ import androidx.media3.common.util.UnstableApi;
 import androidx.media3.datasource.DataSpec;
 import androidx.media3.exoplayer.source.MediaSource;
 import androidx.media3.exoplayer.source.ads.AdsMediaSource.AdLoadException;
+import com.google.common.util.concurrent.ListenableFuture;
 import java.io.IOException;
 import org.jspecify.annotations.Nullable;
 
@@ -134,6 +137,54 @@ public interface AdsLoader {
    */
   @UnstableApi
   void setSupportedContentTypes(@C.ContentType int... contentTypes);
+
+  /**
+   * Asynchronously resolves the content {@link MediaItem} to be prepared by {@link AdsMediaSource}
+   * before {@link #start} is called. Called on the main thread by {@link AdsMediaSource}.
+   *
+   * <p>The default implementation returns an immediate {@link ListenableFuture} containing {@code
+   * originalMediaItem}.
+   *
+   * <p>{@link AdsMediaSource} calls this method once per preparation cycle and does not call it
+   * again while the source remains prepared. It may be called again for the same {@code
+   * adsMediaSource} if the source is released and prepared again (for example, {@link
+   * Player#stop()} followed by {@link Player#prepare()}, or retrying after a resolution error). On
+   * a subsequent call for the same {@code adsMediaSource}, implementations should cancel any prior
+   * unresolved resolution and discard any unstarted resolution state for that {@code
+   * adsMediaSource}. Note that distinct {@link AdsMediaSource} instances in a playlist may share
+   * the same {@code adsId} and be prepared concurrently.
+   *
+   * <p>Canceling the returned {@link ListenableFuture} via {@link ListenableFuture#cancel(boolean)
+   * cancel(true)} signals that {@code adsMediaSource} was released before resolution completed, and
+   * only covers the window before the future completes. A successful resolution does not guarantee
+   * a following {@link #start} call (for example, if {@code adsMediaSource} is released after
+   * resolution completes but before {@link #start} runs).
+   *
+   * <p>Implementations must report resolution failures by returning a failed {@link
+   * ListenableFuture} rather than throwing synchronously, and must not return {@code null}. The
+   * returned {@link ListenableFuture} may complete on any thread. If the future fails, {@link
+   * AdsMediaSource} does not call {@link #start}, reports the error as a load error, and fails
+   * source preparation (throwing the failure as an {@link IOException} from {@link
+   * MediaSource#maybeThrowSourceInfoRefreshError()}).
+   *
+   * <p>The resolved {@link MediaItem} must preserve the {@link MediaItem.AdsConfiguration#adsId} of
+   * {@code originalMediaItem} (both {@code null}, or equal via {@link Object#equals}).
+   *
+   * @param adsMediaSource The {@link AdsMediaSource} requesting resolution.
+   * @param originalMediaItem The original {@link MediaItem} passed to the player or factory.
+   * @param adsId The opaque ads identifier for the session.
+   * @param adViewProvider Provider of views for the ad UI.
+   * @return A {@link ListenableFuture} resolving to the playable content {@link MediaItem}. May
+   *     resolve to the same instance as {@code originalMediaItem} if no modification was required.
+   */
+  @UnstableApi
+  default ListenableFuture<MediaItem> resolveContentMediaItem(
+      AdsMediaSource adsMediaSource,
+      MediaItem originalMediaItem,
+      Object adsId,
+      AdViewProvider adViewProvider) {
+    return immediateFuture(originalMediaItem);
+  }
 
   /**
    * Starts using the ads loader for playback. Called on the main thread by {@link AdsMediaSource}.

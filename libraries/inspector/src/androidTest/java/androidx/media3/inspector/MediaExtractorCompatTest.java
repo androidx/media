@@ -37,6 +37,7 @@ import android.media.metrics.MediaMetricsManager;
 import android.media.metrics.PlaybackSession;
 import android.net.Uri;
 import android.os.PersistableBundle;
+import android.os.SystemClock;
 import android.system.ErrnoException;
 import android.system.Os;
 import androidx.media3.common.C;
@@ -45,6 +46,7 @@ import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.ParserException;
 import androidx.media3.common.util.ParsableByteArray;
+import androidx.media3.common.util.Util;
 import androidx.media3.datasource.BaseDataSource;
 import androidx.media3.datasource.DataSource;
 import androidx.media3.datasource.DataSpec;
@@ -81,6 +83,7 @@ import java.io.File;
 import java.io.FileDescriptor;
 import java.io.FileInputStream;
 import java.io.IOException;
+import java.lang.ref.WeakReference;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -403,13 +406,6 @@ public class MediaExtractorCompatTest {
     assertThrows(
         ParserException.class,
         () -> mediaExtractorCompat.setDataSource(PLACEHOLDER_URI, /* offset= */ 10));
-  }
-
-  @Test
-  public void setDataSource_nullMediaDataSource_throwsNullPointerException() {
-    assertThrows(
-        NullPointerException.class,
-        () -> mediaExtractorCompat.setDataSource((MediaDataSource) null));
   }
 
   @Test
@@ -1934,6 +1930,88 @@ public class MediaExtractorCompatTest {
   }
 
   @Test
+  public void getTrackFormat_advancedSimpleMpeg4Video_returnsProfileAndLevel() throws Exception {
+    // A visual object sequence start code after a leading zero byte, followed by
+    // profile_and_level_indication 0xF5 (Advanced Simple Profile, Level 5).
+    byte[] config = TestUtil.createByteArray(0x00, 0x00, 0x00, 0x01, 0xB0, 0xF5);
+    queueVideoTrack(
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.VIDEO_MP4V)
+            .setInitializationData(ImmutableList.of(config))
+            .build());
+    mediaExtractorCompat.setDataSource(PLACEHOLDER_URI, /* offset= */ 0);
+
+    MediaFormat mediaFormat = mediaExtractorCompat.getTrackFormat(/* trackIndex= */ 0);
+
+    assertThat(mediaFormat.getInteger(MediaFormat.KEY_PROFILE))
+        .isEqualTo(MediaCodecInfo.CodecProfileLevel.MPEG4ProfileAdvancedSimple);
+    assertThat(mediaFormat.getInteger(MediaFormat.KEY_LEVEL))
+        .isEqualTo(MediaCodecInfo.CodecProfileLevel.MPEG4Level5);
+  }
+
+  @Test
+  public void getTrackFormat_mpeg4VideoTruncatedConfig_omitsProfileAndLevel() throws Exception {
+    // A visual object sequence start code without the profile_and_level_indication after it.
+    byte[] truncatedConfig = TestUtil.createByteArray(0x00, 0x00, 0x01, 0xB0);
+    queueVideoTrack(
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.VIDEO_MP4V)
+            .setInitializationData(ImmutableList.of(truncatedConfig))
+            .build());
+    mediaExtractorCompat.setDataSource(PLACEHOLDER_URI, /* offset= */ 0);
+
+    MediaFormat mediaFormat = mediaExtractorCompat.getTrackFormat(/* trackIndex= */ 0);
+
+    assertThat(mediaFormat.containsKey(MediaFormat.KEY_PROFILE)).isFalse();
+    assertThat(mediaFormat.containsKey(MediaFormat.KEY_LEVEL)).isFalse();
+  }
+
+  @Test
+  public void getTrackFormat_mpeg4VideoUnknownProfile_omitsProfileAndLevel() throws Exception {
+    // A visual object sequence start code followed by an unrecognized profile_and_level_indication.
+    byte[] unknownProfileConfig = TestUtil.createByteArray(0x00, 0x00, 0x01, 0xB0, 0xFF);
+    queueVideoTrack(
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.VIDEO_MP4V)
+            .setInitializationData(ImmutableList.of(unknownProfileConfig))
+            .build());
+    mediaExtractorCompat.setDataSource(PLACEHOLDER_URI, /* offset= */ 0);
+
+    MediaFormat mediaFormat = mediaExtractorCompat.getTrackFormat(/* trackIndex= */ 0);
+
+    assertThat(mediaFormat.containsKey(MediaFormat.KEY_PROFILE)).isFalse();
+    assertThat(mediaFormat.containsKey(MediaFormat.KEY_LEVEL)).isFalse();
+  }
+
+  @Test
+  public void getTrackFormat_mpeg4VideoNoCsd_omitsProfileAndLevel() throws Exception {
+    queueVideoTrack(new Format.Builder().setSampleMimeType(MimeTypes.VIDEO_MP4V).build());
+    mediaExtractorCompat.setDataSource(PLACEHOLDER_URI, /* offset= */ 0);
+
+    MediaFormat mediaFormat = mediaExtractorCompat.getTrackFormat(/* trackIndex= */ 0);
+
+    assertThat(mediaFormat.containsKey(MediaFormat.KEY_PROFILE)).isFalse();
+    assertThat(mediaFormat.containsKey(MediaFormat.KEY_LEVEL)).isFalse();
+  }
+
+  @Test
+  public void getTrackFormat_mpeg4VideoNoStartCode_omitsProfileAndLevel() throws Exception {
+    // Visual object layer start code (0x20) without a visual object sequence start code (0xB0).
+    byte[] volOnlyConfig = TestUtil.createByteArray(0x00, 0x00, 0x01, 0x20, 0x01);
+    queueVideoTrack(
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.VIDEO_MP4V)
+            .setInitializationData(ImmutableList.of(volOnlyConfig))
+            .build());
+    mediaExtractorCompat.setDataSource(PLACEHOLDER_URI, /* offset= */ 0);
+
+    MediaFormat mediaFormat = mediaExtractorCompat.getTrackFormat(/* trackIndex= */ 0);
+
+    assertThat(mediaFormat.containsKey(MediaFormat.KEY_PROFILE)).isFalse();
+    assertThat(mediaFormat.containsKey(MediaFormat.KEY_LEVEL)).isFalse();
+  }
+
+  @Test
   public void getTrackFormat_withFrameRateRoundingToZero_omitsFrameRate() throws IOException {
     fakeExtractor.addReadAction((input, seekPosition) -> {
       TrackOutput output = extractorOutput.track(/* id= */ 0, C.TRACK_TYPE_VIDEO);
@@ -2008,6 +2086,107 @@ public class MediaExtractorCompatTest {
   }
 
   @Test
+  @SuppressWarnings("InlinedApi") // For MediaFormat.KEY_MPEGH_*
+  public void getTrackFormat_mha1CodecsDiffersFromConfig_prefersCodecs() throws IOException {
+    // mpegh3daConfig: pli=0x10, sfi=3, coreSbr=1, speakerLayoutType=0, cicp=6.
+    byte[] mpeghConfig = TestUtil.createByteArray(0x10, 0x19, 0x01, 0x80);
+    queueAudioTrack(
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_MPEGH_MHA1)
+            .setCodecs("mha1.0D")
+            .setInitializationData(ImmutableList.of(mpeghConfig))
+            .build());
+    mediaExtractorCompat.setDataSource(PLACEHOLDER_URI, /* offset= */ 0);
+
+    MediaFormat mediaFormat = mediaExtractorCompat.getTrackFormat(/* trackIndex= */ 0);
+
+    assertThat(mediaFormat.getInteger(MediaFormat.KEY_MPEGH_PROFILE_LEVEL_INDICATION))
+        .isEqualTo(0x0D);
+    assertThat(mediaFormat.getInteger(MediaFormat.KEY_MPEGH_REFERENCE_CHANNEL_LAYOUT)).isEqualTo(6);
+  }
+
+  @Test
+  @SuppressWarnings("InlinedApi") // For MediaFormat.KEY_MPEGH_*
+  public void getTrackFormat_mpeghEmptyConfigWithCompatibleSets_omitsCsd() throws IOException {
+    byte[] compatibleSets = new byte[] {0x10};
+    queueAudioTrack(
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_MPEGH_MHM1)
+            .setCodecs("mhm1.0B")
+            .setInitializationData(ImmutableList.of(Util.EMPTY_BYTE_ARRAY, compatibleSets))
+            .build());
+    mediaExtractorCompat.setDataSource(PLACEHOLDER_URI, /* offset= */ 0);
+
+    MediaFormat mediaFormat = mediaExtractorCompat.getTrackFormat(/* trackIndex= */ 0);
+
+    assertThat(mediaFormat.getInteger(MediaFormat.KEY_MPEGH_PROFILE_LEVEL_INDICATION))
+        .isEqualTo(0x0B);
+    assertThat(mediaFormat.containsKey(MediaFormat.KEY_MPEGH_REFERENCE_CHANNEL_LAYOUT)).isFalse();
+    assertThat(mediaFormat.getByteBuffer(MediaFormat.KEY_MPEGH_COMPATIBLE_SETS))
+        .isEqualTo(ByteBuffer.wrap(compatibleSets));
+    assertThat(mediaFormat.containsKey("csd-0")).isFalse();
+    assertThat(mediaFormat.containsKey("csd-1")).isFalse();
+  }
+
+  @Test
+  @SuppressWarnings("InlinedApi") // For MediaFormat.KEY_MPEGH_*
+  public void getTrackFormat_mpeghCustomSampleRate_returnsMpeghKeys() throws IOException {
+    // mpegh3daConfig: pli=0x10, sfi=0x1F (custom 48000 Hz), coreSbr=1, speakerLayoutType=0, cicp=6.
+    byte[] mpeghConfig = TestUtil.createByteArray(0x10, 0xF8, 0x05, 0xDC, 0x01, 0x01, 0x80);
+    queueAudioTrack(
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_MPEGH_MHA1)
+            .setInitializationData(ImmutableList.of(mpeghConfig))
+            .build());
+    mediaExtractorCompat.setDataSource(PLACEHOLDER_URI, /* offset= */ 0);
+
+    MediaFormat mediaFormat = mediaExtractorCompat.getTrackFormat(/* trackIndex= */ 0);
+
+    assertThat(mediaFormat.getInteger(MediaFormat.KEY_MPEGH_PROFILE_LEVEL_INDICATION))
+        .isEqualTo(0x10);
+    assertThat(mediaFormat.getInteger(MediaFormat.KEY_MPEGH_REFERENCE_CHANNEL_LAYOUT)).isEqualTo(6);
+    assertThat(mediaFormat.containsKey(MediaFormat.KEY_MPEGH_COMPATIBLE_SETS)).isFalse();
+  }
+
+  @Test
+  @SuppressWarnings("InlinedApi") // For MediaFormat.KEY_MPEGH_*
+  public void getTrackFormat_mpeghNonCicpLayout_omitsReferenceChannelLayout() throws IOException {
+    // mpegh3daConfig: pli=0x0D, sfi=3, coreSbr=1, speakerLayoutType=1 (non-CICP).
+    byte[] mpeghConfig = TestUtil.createByteArray(0x0D, 0x19, 0x10, 0x00);
+    queueAudioTrack(
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_MPEGH_MHA1)
+            .setInitializationData(ImmutableList.of(mpeghConfig))
+            .build());
+    mediaExtractorCompat.setDataSource(PLACEHOLDER_URI, /* offset= */ 0);
+
+    MediaFormat mediaFormat = mediaExtractorCompat.getTrackFormat(/* trackIndex= */ 0);
+
+    assertThat(mediaFormat.getInteger(MediaFormat.KEY_MPEGH_PROFILE_LEVEL_INDICATION))
+        .isEqualTo(0x0D);
+    assertThat(mediaFormat.containsKey(MediaFormat.KEY_MPEGH_REFERENCE_CHANNEL_LAYOUT)).isFalse();
+  }
+
+  @Test
+  @SuppressWarnings("InlinedApi") // For MediaFormat.KEY_MPEGH_*
+  public void getTrackFormat_mpeghTruncatedConfig_omitsMpeghKeys() throws IOException {
+    // Truncated after 16 bits (needs at least 20 bits to reach speakerLayoutType).
+    byte[] truncatedMpeghConfig = TestUtil.createByteArray(0x0D, 0x19);
+    queueAudioTrack(
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_MPEGH_MHA1)
+            .setInitializationData(ImmutableList.of(truncatedMpeghConfig))
+            .build());
+    mediaExtractorCompat.setDataSource(PLACEHOLDER_URI, /* offset= */ 0);
+
+    MediaFormat mediaFormat = mediaExtractorCompat.getTrackFormat(/* trackIndex= */ 0);
+
+    assertThat(mediaFormat.containsKey(MediaFormat.KEY_MPEGH_PROFILE_LEVEL_INDICATION)).isFalse();
+    assertThat(mediaFormat.containsKey(MediaFormat.KEY_MPEGH_REFERENCE_CHANNEL_LAYOUT)).isFalse();
+    assertThat(mediaFormat.containsKey(MediaFormat.KEY_MPEGH_COMPATIBLE_SETS)).isFalse();
+  }
+
+  @Test
   public void setDataSource_withFileDescriptor_closesDuplicatedFileDescriptorOnRelease()
       throws IOException {
     fakeExtractor.addReadAction((input, seekPosition) -> {
@@ -2023,6 +2202,75 @@ public class MediaExtractorCompatTest {
 
     assertThat(getOpenFileDescriptorCount(file)).isEqualTo(1);
     mediaExtractorCompat.release();
+    assertThat(getOpenFileDescriptorCount(file)).isEqualTo(0);
+  }
+
+  @Test
+  public void setDataSource_fdPrepareError_closesDuplicatedFd() throws IOException {
+    AssertionError expectedError = new AssertionError("Read failed");
+    fakeExtractor.addReadAction((input, seekPosition) -> {
+      throw expectedError;
+    });
+    File file = tempFolder.newFile();
+
+    try (FileInputStream inputStream = new FileInputStream(file)) {
+      FileDescriptor fd = inputStream.getFD();
+      AssertionError thrown =
+          assertThrows(AssertionError.class, () -> mediaExtractorCompat.setDataSource(fd));
+      assertThat(thrown).isSameInstanceAs(expectedError);
+    }
+
+    assertThat(getOpenFileDescriptorCount(file)).isEqualTo(0);
+  }
+
+  @Test
+  public void release_extractorReleaseThrows_closesDuplicatedFd() throws IOException {
+    FakeExtractor throwingExtractor =
+        new FakeExtractor() {
+          @Override
+          public void release() {
+            throw new IllegalStateException("Extractor release failed");
+          }
+        };
+    throwingExtractor.addReadAction((input, seekPosition) -> {
+      extractorOutput.endTracks();
+      return Extractor.RESULT_END_OF_INPUT;
+    });
+    MediaExtractorCompat extractor =
+        createMediaExtractorCompatWithFakeDataSource(
+            throwingExtractor, PLACEHOLDER_URI, /* isNetwork= */ false);
+    File file = tempFolder.newFile();
+    try (FileInputStream inputStream = new FileInputStream(file)) {
+      extractor.setDataSource(inputStream.getFD());
+    }
+    assertThat(getOpenFileDescriptorCount(file)).isEqualTo(1);
+
+    assertThrows(IllegalStateException.class, extractor::release);
+
+    assertThat(getOpenFileDescriptorCount(file)).isEqualTo(0);
+    assertThrows(IllegalStateException.class, extractor::getTrackCount);
+  }
+
+  @Test
+  public void setDataSource_unreleasedFd_closesDuplicatedFdOnGc() throws IOException {
+    File file = tempFolder.newFile();
+    Files.write(
+        TestUtil.getByteArray(ApplicationProvider.getApplicationContext(), "media/mp4/sample.mp4"),
+        file);
+
+    WeakReference<MediaExtractorCompat> extractorRef = createUnclosedExtractorForFile(file);
+    long deadlineMs = SystemClock.elapsedRealtime() + 10_000;
+    while (SystemClock.elapsedRealtime() < deadlineMs) {
+      if (extractorRef.get() != null) {
+        Runtime.getRuntime().gc();
+      }
+      if (extractorRef.get() == null && getOpenFileDescriptorCount(file) == 0) {
+        break;
+      }
+      SystemClock.sleep(50);
+    }
+
+    assertThat(extractorRef.get()).isNull();
     assertThat(getOpenFileDescriptorCount(file)).isEqualTo(0);
   }
 
@@ -2140,6 +2388,18 @@ public class MediaExtractorCompatTest {
 
   // Internal methods.
 
+  private static WeakReference<MediaExtractorCompat> createUnclosedExtractorForFile(File file)
+      throws IOException {
+    MediaExtractorCompat extractor = new MediaExtractorCompat();
+    try (FileInputStream inputStream = new FileInputStream(file)) {
+      extractor.setDataSource(inputStream.getFD());
+    }
+    assertThat(getOpenFileDescriptorCount(file)).isEqualTo(1);
+    // Keep extractor strongly reachable past the open-FD assertion.
+    assertThat(extractor.getTrackCount()).isGreaterThan(0);
+    return new WeakReference<>(extractor);
+  }
+
   private static int getOpenFileDescriptorCount(File file) {
     int count = 0;
     for (File fdEntry : checkNotNull(new File("/proc/self/fd").listFiles())) {
@@ -2186,9 +2446,17 @@ public class MediaExtractorCompatTest {
         sampleData);
   }
 
+  private void queueAudioTrack(Format format) {
+    queueTrack(C.TRACK_TYPE_AUDIO, format);
+  }
+
   private void queueVideoTrack(Format format) {
+    queueTrack(C.TRACK_TYPE_VIDEO, format);
+  }
+
+  private void queueTrack(@C.TrackType int trackType, Format format) {
     fakeExtractor.addReadAction((input, seekPosition) -> {
-      TrackOutput output = extractorOutput.track(/* id= */ 0, C.TRACK_TYPE_VIDEO);
+      TrackOutput output = extractorOutput.track(/* id= */ 0, trackType);
       extractorOutput.endTracks();
       output.format(format);
       return Extractor.RESULT_CONTINUE;

@@ -28,17 +28,19 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.v2.runComposeUiTest
 import androidx.media3.common.text.SubtitleStyle
 import androidx.test.core.app.ApplicationProvider
-import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.common.truth.Truth.assertThat
+import com.google.testing.junit.testparameterinjector.KotlinTestParameters.testValues
+import com.google.testing.junit.testparameterinjector.TestParameter
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestParameterInjector
 import org.robolectric.Shadows.shadowOf
 
 /** Unit test for [CaptioningState]. */
 @OptIn(ExperimentalTestApi::class)
-@RunWith(AndroidJUnit4::class)
+@RunWith(RobolectricTestParameterInjector::class)
 class CaptioningStateTest {
 
   private val context: Context = ApplicationProvider.getApplicationContext()
@@ -113,6 +115,31 @@ class CaptioningStateTest {
 
     assertThat(state.subtitleStyle).isEqualTo(YELLOW_ON_BLACK_SUBTITLE_STYLE)
     assertThat(state.fontScale).isEqualTo(2f)
+  }
+
+  @Test
+  fun initialState_withInvalidFontScale_hasDefaultFontScale(
+    @TestParameter fontScale: Float = testValues(0f, -1f, Float.NaN, Float.POSITIVE_INFINITY)
+  ) {
+    shadowCaptioningManager.setFontScale(fontScale)
+
+    val state = CaptioningState(context)
+
+    assertThat(state.fontScale).isEqualTo(1f)
+  }
+
+  @Test
+  fun rememberCaptioningState_fontScaleChangesToInvalidValue_hasDefaultFontScale(
+    @TestParameter fontScale: Float = testValues(0f, -1f, Float.NaN, Float.POSITIVE_INFINITY)
+  ) = runComposeUiTest {
+    shadowCaptioningManager.setFontScale(2f)
+    lateinit var state: CaptioningState
+    setContent { state = rememberCaptioningState() }
+
+    shadowCaptioningManager.setFontScale(fontScale)
+    waitForIdle()
+
+    assertThat(state.fontScale).isEqualTo(1f)
   }
 
   @Test

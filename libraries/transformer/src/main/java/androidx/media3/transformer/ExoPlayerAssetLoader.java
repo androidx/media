@@ -414,7 +414,7 @@ public final class ExoPlayerAssetLoader implements AssetLoader {
                 editedMediaItem.flattenForSlowMotion,
                 decoderFactory,
                 compositionSettings.hdrMode,
-                compositionSettings.decodeVideoToYuv420,
+                compositionSettings.videoDecoderOutputPixelFormat,
                 mediaClock,
                 assetLoaderListener,
                 logSessionId,

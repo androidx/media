@@ -314,11 +314,7 @@ public class ExoPlayerAssetLoaderTest {
             /* logSessionId= */ null,
             /* loadControl= */ null)
         .createAssetLoader(
-            editedMediaItem,
-            Looper.myLooper(),
-            listener,
-            new CompositionSettings(
-                Composition.HDR_MODE_KEEP_HDR, /* retainHdrFromUltraHdrImage= */ false));
+            editedMediaItem, Looper.myLooper(), listener, CompositionSettings.DEFAULT);
   }
 
   private static void sleep(AtomicReference<@Nullable Exception> exceptionRef) {

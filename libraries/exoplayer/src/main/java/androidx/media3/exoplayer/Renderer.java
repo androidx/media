@@ -47,6 +47,7 @@ import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 import java.util.List;
+import java.util.function.Consumer;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -201,8 +202,9 @@ public interface Renderer extends PlayerMessage.Target {
    * #MSG_SET_VIDEO_OUTPUT_RESOLUTION}, {@link #MSG_SET_IMAGE_OUTPUT}, {@link #MSG_SET_PRIORITY},
    * {@link #MSG_TRANSFER_RESOURCES}, {@link #MSG_SET_SCRUBBING_MODE}, {@link
    * #MSG_SET_VIRTUAL_DEVICE_ID}, {@link #MSG_SET_AUDIO_OUTPUT_PROVIDER}, {@link
-   * #MSG_SET_CODEC_PARAMETERS} or {@link #MSG_SET_SUBSCRIBED_CODEC_PARAMETER_KEYS}. May also be an
-   * app-defined value (see {@link #MSG_CUSTOM_BASE}).
+   * #MSG_SET_CODEC_PARAMETERS}, {@link #MSG_SET_SUBSCRIBED_CODEC_PARAMETER_KEYS}, {@link
+   * #MSG_SET_IMAGE_METADATA_LISTENER} or {@link #MSG_QUERY_HAS_AUDIBLE_AUDIO_OUTPUT}. May also be
+   * an app-defined value (see {@link #MSG_CUSTOM_BASE}).
    */
   @Documented
   @Retention(RetentionPolicy.SOURCE)
@@ -232,7 +234,8 @@ public interface Renderer extends PlayerMessage.Target {
         MSG_SET_AUDIO_OUTPUT_PROVIDER,
         MSG_SET_CODEC_PARAMETERS,
         MSG_SET_SUBSCRIBED_CODEC_PARAMETER_KEYS,
-        MSG_SET_IMAGE_METADATA_LISTENER
+        MSG_SET_IMAGE_METADATA_LISTENER,
+        MSG_QUERY_HAS_AUDIBLE_AUDIO_OUTPUT
       })
   public @interface MessageType {}
 
@@ -417,6 +420,22 @@ public interface Renderer extends PlayerMessage.Target {
    * ImageMetadataListener} instance, or null.
    */
   int MSG_SET_IMAGE_METADATA_LISTENER = 23;
+
+  /**
+   * The type of a message that can be passed to an audio renderer via {@link
+   * ExoPlayer#createMessage(PlayerMessage.Target)} to query whether the renderer outputs audible
+   * local audio. The message payload must be a {@link Consumer} accepting a {@link Boolean} that
+   * the renderer invokes synchronously during {@link #handleMessage(int, Object)} with {@code true}
+   * if it outputs audible local audio (for example, to a platform {@link android.media.AudioTrack}
+   * or another local device audio output), or {@code false} otherwise (for example, for
+   * transcoding, mixing, remote streaming, or testing).
+   *
+   * <p>Renderers that do not handle this message (such as {@link BaseRenderer} subclasses that do
+   * not override it) are treated as not outputting audible local audio ({@code false}). {@link
+   * ExoPlayer} queries this once during construction, so updating the output later (for example,
+   * via {@link #MSG_SET_AUDIO_OUTPUT_PROVIDER}) will not update the queried value.
+   */
+  int MSG_QUERY_HAS_AUDIBLE_AUDIO_OUTPUT = 24;
 
   /**
    * Applications or extensions may define custom {@code MSG_*} constants that can be passed to

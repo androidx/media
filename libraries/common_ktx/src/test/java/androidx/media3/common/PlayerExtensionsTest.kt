@@ -30,6 +30,7 @@ import com.google.common.truth.Truth.assertThat
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.cancellation.CancellationException
+import kotlin.test.assertFailsWith
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.android.asCoroutineDispatcher
@@ -168,14 +169,13 @@ class PlayerExtensionsTest {
   fun playerListen_onEventsThrowsException_bubblesOutAndUnregistersListener() = runTest {
     val player = PlayerWithListeners(TestExoPlayerBuilder(context).build())
     val exceptionFromListen = async {
-      runCatching {
-          player.listen { events ->
-            if (EVENT_VOLUME_CHANGED in events) {
-              throw IllegalStateException("Volume event!")
-            }
+      assertFailsWith<IllegalStateException> {
+        player.listen { events ->
+          if (EVENT_VOLUME_CHANGED in events) {
+            throw IllegalStateException("Volume event!")
           }
         }
-        .exceptionOrNull()
+      }
     }
     // Wait for the Player.Listener to be registered inside player.listen
     testScheduler.runCurrent()

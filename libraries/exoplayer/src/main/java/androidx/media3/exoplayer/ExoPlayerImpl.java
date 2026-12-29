@@ -22,6 +22,7 @@ import static androidx.media3.common.C.TRACK_TYPE_CAMERA_MOTION;
 import static androidx.media3.common.C.TRACK_TYPE_IMAGE;
 import static androidx.media3.common.C.TRACK_TYPE_VIDEO;
 import static androidx.media3.common.util.Util.castNonNull;
+import static androidx.media3.exoplayer.Renderer.MSG_QUERY_HAS_AUDIBLE_AUDIO_OUTPUT;
 import static androidx.media3.exoplayer.Renderer.MSG_SET_AUDIO_ATTRIBUTES;
 import static androidx.media3.exoplayer.Renderer.MSG_SET_AUDIO_OUTPUT_PROVIDER;
 import static androidx.media3.exoplayer.Renderer.MSG_SET_AUX_EFFECT_INFO;
@@ -57,6 +58,7 @@ import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.TextureView;
 import androidx.annotation.RequiresApi;
+import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.AuxEffectInfo;
 import androidx.media3.common.BasePlayer;
@@ -82,7 +84,6 @@ import androidx.media3.common.Tracks;
 import androidx.media3.common.VideoFrameProcessor;
 import androidx.media3.common.VideoSize;
 import androidx.media3.common.audio.AudioBecomingNoisyManager;
-import androidx.media3.common.text.Cue;
 import androidx.media3.common.text.CueGroup;
 import androidx.media3.common.util.BackgroundThreadStateHandler;
 import androidx.media3.common.util.Clock;
@@ -115,7 +116,6 @@ import androidx.media3.exoplayer.source.TimelineWithUpdatedMediaItem;
 import androidx.media3.exoplayer.source.TrackGroupArray;
 import androidx.media3.exoplayer.text.TextOutput;
 import androidx.media3.exoplayer.trackselection.ExoTrackSelection;
-import androidx.media3.exoplayer.trackselection.TrackSelectionArray;
 import androidx.media3.exoplayer.trackselection.TrackSelector;
 import androidx.media3.exoplayer.trackselection.TrackSelectorResult;
 import androidx.media3.exoplayer.upstream.BandwidthMeter;
@@ -137,6 +137,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArraySet;
+import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 import org.jspecify.annotations.Nullable;
 
@@ -192,6 +193,7 @@ import org.jspecify.annotations.Nullable;
   private final @Nullable VirtualDeviceIdChangeListener virtualDeviceIdChangeListener;
   private final CodecParameterListenerManager audioListenerManager;
   private final CodecParameterListenerManager videoListenerManager;
+  private final boolean keepTracksSelectedDuringScrubbing;
 
   private @RepeatMode int repeatMode;
   private boolean shuffleModeEnabled;
@@ -227,6 +229,7 @@ import org.jspecify.annotations.Nullable;
   private float volume;
   private float unmuteVolume;
   private boolean skipSilenceEnabled;
+  private boolean hasAudibleAudioRenderer;
   private CueGroup currentCueGroup;
   // TODO(b/552972009): Remove when deprecated set/clearVideoFrameMetadataListener methods are
   // removed.
@@ -313,6 +316,8 @@ import org.jspecify.annotations.Nullable;
       this.seekForwardIncrementMs = builder.seekForwardIncrementMs;
       this.maxSeekToPreviousPositionMs = builder.maxSeekToPreviousPositionMs;
       this.scrubbingModeParameters = builder.scrubbingModeParameters;
+      this.keepTracksSelectedDuringScrubbing =
+          Flags.isEnabled(Flags.FLAG_KEEP_TRACKS_SELECTED_DURING_SCRUBBING);
       this.pauseAtEndOfMediaItems = builder.pauseAtEndOfMediaItems;
       this.enforceAdPlaybackOnTimelineRefresh = builder.enforceAdPlaybackOnTimelineRefresh;
       this.applicationLooper = builder.looper;
@@ -442,8 +447,15 @@ import org.jspecify.annotations.Nullable;
       });
       audioBecomingNoisyManager =
           new AudioBecomingNoisyManager(
-              builder.context, /* player= */ this, playbackLooper, componentListener, clock);
-      audioBecomingNoisyManager.setEnabled(builder.handleAudioBecomingNoisy);
+              builder.context,
+              /* player= */ this,
+              playbackLooper,
+              componentListener,
+              clock,
+              builder.handleAudioBecomingNoisy
+                  ? AudioBecomingNoisyManager.MODE_ENABLED
+                  : AudioBecomingNoisyManager.MODE_DISABLED,
+              /* initialAutoModeEligible= */ true);
 
       if (builder.suppressPlaybackOnUnsuitableOutput) {
         suitableOutputChecker = builder.suitableOutputChecker;
@@ -479,10 +491,18 @@ import org.jspecify.annotations.Nullable;
                 ? C.WAKE_MODE_NONE
                 : C.WAKE_MODE_LOCAL;
       }
-      wakeLockManager = new WakeLockManager(builder.context, playbackLooper, clock);
-      wakeLockManager.setEnabled(wakeMode != C.WAKE_MODE_NONE);
-      wifiLockManager = new WifiLockManager(builder.context, playbackLooper, clock);
-      wifiLockManager.setEnabled(wakeMode == C.WAKE_MODE_NETWORK);
+      wakeLockManager =
+          new WakeLockManager(
+              builder.context,
+              playbackLooper,
+              clock,
+              /* initialEnabled= */ wakeMode != C.WAKE_MODE_NONE);
+      wifiLockManager =
+          new WifiLockManager(
+              builder.context,
+              playbackLooper,
+              clock,
+              /* initialEnabled= */ wakeMode == C.WAKE_MODE_NETWORK);
       deviceInfo = DeviceInfo.UNKNOWN;
       videoSize = VideoSize.UNKNOWN;
       surfaceSize = Size.UNKNOWN;
@@ -516,6 +536,10 @@ import org.jspecify.annotations.Nullable;
         sendRendererMessage(
             TRACK_TYPE_AUDIO, MSG_SET_AUDIO_OUTPUT_PROVIDER, builder.audioOutputProvider);
       }
+      sendRendererMessage(
+          TRACK_TYPE_AUDIO,
+          MSG_QUERY_HAS_AUDIBLE_AUDIO_OUTPUT,
+          (Consumer<Boolean>) this::onAudioRendererAudibilityQueried);
     } finally {
       constructorFinished.open();
     }
@@ -1334,20 +1358,6 @@ import org.jspecify.annotations.Nullable;
   }
 
   @Override
-  @Deprecated
-  public TrackGroupArray getCurrentTrackGroups() {
-    verifyApplicationThread();
-    return playbackInfo.trackGroups;
-  }
-
-  @Override
-  @Deprecated
-  public TrackSelectionArray getCurrentTrackSelections() {
-    verifyApplicationThread();
-    return new TrackSelectionArray(playbackInfo.trackSelectorResult.selections);
-  }
-
-  @Override
   public Tracks getCurrentTracks() {
     verifyApplicationThread();
     return playbackInfo.trackSelectorResult.tracks;
@@ -1357,7 +1367,7 @@ import org.jspecify.annotations.Nullable;
   public TrackSelectionParameters getTrackSelectionParameters() {
     verifyApplicationThread();
     TrackSelectionParameters parameters = trackSelector.getParameters();
-    return scrubbingModeEnabled
+    return !keepTracksSelectedDuringScrubbing && scrubbingModeEnabled
         ? parameters
             .buildUpon()
             .setDisabledTrackTypes(disabledTrackTypesWithoutScrubbingMode)
@@ -1373,7 +1383,7 @@ import org.jspecify.annotations.Nullable;
     }
     TrackSelectionParameters publicParametersBeforeUpdate = getTrackSelectionParameters();
     TrackSelectionParameters internalParameters;
-    if (scrubbingModeEnabled) {
+    if (!keepTracksSelectedDuringScrubbing && scrubbingModeEnabled) {
       this.disabledTrackTypesWithoutScrubbingMode = parameters.disabledTrackTypes;
       internalParameters =
           addDisabledTrackTypes(parameters, scrubbingModeParameters.disabledTrackTypes);
@@ -1730,7 +1740,8 @@ import org.jspecify.annotations.Nullable;
       return;
     }
     this.scrubbingModeEnabled = scrubbingModeEnabled;
-    if (!scrubbingModeParameters.disabledTrackTypes.isEmpty()
+    if (!keepTracksSelectedDuringScrubbing
+        && !scrubbingModeParameters.disabledTrackTypes.isEmpty()
         && trackSelector.isSetParametersSupported()) {
       TrackSelectionParameters previousTrackSelectionParameters = trackSelector.getParameters();
       TrackSelectionParameters newTrackSelectionParameters;
@@ -1773,7 +1784,8 @@ import org.jspecify.annotations.Nullable;
     ScrubbingModeParameters previousParameters = this.scrubbingModeParameters;
     this.scrubbingModeParameters = scrubbingModeParameters;
     internalPlayer.setScrubbingModeParameters(scrubbingModeParameters);
-    if (scrubbingModeEnabled
+    if (!keepTracksSelectedDuringScrubbing
+        && scrubbingModeEnabled
         && trackSelector.isSetParametersSupported()
         && !previousParameters.disabledTrackTypes.equals(
             scrubbingModeParameters.disabledTrackTypes)) {
@@ -1820,6 +1832,13 @@ import org.jspecify.annotations.Nullable;
       return;
     }
     audioBecomingNoisyManager.setEnabled(handleAudioBecomingNoisy);
+  }
+
+  /** Returns whether any audio renderer attached to this player outputs audible audio. */
+  @VisibleForTesting
+  /* package */ boolean hasAudibleAudioRenderer() {
+    verifyApplicationThread();
+    return hasAudibleAudioRenderer;
   }
 
   @Override
@@ -2361,7 +2380,9 @@ import org.jspecify.annotations.Nullable;
     }
     MediaMetadata newMediaMetadata = buildUpdatedMediaMetadata();
     boolean metadataChanged = !newMediaMetadata.equals(mediaMetadata);
-    mediaMetadata = newMediaMetadata;
+    if (metadataChanged || newMediaMetadata.extras != mediaMetadata.extras) {
+      mediaMetadata = newMediaMetadata;
+    }
     boolean playWhenReadyChanged =
         previousPlaybackInfo.playWhenReady != newPlaybackInfo.playWhenReady;
     boolean playbackStateChanged =
@@ -2410,9 +2431,15 @@ import org.jspecify.annotations.Nullable;
     }
     if (previousPlaybackInfo.trackSelectorResult != newPlaybackInfo.trackSelectorResult) {
       trackSelector.onSelectionActivated(newPlaybackInfo.trackSelectorResult.info);
-      listeners.queueEvent(
-          Player.EVENT_TRACKS_CHANGED,
-          listener -> listener.onTracksChanged(newPlaybackInfo.trackSelectorResult.tracks));
+      if (!keepTracksSelectedDuringScrubbing
+          || !previousPlaybackInfo.periodId.equals(newPlaybackInfo.periodId)
+          || previousPlaybackInfo.trackSelectorResult == emptyTrackSelectorResult
+          || !previousPlaybackInfo.trackSelectorResult.tracks.equals(
+              newPlaybackInfo.trackSelectorResult.tracks)) {
+        listeners.queueEvent(
+            Player.EVENT_TRACKS_CHANGED,
+            listener -> listener.onTracksChanged(newPlaybackInfo.trackSelectorResult.tracks));
+      }
     }
     if (metadataChanged) {
       final MediaMetadata finalMediaMetadata = mediaMetadata;
@@ -2824,7 +2851,6 @@ import org.jspecify.annotations.Nullable;
               /* discontinuityStartPositionUs= */ positionUs,
               /* totalBufferedDurationUs= */ 0,
               clock.elapsedRealtime(),
-              TrackGroupArray.EMPTY,
               emptyTrackSelectorResult,
               /* staticMetadata= */ ImmutableList.of());
       playbackInfo = playbackInfo.copyWithLoadingMediaPeriodId(dummyMediaPeriodId);
@@ -2862,7 +2888,6 @@ import org.jspecify.annotations.Nullable;
               /* discontinuityStartPositionUs= */ newContentPositionUs,
               /* totalBufferedDurationUs= */ 0,
               clock.elapsedRealtime(),
-              playingPeriodChanged ? TrackGroupArray.EMPTY : playbackInfo.trackGroups,
               playingPeriodChanged ? emptyTrackSelectorResult : playbackInfo.trackSelectorResult,
               playingPeriodChanged ? ImmutableList.of() : playbackInfo.staticMetadata);
       playbackInfo = playbackInfo.copyWithLoadingMediaPeriodId(newPeriodId);
@@ -2889,7 +2914,6 @@ import org.jspecify.annotations.Nullable;
                 playbackInfo.discontinuityStartPositionUs,
                 /* totalBufferedDurationUs= */ maskedBufferedPositionUs - playbackInfo.positionUs,
                 clock.elapsedRealtime(),
-                playbackInfo.trackGroups,
                 playbackInfo.trackSelectorResult,
                 playbackInfo.staticMetadata);
         playbackInfo = playbackInfo.copyWithLoadingMediaPeriodId(newPeriodId);
@@ -2914,7 +2938,6 @@ import org.jspecify.annotations.Nullable;
               /* discontinuityStartPositionUs= */ newContentPositionUs,
               maskedTotalBufferedDurationUs,
               clock.elapsedRealtime(),
-              playbackInfo.trackGroups,
               playbackInfo.trackSelectorResult,
               playbackInfo.staticMetadata);
       playbackInfo.bufferedPositionUs = maskedBufferedPositionUs;
@@ -3289,6 +3312,16 @@ import org.jspecify.annotations.Nullable;
         EVENT_AUDIO_SESSION_ID, listener -> listener.onAudioSessionIdChanged(newAudioSessionId));
   }
 
+  private void onAudioRendererAudibilityQueried(boolean hasAudibleOutput) {
+    if (hasAudibleOutput) {
+      playbackInfoUpdateHandler.post(() -> {
+        if (!playerReleased) {
+          hasAudibleAudioRenderer = true;
+        }
+      });
+    }
+  }
+
   private static DeviceInfo createDeviceInfo(@Nullable StreamVolumeManager streamVolumeManager) {
     return new DeviceInfo.Builder(DeviceInfo.PLAYBACK_TYPE_LOCAL)
         .setMinVolume(streamVolumeManager != null ? streamVolumeManager.getMinVolume() : 0)
@@ -3570,16 +3603,17 @@ import org.jspecify.annotations.Nullable;
     }
 
     // TextOutput implementation
-    @SuppressWarnings("deprecation") // Intentionally forwarding deprecating callback
-    @Override
-    public void onCues(List<Cue> cues) {
-      listeners.sendEvent(EVENT_CUES, listener -> listener.onCues(cues));
-    }
 
+    @SuppressWarnings("deprecation") // Forwarding to deprecated callback.
     @Override
     public void onCues(CueGroup cueGroup) {
       currentCueGroup = cueGroup;
-      listeners.sendEvent(EVENT_CUES, listener -> listener.onCues(cueGroup));
+      listeners.sendEvent(
+          EVENT_CUES,
+          listener -> {
+            listener.onCues(cueGroup.cues);
+            listener.onCues(cueGroup);
+          });
     }
 
     // MetadataOutput implementation

@@ -44,6 +44,7 @@ dependencies {
   testImplementation(libs.androidx.test.espresso.core)
   testImplementation(libs.robolectric)
   testImplementation(libs.guava.testlib)
+  testImplementation(libs.kotlin.test)
   androidTestImplementation(libs.androidx.test.runner)
   androidTestImplementation(libs.kotlin.test)
 }

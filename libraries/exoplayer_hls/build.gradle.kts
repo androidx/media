@@ -24,7 +24,6 @@ dependencies {
   api(project(":lib-exoplayer"))
   testImplementation(project(":test-utils-robolectric"))
   testImplementation(project(":test-utils"))
-  testImplementation(project(":test-data"))
   testImplementation(libs.test.parameter.injector)
   testImplementation(libs.okhttp.mockwebserver)
   testImplementation(libs.robolectric)

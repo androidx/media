@@ -22,6 +22,8 @@ import static com.google.common.base.Preconditions.checkNotNull;
 
 import android.content.Context;
 import android.opengl.GLES20;
+import android.opengl.GLES30;
+import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.C;
 import androidx.media3.common.ColorInfo;
 import androidx.media3.common.GlObjectsProvider;
@@ -36,6 +38,7 @@ import androidx.media3.common.video.Frame;
 import androidx.media3.common.video.HagcMetadata;
 import com.google.common.collect.ImmutableMap;
 import java.io.IOException;
+import java.nio.FloatBuffer;
 import java.util.Arrays;
 import java.util.Map;
 import java.util.concurrent.Executor;
@@ -61,6 +64,7 @@ import org.jspecify.annotations.Nullable;
   private final TexturePool outputTexturePool;
 
   private @Nullable GlProgram glProgram;
+  private @Nullable GlGainLut glGainLut;
   private byte @Nullable [] lastPayloadBytes;
   private @Nullable HagcMetadata lastParsedMetadata;
 
@@ -141,13 +145,70 @@ import org.jspecify.annotations.Nullable;
     lastParsedMetadata = null;
     @Nullable GlProgram glProgramToDelete = glProgram;
     glProgram = null;
+    @Nullable GlGainLut glGainLutToRelease = glGainLut;
+    glGainLut = null;
     runAllAndAccumulateExceptions(
         () -> {
           if (glProgramToDelete != null) {
             glProgramToDelete.delete();
           }
         },
+        () -> {
+          if (glGainLutToRelease != null) {
+            glGainLutToRelease.release();
+          }
+        },
         outputTexturePool::deleteAllTextures);
+  }
+
+  @VisibleForTesting
+  /* package */ static GlProgram createGlProgram(Context context) throws GlException, IOException {
+    GlProgram glProgram =
+        new GlProgram(
+            context, R.raw.vertex_shader_transformation_es3, R.raw.fragment_shader_hagc_es3);
+    glProgram.setBufferAttribute(
+        "aFramePosition",
+        GlUtil.getNormalizedCoordinateBounds(),
+        GlUtil.HOMOGENEOUS_COORDINATE_VECTOR_SIZE);
+    glProgram.setFloatsUniform("uTransformationMatrix", GlUtil.create4x4IdentityMatrix());
+    glProgram.setFloatsUniform("uTexTransformationMatrix", GlUtil.create4x4IdentityMatrix());
+    return glProgram;
+  }
+
+  @VisibleForTesting
+  /* package */ static void drawFrame(
+      GlProgram glProgram,
+      int inputTexId,
+      GlTextureInfo outputTexture,
+      float referenceWhiteRatio,
+      GlGainLut glGainLut)
+      throws GlException {
+    GlUtil.focusFramebufferUsingCurrentContext(
+        outputTexture.fboId, outputTexture.width, outputTexture.height);
+    glProgram.use();
+    glProgram.setSamplerTexIdUniform("uTexSampler", inputTexId, /* texUnitIndex= */ 0);
+    glProgram.setFloatUniform("uReferenceWhiteRatio", referenceWhiteRatio);
+    glGainLut.bind(glProgram);
+    glProgram.bindAttributesAndUniforms();
+    GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, /* first= */ 0, /* count= */ 4);
+    GlUtil.checkGlError();
+  }
+
+  private void drawFrame(int inputTexId, GlTextureInfo outputTexture)
+      throws GlException, IOException {
+    GlProgram glProgram = this.glProgram;
+    if (glProgram == null) {
+      glProgram = createGlProgram(context);
+      this.glProgram = glProgram;
+    }
+    if (glGainLut == null) {
+      glGainLut = new GlGainLut();
+    }
+    // Scale linear BT.2020 (1.0 = 203 nits) relative to HAGC reference white.
+    float referenceWhiteRatio =
+        HagcMetadata.DEFAULT_HDR_REFERENCE_WHITE_NITS
+            / checkNotNull(lastParsedMetadata).hdrReferenceWhiteNits;
+    drawFrame(glProgram, inputTexId, outputTexture, referenceWhiteRatio, glGainLut);
   }
 
   private boolean shouldApplyToneMap(GlTextureFrame inputFrame) {
@@ -190,35 +251,6 @@ import org.jspecify.annotations.Nullable;
             != HagcMetadata.DEFAULT_HDR_REFERENCE_WHITE_NITS;
   }
 
-  private void drawFrame(int inputTexId, GlTextureInfo outputTexture)
-      throws GlException, IOException {
-    GlProgram glProgram = this.glProgram;
-    if (glProgram == null) {
-      glProgram =
-          new GlProgram(
-              context, R.raw.vertex_shader_transformation_es3, R.raw.fragment_shader_hagc_es3);
-      glProgram.setBufferAttribute(
-          "aFramePosition",
-          GlUtil.getNormalizedCoordinateBounds(),
-          GlUtil.HOMOGENEOUS_COORDINATE_VECTOR_SIZE);
-      glProgram.setFloatsUniform("uTransformationMatrix", GlUtil.create4x4IdentityMatrix());
-      glProgram.setFloatsUniform("uTexTransformationMatrix", GlUtil.create4x4IdentityMatrix());
-      this.glProgram = glProgram;
-    }
-    GlUtil.focusFramebufferUsingCurrentContext(
-        outputTexture.fboId, outputTexture.width, outputTexture.height);
-    glProgram.use();
-    glProgram.setSamplerTexIdUniform("uTexSampler", inputTexId, /* texUnitIndex= */ 0);
-    // Scale linear BT.2020 (1.0 = 203 nits) relative to HAGC reference white.
-    float referenceWhiteRatio =
-        HagcMetadata.DEFAULT_HDR_REFERENCE_WHITE_NITS
-            / checkNotNull(lastParsedMetadata).hdrReferenceWhiteNits;
-    glProgram.setFloatUniform("uReferenceWhiteRatio", referenceWhiteRatio);
-    glProgram.bindAttributesAndUniforms();
-    GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, /* first= */ 0, /* count= */ 4);
-    GlUtil.checkGlError();
-  }
-
   private static ImmutableMap<String, Object> getOutputMetadata(GlTextureFrame inputFrame) {
     ImmutableMap.Builder<String, Object> outputMetadata = ImmutableMap.builder();
     for (Map.Entry<String, Object> entry : inputFrame.getMetadata().entrySet()) {
@@ -242,6 +274,124 @@ import org.jspecify.annotations.Nullable;
     } catch (RuntimeException e) {
       // Dispatches on errorConsumerExecutor.
       onError(e);
+    }
+  }
+
+  @VisibleForTesting
+  /* package */ static final class GlGainLut {
+    // 256 entries keep interpolation error at the GL_RG16F half-float precision floor (<= 0.25 of
+    // a 10-bit step across [0, 1000] nits); larger tables add CPU work with no accuracy gain.
+    @VisibleForTesting /* package */ static final int LUT_SIZE = 256;
+    // ST 2094-50 Clause 6.2.5 brackets a target headroom with at most two active gain curves.
+    private static final int LUT_CHANNELS = 2;
+    // Caps LUT input at the nominal 1,000-nit HLG peak, normalized to 203-nit diffuse white = 1.0.
+    // TODO: b/575451990 - Lift the 1,000-nit cap for PQ/high-headroom content, add per-curve weight
+    // uniforms (uCurveWeight0/uCurveWeight1) for Clause 6.5.3 Formula (12) above-ceiling
+    // extrapolation pow(uMaxLinearInput / linearInput, curveWeight) (unweighted ratios
+    // over-compress when curveWeight < 1 or two curves are active), and support generic gain
+    // application color spaces.
+    private static final float MAX_SUPPORTED_NITS = 1000.0f;
+
+    @VisibleForTesting
+    /* package */ static final float MAX_LINEAR_INPUT =
+        MAX_SUPPORTED_NITS / HagcMetadata.DEFAULT_HDR_REFERENCE_WHITE_NITS;
+
+    private static final float IDENTITY_LINEAR_GAIN = 1.0f;
+    private static final float[] ZERO_WEIGHTS = new float[] {0f, 0f, 0f};
+
+    private final float[] componentMixRgbWeights0;
+    private final float[] componentMixMaxMinComponentWeights0;
+    private final float[] componentMixRgbWeights1;
+    private final float[] componentMixMaxMinComponentWeights1;
+    private final int activeCurveCount;
+    private final int texId;
+
+    /* package */ GlGainLut() throws GlException {
+      // TODO: b/575451990 - Populate gain LUT curves from HagcToneMapper and re-upload via
+      // glTexSubImage2D on metadata/headroom changes once linear LUT support lands.
+      this(
+          /* curve0Gains= */ null,
+          ZERO_WEIGHTS,
+          ZERO_WEIGHTS,
+          /* curve1Gains= */ null,
+          ZERO_WEIGHTS,
+          ZERO_WEIGHTS);
+    }
+
+    // curve0Gains is null when 0 curves are active (for example, reference-white-only scaling when
+    // target headroom equals baseline headroom or alternates are empty); curve1Gains is null when 0
+    // or 1 curve is active.
+    @VisibleForTesting
+    /* package */ GlGainLut(
+        float @Nullable [] curve0Gains,
+        float[] componentMixRgbWeights0,
+        float[] componentMixMaxMinComponentWeights0,
+        float @Nullable [] curve1Gains,
+        float[] componentMixRgbWeights1,
+        float[] componentMixMaxMinComponentWeights1)
+        throws GlException {
+      checkArgument(curve0Gains == null || curve0Gains.length == LUT_SIZE);
+      checkArgument(curve1Gains == null || curve1Gains.length == LUT_SIZE);
+      checkArgument(curve0Gains != null || curve1Gains == null);
+      checkArgument(componentMixRgbWeights0.length == 3);
+      checkArgument(componentMixMaxMinComponentWeights0.length == 3);
+      checkArgument(componentMixRgbWeights1.length == 3);
+      checkArgument(componentMixMaxMinComponentWeights1.length == 3);
+      this.componentMixRgbWeights0 = componentMixRgbWeights0.clone();
+      this.componentMixMaxMinComponentWeights0 = componentMixMaxMinComponentWeights0.clone();
+      this.componentMixRgbWeights1 = componentMixRgbWeights1.clone();
+      this.componentMixMaxMinComponentWeights1 = componentMixMaxMinComponentWeights1.clone();
+      activeCurveCount = curve0Gains == null ? 0 : (curve1Gains == null ? 1 : 2);
+      float[] packedGainLut = new float[LUT_SIZE * LUT_CHANNELS];
+      if (curve0Gains == null) {
+        Arrays.fill(packedGainLut, IDENTITY_LINEAR_GAIN);
+      } else {
+        for (int i = 0; i < LUT_SIZE; i++) {
+          packedGainLut[2 * i] = curve0Gains[i];
+          packedGainLut[2 * i + 1] = curve1Gains != null ? curve1Gains[i] : IDENTITY_LINEAR_GAIN;
+        }
+      }
+      FloatBuffer buffer = GlUtil.createBuffer(packedGainLut);
+      texId = GlUtil.generateTexture();
+      try {
+        GlUtil.bindTexture(GLES20.GL_TEXTURE_2D, texId, GLES20.GL_LINEAR);
+        // Pack curve 0 into .r and curve 1 into .g of a 256x1 two-channel FP16 texture.
+        GLES20.glTexImage2D(
+            GLES20.GL_TEXTURE_2D,
+            /* level= */ 0,
+            /* internalformat= */ GLES30.GL_RG16F,
+            /* width= */ LUT_SIZE,
+            /* height= */ 1,
+            /* border= */ 0,
+            /* format= */ GLES30.GL_RG,
+            /* type= */ GLES20.GL_FLOAT,
+            /* pixels= */ buffer);
+        GlUtil.checkGlError();
+      } catch (GlException e) {
+        try {
+          GlUtil.deleteTexture(texId);
+        } catch (GlException deleteException) {
+          e.addSuppressed(deleteException);
+        }
+        throw e;
+      }
+    }
+
+    /* package */ void bind(GlProgram glProgram) {
+      // Texture unit 0 is bound to uTexSampler in drawFrame().
+      glProgram.setSamplerTexIdUniform("uGainLut", texId, /* texUnitIndex= */ 1);
+      glProgram.setFloatUniform("uMaxLinearInput", MAX_LINEAR_INPUT);
+      glProgram.setIntUniform("uCurveCount", activeCurveCount);
+      glProgram.setFloatsUniform("uComponentMixRgbWeights0", componentMixRgbWeights0);
+      glProgram.setFloatsUniform(
+          "uComponentMixMaxMinComponentWeights0", componentMixMaxMinComponentWeights0);
+      glProgram.setFloatsUniform("uComponentMixRgbWeights1", componentMixRgbWeights1);
+      glProgram.setFloatsUniform(
+          "uComponentMixMaxMinComponentWeights1", componentMixMaxMinComponentWeights1);
+    }
+
+    /* package */ void release() throws GlException {
+      GlUtil.deleteTexture(texId);
     }
   }
 }

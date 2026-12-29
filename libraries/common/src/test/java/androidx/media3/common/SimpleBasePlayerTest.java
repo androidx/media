@@ -65,6 +65,16 @@ import org.robolectric.shadows.ShadowLooper;
 @RunWith(AndroidJUnit4.class)
 public class SimpleBasePlayerTest {
 
+  private static final Tracks VIDEO_TRACKS =
+      new Tracks(
+          ImmutableList.of(
+              new Tracks.Group(
+                  new TrackGroup(
+                      new Format.Builder().setSampleMimeType(MimeTypes.VIDEO_H264).build()),
+                  /* adaptiveSupported= */ false,
+                  /* trackSupport= */ new int[] {C.FORMAT_HANDLED},
+                  /* trackSelected= */ new boolean[] {true})));
+
   private @Nullable Surface surface;
 
   @After
@@ -2384,67 +2394,6 @@ public class SimpleBasePlayerTest {
             return Futures.immediateVoidFuture();
           }
         };
-
-    player.setPlayWhenReady(true);
-
-    assertThat(callForwarded.get()).isFalse();
-  }
-
-  @Test
-  public void
-      setPlayWhenReady_withoutAvailableCommandAndThrowWhenCommandUnavailable_throwsIllegalStateException() {
-    State state =
-        new State.Builder()
-            .setAvailableCommands(
-                new Commands.Builder().addAllCommands().remove(Player.COMMAND_PLAY_PAUSE).build())
-            .build();
-    SimpleBasePlayer player =
-        new SimpleBasePlayer(Looper.myLooper()) {
-          {
-            setThrowWhenCommandUnavailable(true);
-          }
-
-          @Override
-          protected State getState() {
-            return state;
-          }
-        };
-
-    assertThrows(IllegalStateException.class, () -> player.setPlayWhenReady(true));
-  }
-
-  @Test
-  public void
-      setPlayWhenReady_afterReleaseWithoutAvailableCommandAndThrowWhenCommandUnavailable_isNotForwarded() {
-    State state =
-        new State.Builder()
-            .setAvailableCommands(
-                new Commands.Builder().addAllCommands().remove(Player.COMMAND_PLAY_PAUSE).build())
-            .build();
-    AtomicBoolean callForwarded = new AtomicBoolean();
-    SimpleBasePlayer player =
-        new SimpleBasePlayer(Looper.myLooper()) {
-          {
-            setThrowWhenCommandUnavailable(true);
-          }
-
-          @Override
-          protected State getState() {
-            return state;
-          }
-
-          @Override
-          protected ListenableFuture<?> handleRelease() {
-            return Futures.immediateVoidFuture();
-          }
-
-          @Override
-          protected ListenableFuture<?> handleSetPlayWhenReady(boolean playWhenReady) {
-            callForwarded.set(true);
-            return Futures.immediateVoidFuture();
-          }
-        };
-    player.release();
 
     player.setPlayWhenReady(true);
 
@@ -7552,100 +7501,6 @@ public class SimpleBasePlayerTest {
   }
 
   @Test
-  public void
-      setMediaItems_withJustSetMediaItemCommandForSingleItemPlaylistAndThrowWhenCommandUnavailable_isForwarded() {
-    State state =
-        new State.Builder()
-            .setAvailableCommands(
-                new Commands.Builder()
-                    .addAllCommands()
-                    .remove(Player.COMMAND_CHANGE_MEDIA_ITEMS)
-                    .build())
-            .build();
-    AtomicBoolean callForwarded = new AtomicBoolean();
-    SimpleBasePlayer player =
-        new SimpleBasePlayer(Looper.myLooper()) {
-          {
-            setThrowWhenCommandUnavailable(true);
-          }
-
-          @Override
-          protected State getState() {
-            return state;
-          }
-
-          @Override
-          protected ListenableFuture<?> handleSetMediaItems(
-              List<MediaItem> mediaItems, int startIndex, long startPositionMs) {
-            callForwarded.set(true);
-            return Futures.immediateVoidFuture();
-          }
-        };
-
-    player.setMediaItems(ImmutableList.of(new MediaItem.Builder().setMediaId("new").build()));
-
-    assertThat(callForwarded.get()).isTrue();
-  }
-
-  @Test
-  public void
-      setMediaItems_withoutAvailableCommandForSingleItemPlaylistAndThrowWhenCommandUnavailable_throwsIllegalStateException() {
-    State state =
-        new State.Builder()
-            .setAvailableCommands(
-                new Commands.Builder()
-                    .addAllCommands()
-                    .removeAll(Player.COMMAND_CHANGE_MEDIA_ITEMS, Player.COMMAND_SET_MEDIA_ITEM)
-                    .build())
-            .build();
-    SimpleBasePlayer player =
-        new SimpleBasePlayer(Looper.myLooper()) {
-          {
-            setThrowWhenCommandUnavailable(true);
-          }
-
-          @Override
-          protected State getState() {
-            return state;
-          }
-        };
-    ImmutableList<MediaItem> mediaItems =
-        ImmutableList.of(new MediaItem.Builder().setMediaId("new").build());
-
-    assertThrows(IllegalStateException.class, () -> player.setMediaItems(mediaItems));
-  }
-
-  @Test
-  public void
-      setMediaItems_withoutAvailableCommandForMultiItemPlaylistAndThrowWhenCommandUnavailable_throwsIllegalStateException() {
-    State state =
-        new State.Builder()
-            .setAvailableCommands(
-                new Commands.Builder()
-                    .addAllCommands()
-                    .remove(Player.COMMAND_CHANGE_MEDIA_ITEMS)
-                    .build())
-            .build();
-    SimpleBasePlayer player =
-        new SimpleBasePlayer(Looper.myLooper()) {
-          {
-            setThrowWhenCommandUnavailable(true);
-          }
-
-          @Override
-          protected State getState() {
-            return state;
-          }
-        };
-    ImmutableList<MediaItem> mediaItems =
-        ImmutableList.of(
-            new MediaItem.Builder().setMediaId("1").build(),
-            new MediaItem.Builder().setMediaId("2").build());
-
-    assertThrows(IllegalStateException.class, () -> player.setMediaItems(mediaItems));
-  }
-
-  @Test
   public void replaceMediaItems_immediateHandling_updatesStateAndInformsListeners() {
     State state =
         new State.Builder()
@@ -9304,6 +9159,342 @@ public class SimpleBasePlayerTest {
     long positionMs = livePositionSupplier.get();
 
     assertThat(positionMs).isEqualTo(150);
+  }
+
+  @Test
+  public void invalidateState_mediaItemTransitionWithEqualNonEmptyTracks_notifiesOnTracksChanged() {
+    SimpleBasePlayer.MediaItemData mediaItemData0 =
+        new SimpleBasePlayer.MediaItemData.Builder(/* uid= */ "uid0")
+            .setDurationUs(5_000_000)
+            .setTracks(VIDEO_TRACKS)
+            .build();
+    SimpleBasePlayer.MediaItemData mediaItemData1 =
+        new SimpleBasePlayer.MediaItemData.Builder(/* uid= */ "uid1")
+            .setDurationUs(5_000_000)
+            .setTracks(VIDEO_TRACKS)
+            .build();
+    State state1 =
+        new State.Builder()
+            .setPlaylist(ImmutableList.of(mediaItemData0, mediaItemData1))
+            .setCurrentMediaItemIndex(0)
+            .setContentPositionMs(5_000)
+            .build();
+    State state2 = state1.buildUpon().setCurrentMediaItemIndex(1).setContentPositionMs(0).build();
+    AtomicBoolean returnState2 = new AtomicBoolean();
+    SimpleBasePlayer player =
+        new SimpleBasePlayer(Looper.myLooper()) {
+          @Override
+          protected State getState() {
+            return returnState2.get() ? state2 : state1;
+          }
+        };
+    player.invalidateState();
+    Listener listener = mock(Listener.class);
+    player.addListener(listener);
+
+    returnState2.set(true);
+    player.invalidateState();
+
+    verify(listener).onTracksChanged(VIDEO_TRACKS);
+  }
+
+  @Test
+  public void invalidateState_repeatingItemWithNonEmptyTracks_notifiesOnTracksChanged() {
+    SimpleBasePlayer.MediaItemData mediaItemData =
+        new SimpleBasePlayer.MediaItemData.Builder(/* uid= */ "uid0")
+            .setDurationUs(5_000_000)
+            .setTracks(VIDEO_TRACKS)
+            .build();
+    State state1 =
+        new State.Builder()
+            .setPlaylist(ImmutableList.of(mediaItemData))
+            .setCurrentMediaItemIndex(0)
+            .setContentPositionMs(5_000)
+            .build();
+    State state2 = state1.buildUpon().setContentPositionMs(0).build();
+    AtomicBoolean returnState2 = new AtomicBoolean();
+    SimpleBasePlayer player =
+        new SimpleBasePlayer(Looper.myLooper()) {
+          @Override
+          protected State getState() {
+            return returnState2.get() ? state2 : state1;
+          }
+        };
+    player.invalidateState();
+    Listener listener = mock(Listener.class);
+    player.addListener(listener);
+
+    returnState2.set(true);
+    player.invalidateState();
+
+    verify(listener).onTracksChanged(VIDEO_TRACKS);
+  }
+
+  @Test
+  public void
+      invalidateState_multiPeriodTransitionWithEqualNonEmptyTracks_notifiesOnTracksChanged() {
+    SimpleBasePlayer.MediaItemData mediaItemData =
+        new SimpleBasePlayer.MediaItemData.Builder(/* uid= */ "window0")
+            .setPeriods(
+                ImmutableList.of(
+                    new SimpleBasePlayer.PeriodData.Builder(/* uid= */ "period0")
+                        .setDurationUs(5_000_000)
+                        .build(),
+                    new SimpleBasePlayer.PeriodData.Builder(/* uid= */ "period1")
+                        .setDurationUs(5_000_000)
+                        .build()))
+            .setTracks(VIDEO_TRACKS)
+            .build();
+    State state1 =
+        new State.Builder()
+            .setPlaylist(ImmutableList.of(mediaItemData))
+            .setCurrentMediaItemIndex(0)
+            .setContentPositionMs(2_000)
+            .build();
+    State state2 = state1.buildUpon().setContentPositionMs(6_000).build();
+    AtomicBoolean returnState2 = new AtomicBoolean();
+    SimpleBasePlayer player =
+        new SimpleBasePlayer(Looper.myLooper()) {
+          @Override
+          protected State getState() {
+            return returnState2.get() ? state2 : state1;
+          }
+        };
+    player.invalidateState();
+    Listener listener = mock(Listener.class);
+    player.addListener(listener);
+
+    returnState2.set(true);
+    player.invalidateState();
+
+    verify(listener).onTracksChanged(VIDEO_TRACKS);
+  }
+
+  @Test
+  public void invalidateState_adTransitionWithEqualNonEmptyTracks_notifiesOnTracksChanged() {
+    AdPlaybackState adPlaybackState =
+        new AdPlaybackState(/* adsId= */ "ads", /* adGroupTimesUs...= */ 0)
+            .withAdCount(/* adGroupIndex= */ 0, /* adCount= */ 2)
+            .withAdDurationsUs(/* adGroupIndex= */ 0, /* adDurationsUs...= */ 5_000_000, 5_000_000);
+    SimpleBasePlayer.MediaItemData mediaItemData =
+        new SimpleBasePlayer.MediaItemData.Builder(/* uid= */ "window0")
+            .setPeriods(
+                ImmutableList.of(
+                    new SimpleBasePlayer.PeriodData.Builder(/* uid= */ "period0")
+                        .setDurationUs(10_000_000)
+                        .setAdPlaybackState(adPlaybackState)
+                        .build()))
+            .setTracks(VIDEO_TRACKS)
+            .build();
+    State contentState =
+        new State.Builder()
+            .setPlaylist(ImmutableList.of(mediaItemData))
+            .setCurrentMediaItemIndex(0)
+            .setContentPositionMs(0)
+            .build();
+    State ad0State =
+        contentState
+            .buildUpon()
+            .setCurrentAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 0)
+            .build();
+    State ad1State =
+        contentState
+            .buildUpon()
+            .setCurrentAd(/* adGroupIndex= */ 0, /* adIndexInAdGroup= */ 1)
+            .build();
+    AtomicReference<State> currentState = new AtomicReference<>(contentState);
+    SimpleBasePlayer player =
+        new SimpleBasePlayer(Looper.myLooper()) {
+          @Override
+          protected State getState() {
+            return currentState.get();
+          }
+        };
+    player.invalidateState();
+    Listener listener = mock(Listener.class);
+    player.addListener(listener);
+
+    currentState.set(ad0State);
+    player.invalidateState();
+    currentState.set(ad1State);
+    player.invalidateState();
+    currentState.set(contentState);
+    player.invalidateState();
+
+    verify(listener, times(3)).onTracksChanged(VIDEO_TRACKS);
+  }
+
+  @Test
+  public void
+      addMediaItem_asyncPlaceholderResolvedWithEqualNonEmptyTracks_notifiesOnTracksChangedOnce() {
+    State initialState =
+        new State.Builder()
+            .setAvailableCommands(new Commands.Builder().addAllCommands().build())
+            .build();
+    State resolvedState =
+        initialState
+            .buildUpon()
+            .setPlaylist(
+                ImmutableList.of(
+                    new SimpleBasePlayer.MediaItemData.Builder(/* uid= */ "realUid")
+                        .setTracks(VIDEO_TRACKS)
+                        .build()))
+            .build();
+    SettableFuture<?> future = SettableFuture.create();
+    SimpleBasePlayer player =
+        new SimpleBasePlayer(Looper.myLooper()) {
+          @Override
+          protected State getState() {
+            return future.isDone() ? resolvedState : initialState;
+          }
+
+          @Override
+          protected ListenableFuture<?> handleAddMediaItems(int index, List<MediaItem> mediaItems) {
+            return future;
+          }
+
+          @Override
+          protected MediaItemData getPlaceholderMediaItemData(MediaItem mediaItem) {
+            return super.getPlaceholderMediaItemData(mediaItem)
+                .buildUpon()
+                .setTracks(VIDEO_TRACKS)
+                .build();
+          }
+        };
+    Listener listener = mock(Listener.class);
+    player.addListener(listener);
+
+    player.addMediaItem(MediaItem.EMPTY);
+    future.set(null);
+
+    verify(listener, times(1)).onTracksChanged(VIDEO_TRACKS);
+  }
+
+  @Test
+  public void invalidateState_samePeriodUpdateWithNonEmptyTracks_doesNotNotifyOnTracksChanged() {
+    SimpleBasePlayer.MediaItemData mediaItemData0 =
+        new SimpleBasePlayer.MediaItemData.Builder(/* uid= */ "uid0")
+            .setDurationUs(5_000_000)
+            .setTracks(VIDEO_TRACKS)
+            .build();
+    SimpleBasePlayer.MediaItemData mediaItemData1 =
+        new SimpleBasePlayer.MediaItemData.Builder(/* uid= */ "uid1")
+            .setDurationUs(5_000_000)
+            .setTracks(VIDEO_TRACKS)
+            .build();
+    State state0 =
+        new State.Builder()
+            .setPlaylist(ImmutableList.of(mediaItemData0, mediaItemData1))
+            .setCurrentMediaItemIndex(1)
+            .setContentPositionMs(1_000)
+            .build();
+    State state1 = state0.buildUpon().setContentPositionMs(4_000).build();
+    State state2 =
+        state1
+            .buildUpon()
+            .setPlaylist(ImmutableList.of(mediaItemData1))
+            .setCurrentMediaItemIndex(0)
+            .build();
+    AtomicReference<State> currentState = new AtomicReference<>(state0);
+    SimpleBasePlayer player =
+        new SimpleBasePlayer(Looper.myLooper()) {
+          @Override
+          protected State getState() {
+            return currentState.get();
+          }
+        };
+    player.invalidateState();
+    Listener listener = mock(Listener.class);
+    player.addListener(listener);
+
+    currentState.set(state1);
+    player.invalidateState();
+    currentState.set(state2);
+    player.invalidateState();
+
+    verify(listener, never()).onTracksChanged(any());
+  }
+
+  @Test
+  public void seekToNext_singleItemRepeatAllWithNonEmptyTracks_doesNotNotifyOnTracksChanged() {
+    SimpleBasePlayer.MediaItemData mediaItemData =
+        new SimpleBasePlayer.MediaItemData.Builder(/* uid= */ "uid0")
+            .setDurationUs(5_000_000)
+            .setTracks(VIDEO_TRACKS)
+            .build();
+    State initialState =
+        new State.Builder()
+            .setAvailableCommands(new Commands.Builder().addAllCommands().build())
+            .setRepeatMode(Player.REPEAT_MODE_ALL)
+            .setPlaylist(ImmutableList.of(mediaItemData))
+            .setCurrentMediaItemIndex(0)
+            .setContentPositionMs(2_000)
+            .build();
+    AtomicReference<State> currentState = new AtomicReference<>(initialState);
+    SimpleBasePlayer player =
+        new SimpleBasePlayer(Looper.myLooper()) {
+          @Override
+          protected State getState() {
+            return currentState.get();
+          }
+
+          @Override
+          protected ListenableFuture<?> handleSeek(
+              int mediaItemIndex, long positionMs, @Player.Command int seekCommand) {
+            currentState.set(
+                currentState
+                    .get()
+                    .buildUpon()
+                    .setCurrentMediaItemIndex(mediaItemIndex)
+                    .setContentPositionMs(positionMs == C.TIME_UNSET ? 0 : positionMs)
+                    .build());
+            return Futures.immediateVoidFuture();
+          }
+        };
+    player.invalidateState();
+    Listener listener = mock(Listener.class);
+    player.addListener(listener);
+
+    player.seekToNext();
+
+    verify(listener)
+        .onMediaItemTransition(mediaItemData.mediaItem, Player.MEDIA_ITEM_TRANSITION_REASON_SEEK);
+    verify(listener, never()).onTracksChanged(any());
+  }
+
+  @Test
+  public void invalidateState_mediaItemTransitionWithEmptyTracks_doesNotNotifyOnTracksChanged() {
+    SimpleBasePlayer.MediaItemData mediaItemData0 =
+        new SimpleBasePlayer.MediaItemData.Builder(/* uid= */ "uid0")
+            .setDurationUs(5_000_000)
+            .build();
+    SimpleBasePlayer.MediaItemData mediaItemData1 =
+        new SimpleBasePlayer.MediaItemData.Builder(/* uid= */ "uid1")
+            .setDurationUs(5_000_000)
+            .build();
+    State state1 =
+        new State.Builder()
+            .setPlaylist(ImmutableList.of(mediaItemData0, mediaItemData1))
+            .setCurrentMediaItemIndex(0)
+            .setContentPositionMs(5_000)
+            .build();
+    State state2 = state1.buildUpon().setCurrentMediaItemIndex(1).setContentPositionMs(0).build();
+    AtomicBoolean returnState2 = new AtomicBoolean();
+    SimpleBasePlayer player =
+        new SimpleBasePlayer(Looper.myLooper()) {
+          @Override
+          protected State getState() {
+            return returnState2.get() ? state2 : state1;
+          }
+        };
+    player.invalidateState();
+    Listener listener = mock(Listener.class);
+    player.addListener(listener);
+
+    returnState2.set(true);
+    player.invalidateState();
+
+    verify(listener, never()).onTracksChanged(any());
   }
 
   private static Object[] getAnyArguments(Method method) {

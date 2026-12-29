@@ -202,4 +202,30 @@ public final class ConstantBitrateSeekMapTest {
     long timeUs = constantBitrateSeekMap.getTimeUsAtPosition(2300);
     assertThat(timeUs).isEqualTo(constantBitrateSeekMap.getDurationUs());
   }
+
+  @Test
+  public void isEstimated_byDefault_returnsTrue() {
+    constantBitrateSeekMap =
+        new ConstantBitrateSeekMap(
+            /* inputLength= */ 2_300,
+            /* firstFrameBytePosition= */ 100,
+            /* bitrate= */ 8_000,
+            /* frameSize= */ 100);
+
+    assertThat(constantBitrateSeekMap.isEstimated()).isTrue();
+  }
+
+  @Test
+  public void isEstimated_whenConstructedWithFalse_returnsFalse() {
+    constantBitrateSeekMap =
+        new ConstantBitrateSeekMap(
+            /* inputLength= */ 2_300,
+            /* firstFrameBytePosition= */ 100,
+            /* bitrate= */ 8_000,
+            /* frameSize= */ 100,
+            /* allowSeeksIfLengthUnknown= */ false,
+            /* isEstimated= */ false);
+
+    assertThat(constantBitrateSeekMap.isEstimated()).isFalse();
+  }
 }

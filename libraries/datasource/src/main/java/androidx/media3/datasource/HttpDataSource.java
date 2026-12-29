@@ -245,16 +245,6 @@ public interface HttpDataSource extends DataSource {
     public final @Type int type;
 
     /**
-     * @deprecated Use {@link #HttpDataSourceException(DataSpec, int, int)
-     *     HttpDataSourceException(DataSpec, PlaybackException.ERROR_CODE_IO_UNSPECIFIED, int)}.
-     */
-    @UnstableApi
-    @Deprecated
-    public HttpDataSourceException(DataSpec dataSpec, @Type int type) {
-      this(dataSpec, PlaybackException.ERROR_CODE_IO_UNSPECIFIED, type);
-    }
-
-    /**
      * Constructs an HttpDataSourceException.
      *
      * @param dataSpec The {@link DataSpec}.
@@ -268,17 +258,6 @@ public interface HttpDataSource extends DataSource {
       super(assignErrorCode(errorCode, type));
       this.dataSpec = dataSpec;
       this.type = type;
-    }
-
-    /**
-     * @deprecated Use {@link #HttpDataSourceException(String, DataSpec, int, int)
-     *     HttpDataSourceException(String, DataSpec, PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
-     *     int)}.
-     */
-    @UnstableApi
-    @Deprecated
-    public HttpDataSourceException(String message, DataSpec dataSpec, @Type int type) {
-      this(message, dataSpec, PlaybackException.ERROR_CODE_IO_UNSPECIFIED, type);
     }
 
     /**
@@ -302,17 +281,6 @@ public interface HttpDataSource extends DataSource {
     }
 
     /**
-     * @deprecated Use {@link #HttpDataSourceException(IOException, DataSpec, int, int)
-     *     HttpDataSourceException(IOException, DataSpec,
-     *     PlaybackException.ERROR_CODE_IO_UNSPECIFIED, int)}.
-     */
-    @UnstableApi
-    @Deprecated
-    public HttpDataSourceException(IOException cause, DataSpec dataSpec, @Type int type) {
-      this(cause, dataSpec, PlaybackException.ERROR_CODE_IO_UNSPECIFIED, type);
-    }
-
-    /**
      * Constructs an HttpDataSourceException.
      *
      * @param cause The error cause.
@@ -330,18 +298,6 @@ public interface HttpDataSource extends DataSource {
       super(cause, assignErrorCode(errorCode, type));
       this.dataSpec = dataSpec;
       this.type = type;
-    }
-
-    /**
-     * @deprecated Use {@link #HttpDataSourceException(String, IOException, DataSpec, int, int)
-     *     HttpDataSourceException(String, IOException, DataSpec,
-     *     PlaybackException.ERROR_CODE_IO_UNSPECIFIED, int)}.
-     */
-    @UnstableApi
-    @Deprecated
-    public HttpDataSourceException(
-        String message, IOException cause, DataSpec dataSpec, @Type int type) {
-      this(message, cause, dataSpec, PlaybackException.ERROR_CODE_IO_UNSPECIFIED, type);
     }
 
     /**

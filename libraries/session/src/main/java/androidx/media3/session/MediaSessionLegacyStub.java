@@ -691,40 +691,12 @@ import org.jspecify.annotations.Nullable;
 
   @Override
   public void onSkipToNext() {
-    if (sessionImpl.getPlayerWrapper().isCommandAvailable(COMMAND_SEEK_TO_NEXT)) {
-      dispatchSessionTaskWithPlayerCommand(
-          COMMAND_SEEK_TO_NEXT,
-          controller -> sessionImpl.getPlayerWrapper().seekToNext(),
-          sessionCompat.getCurrentControllerInfo(),
-          /* isPackageNameEnforcedByPlatform= */ true,
-          /* callOnPlayerInteractionFinished= */ true);
-    } else {
-      dispatchSessionTaskWithPlayerCommand(
-          COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
-          controller -> sessionImpl.getPlayerWrapper().seekToNextMediaItem(),
-          sessionCompat.getCurrentControllerInfo(),
-          /* isPackageNameEnforcedByPlatform= */ true,
-          /* callOnPlayerInteractionFinished= */ true);
-    }
+    dispatchSessionTaskWithNextOrPreviousCommand(/* isNext= */ true);
   }
 
   @Override
   public void onSkipToPrevious() {
-    if (sessionImpl.getPlayerWrapper().isCommandAvailable(COMMAND_SEEK_TO_PREVIOUS)) {
-      dispatchSessionTaskWithPlayerCommand(
-          COMMAND_SEEK_TO_PREVIOUS,
-          controller -> sessionImpl.getPlayerWrapper().seekToPrevious(),
-          sessionCompat.getCurrentControllerInfo(),
-          /* isPackageNameEnforcedByPlatform= */ true,
-          /* callOnPlayerInteractionFinished= */ true);
-    } else {
-      dispatchSessionTaskWithPlayerCommand(
-          COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
-          controller -> sessionImpl.getPlayerWrapper().seekToPreviousMediaItem(),
-          sessionCompat.getCurrentControllerInfo(),
-          /* isPackageNameEnforcedByPlatform= */ true,
-          /* callOnPlayerInteractionFinished= */ true);
-    }
+    dispatchSessionTaskWithNextOrPreviousCommand(/* isNext= */ false);
   }
 
   @Override
@@ -760,21 +732,29 @@ import org.jspecify.annotations.Nullable;
 
   @Override
   public void onFastForward() {
+    onFastForward(/* isPackageNameEnforcedByPlatform= */ true);
+  }
+
+  /* package */ void onFastForward(boolean isPackageNameEnforcedByPlatform) {
     dispatchSessionTaskWithPlayerCommand(
         COMMAND_SEEK_FORWARD,
         controller -> sessionImpl.getPlayerWrapper().seekForward(),
         sessionCompat.getCurrentControllerInfo(),
-        /* isPackageNameEnforcedByPlatform= */ true,
+        isPackageNameEnforcedByPlatform,
         /* callOnPlayerInteractionFinished= */ true);
   }
 
   @Override
   public void onRewind() {
+    onRewind(/* isPackageNameEnforcedByPlatform= */ true);
+  }
+
+  /* package */ void onRewind(boolean isPackageNameEnforcedByPlatform) {
     dispatchSessionTaskWithPlayerCommand(
         COMMAND_SEEK_BACK,
         controller -> sessionImpl.getPlayerWrapper().seekBack(),
         sessionCompat.getCurrentControllerInfo(),
-        /* isPackageNameEnforcedByPlatform= */ true,
+        isPackageNameEnforcedByPlatform,
         /* callOnPlayerInteractionFinished= */ true);
   }
 
@@ -891,6 +871,58 @@ import org.jspecify.annotations.Nullable;
         /* callOnPlayerInteractionFinished= */ false);
   }
 
+  private void dispatchSessionTaskWithNextOrPreviousCommand(boolean isNext) {
+    @Nullable RemoteUserInfo remoteUserInfo = sessionCompat.getCurrentControllerInfo();
+    if (sessionImpl.isReleased()) {
+      return;
+    }
+    if (remoteUserInfo == null) {
+      Log.d(TAG, "RemoteUserInfo is null, ignoring " + (isNext ? "next" : "previous") + " command");
+      return;
+    }
+    postOrRunOnApplicationHandler(() ->
+        handleControllerTaskOnHandler(
+            remoteUserInfo,
+            /* isPackageNameEnforcedByPlatform= */ true,
+            controller -> {
+              @Player.Command
+              int primaryCommand = isNext ? COMMAND_SEEK_TO_NEXT : COMMAND_SEEK_TO_PREVIOUS;
+              @Player.Command
+              int fallbackCommand =
+                  isNext ? COMMAND_SEEK_TO_NEXT_MEDIA_ITEM : COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM;
+              @Player.Command
+              int command =
+                  !connectedControllersManager.isPlayerCommandAvailable(controller, primaryCommand)
+                          && connectedControllersManager.isPlayerCommandAvailable(
+                              controller, fallbackCommand)
+                      ? fallbackCommand
+                      : primaryCommand;
+              executePlayerCommandOnHandler(
+                  controller,
+                  command,
+                  c -> {
+                    PlayerWrapper playerWrapper = sessionImpl.getPlayerWrapper();
+                    switch (command) {
+                      case COMMAND_SEEK_TO_NEXT:
+                        playerWrapper.seekToNext();
+                        break;
+                      case COMMAND_SEEK_TO_NEXT_MEDIA_ITEM:
+                        playerWrapper.seekToNextMediaItem();
+                        break;
+                      case COMMAND_SEEK_TO_PREVIOUS:
+                        playerWrapper.seekToPrevious();
+                        break;
+                      case COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM:
+                        playerWrapper.seekToPreviousMediaItem();
+                        break;
+                      default:
+                        throw new IllegalStateException("Unexpected command: " + command);
+                    }
+                  },
+                  /* callOnPlayerInteractionFinished= */ true);
+            }));
+  }
+
   private void dispatchSessionTaskWithPlayerCommand(
       @Player.Command int command,
       SessionTask task,
@@ -908,46 +940,53 @@ import org.jspecify.annotations.Nullable;
         handleControllerTaskOnHandler(
             remoteUserInfo,
             isPackageNameEnforcedByPlatform,
-            controller -> {
-              if (!connectedControllersManager.isPlayerCommandAvailable(controller, command)) {
-                if (command == COMMAND_PLAY_PAUSE
-                    && !sessionImpl.getPlayerWrapper().getPlayWhenReady()) {
-                  Log.w(
-                      TAG,
-                      "Calling play() omitted due to COMMAND_PLAY_PAUSE not being available."
-                          + " If this play command has started the service for instance for"
-                          + " playback resumption, this may prevent the service from being"
-                          + " started into the foreground.");
-                }
-                return;
-              }
-              int resultCode = sessionImpl.onPlayerCommandRequestOnHandler(controller, command);
-              if (resultCode != RESULT_SUCCESS) {
-                // Don't run rejected command.
-                return;
-              }
+            controller ->
+                executePlayerCommandOnHandler(
+                    controller, command, task, callOnPlayerInteractionFinished)));
+  }
 
-              sessionImpl
-                  .callWithControllerForCurrentRequestSet(
-                      controller,
-                      () -> {
-                        try {
-                          task.run(controller);
-                        } catch (RemoteException e) {
-                          // That's TransactionTooLargeException or DeadSystemException.
-                          // We'd better to leave log for those cases because
-                          //   - TransactionTooLargeException means that we may need to fix our
-                          //     code (e.g. add pagination or special way to deliver Bitmap).
-                          //   - DeadSystemException means that errors around it can be ignored.
-                          Log.w(TAG, "Exception in " + controller, e);
-                        }
-                      })
-                  .run();
-              if (callOnPlayerInteractionFinished) {
-                sessionImpl.onPlayerInteractionFinishedOnHandler(
-                    controller, new Player.Commands.Builder().add(command).build());
+  private void executePlayerCommandOnHandler(
+      ControllerInfo controller,
+      @Player.Command int command,
+      SessionTask task,
+      boolean callOnPlayerInteractionFinished) {
+    if (!connectedControllersManager.isPlayerCommandAvailable(controller, command)) {
+      if (command == COMMAND_PLAY_PAUSE && !sessionImpl.getPlayerWrapper().getPlayWhenReady()) {
+        Log.w(
+            TAG,
+            "Calling play() omitted due to COMMAND_PLAY_PAUSE not being available."
+                + " If this play command has started the service for instance for"
+                + " playback resumption, this may prevent the service from being"
+                + " started into the foreground.");
+      }
+      return;
+    }
+    int resultCode = sessionImpl.onPlayerCommandRequestOnHandler(controller, command);
+    if (resultCode != RESULT_SUCCESS) {
+      // Don't run rejected command.
+      return;
+    }
+
+    sessionImpl
+        .callWithControllerForCurrentRequestSet(
+            controller,
+            () -> {
+              try {
+                task.run(controller);
+              } catch (RemoteException e) {
+                // That's TransactionTooLargeException or DeadSystemException.
+                // We'd better to leave log for those cases because
+                //   - TransactionTooLargeException means that we may need to fix our
+                //     code (e.g. add pagination or special way to deliver Bitmap).
+                //   - DeadSystemException means that errors around it can be ignored.
+                Log.w(TAG, "Exception in " + controller, e);
               }
-            }));
+            })
+        .run();
+    if (callOnPlayerInteractionFinished) {
+      sessionImpl.onPlayerInteractionFinishedOnHandler(
+          controller, new Player.Commands.Builder().add(command).build());
+    }
   }
 
   private void dispatchSessionTaskWithSetRatingSessionCommand(Rating rating) {

@@ -30,7 +30,6 @@ dependencies {
   implementation(project(":lib-decoder"))
   testImplementation(project(":lib-exoplayer"))
   testImplementation(project(":test-utils"))
-  testImplementation(project(":test-data"))
   testImplementation(libs.test.parameter.injector)
   testImplementation(libs.robolectric)
   androidTestImplementation(libs.androidx.test.runner)

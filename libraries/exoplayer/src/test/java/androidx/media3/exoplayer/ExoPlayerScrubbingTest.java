@@ -15,6 +15,8 @@
  */
 package androidx.media3.exoplayer;
 
+import static androidx.media3.exoplayer.RendererCapabilities.ADAPTIVE_NOT_SEAMLESS;
+import static androidx.media3.exoplayer.RendererCapabilities.TUNNELING_SUPPORTED;
 import static androidx.media3.test.utils.FakeSampleStream.FakeSampleStreamItem.END_OF_STREAM_ITEM;
 import static androidx.media3.test.utils.FakeSampleStream.FakeSampleStreamItem.oneByteSample;
 import static androidx.media3.test.utils.FakeSampleStream.FakeSampleStreamItem.sample;
@@ -52,24 +54,37 @@ import androidx.media3.common.Flags;
 import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
+import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
 import androidx.media3.common.Player.PositionInfo;
 import androidx.media3.common.Timeline;
 import androidx.media3.common.TrackSelectionParameters;
+import androidx.media3.common.Tracks;
 import androidx.media3.common.util.Clock;
 import androidx.media3.common.util.HandlerWrapper;
+import androidx.media3.datasource.TransferListener;
 import androidx.media3.exoplayer.analytics.AnalyticsListener;
+import androidx.media3.exoplayer.drm.DrmSessionEventListener;
+import androidx.media3.exoplayer.drm.DrmSessionManager;
 import androidx.media3.exoplayer.image.ExternallyLoadedImageDecoder;
 import androidx.media3.exoplayer.image.ImageDecoder;
 import androidx.media3.exoplayer.image.ImageOutput;
 import androidx.media3.exoplayer.image.ImageRenderer;
 import androidx.media3.exoplayer.mediacodec.ForwardingMediaCodecAdapter;
 import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter;
+import androidx.media3.exoplayer.source.MediaSource.MediaPeriodId;
+import androidx.media3.exoplayer.source.MediaSourceEventListener;
 import androidx.media3.exoplayer.source.MergingMediaSource;
+import androidx.media3.exoplayer.source.SampleStream;
+import androidx.media3.exoplayer.source.TrackGroupArray;
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
+import androidx.media3.exoplayer.trackselection.ExoTrackSelection;
+import androidx.media3.exoplayer.upstream.Allocator;
 import androidx.media3.exoplayer.video.VideoFrameMetadataListener;
 import androidx.media3.test.utils.ExoPlayerTestRunner;
 import androidx.media3.test.utils.FakeAudioRenderer;
 import androidx.media3.test.utils.FakeClock;
+import androidx.media3.test.utils.FakeMediaPeriod;
 import androidx.media3.test.utils.FakeMediaPeriod.TrackDataFactory;
 import androidx.media3.test.utils.FakeMediaSource;
 import androidx.media3.test.utils.FakeRenderer;
@@ -489,6 +504,55 @@ public final class ExoPlayerScrubbingTest {
     verify(mockAnalyticsListener).onAudioDisabled(any(), any());
     verify(mockAnalyticsListener)
         .onRendererReadyChanged(any(), anyInt(), eq(C.TRACK_TYPE_AUDIO), eq(false));
+    assertThat(player.getCurrentTracks().isTypeSelected(C.TRACK_TYPE_AUDIO)).isTrue();
+    assertThat(player.getTrackSelectionParameters())
+        .isEqualTo(trackSelectionParametersBeforeScrubbingMode);
+
+    player.setScrubbingModeEnabled(false);
+    // Audio remains logically selected synchronously as suppression clears on scrubbing exit.
+    assertThat(player.getPlaybackSuppressionReason())
+        .isEqualTo(Player.PLAYBACK_SUPPRESSION_REASON_NONE);
+    assertThat(player.getCurrentTracks().isTypeSelected(C.TRACK_TYPE_AUDIO)).isTrue();
+    advance(player).untilPendingCommandsAreFullyHandled();
+    verify(mockAnalyticsListener).onAudioEnabled(any(), any());
+    verify(mockAnalyticsListener)
+        .onRendererReadyChanged(any(), anyInt(), eq(C.TRACK_TYPE_AUDIO), eq(true));
+    assertThat(player.getCurrentTracks().isTypeSelected(C.TRACK_TYPE_AUDIO)).isTrue();
+    assertThat(player.getTrackSelectionParameters())
+        .isEqualTo(trackSelectionParametersBeforeScrubbingMode);
+    verify(mockAnalyticsListener, never()).onTracksChanged(any(), any());
+    verify(mockAnalyticsListener, never()).onTrackSelectionParametersChanged(any(), any());
+
+    player.release();
+    surface.release();
+  }
+
+  @Test
+  public void scrubbingMode_flagDisabled_updatesTracksOnScrubbingTransitions() throws Exception {
+    Flags.disableFlag(Flags.FLAG_KEEP_TRACKS_SELECTED_DURING_SCRUBBING);
+    Timeline timeline = new FakeTimeline();
+    ExoPlayer player =
+        new TestExoPlayerBuilder(ApplicationProvider.getApplicationContext())
+            .setStuckSuppressedDetectionTimeoutMs(Integer.MAX_VALUE)
+            .build();
+    Surface surface = new Surface(new SurfaceTexture(/* texName= */ 1));
+    player.setVideoSurface(surface);
+    player.setMediaSource(
+        new FakeMediaSource(
+            timeline, ExoPlayerTestRunner.VIDEO_FORMAT, ExoPlayerTestRunner.AUDIO_FORMAT));
+    player.prepare();
+    player.play();
+    advance(player).untilPosition(/* mediaItemIndex= */ 0, /* positionMs= */ 1000);
+    TrackSelectionParameters trackSelectionParametersBeforeScrubbingMode =
+        player.getTrackSelectionParameters();
+    AnalyticsListener mockAnalyticsListener = mock(AnalyticsListener.class);
+    player.addAnalyticsListener(mockAnalyticsListener);
+
+    player.setScrubbingModeEnabled(true);
+    advance(player).untilPendingCommandsAreFullyHandled();
+    verify(mockAnalyticsListener).onAudioDisabled(any(), any());
+    verify(mockAnalyticsListener)
+        .onRendererReadyChanged(any(), anyInt(), eq(C.TRACK_TYPE_AUDIO), eq(false));
     verify(mockAnalyticsListener)
         .onTracksChanged(any(), argThat(t -> !t.isTypeSelected(C.TRACK_TYPE_AUDIO)));
     assertThat(player.getTrackSelectionParameters())
@@ -507,6 +571,380 @@ public final class ExoPlayerScrubbingTest {
 
     player.release();
     surface.release();
+  }
+
+  @Test
+  public void enableAudioDuringScrubbing_updatesTracksAndEnablesAudioOnExit() throws Exception {
+    ExoPlayer player =
+        new TestExoPlayerBuilder(ApplicationProvider.getApplicationContext())
+            .setStuckSuppressedDetectionTimeoutMs(Integer.MAX_VALUE)
+            .build();
+    Surface surface = new Surface(new SurfaceTexture(/* texName= */ 1));
+    player.setVideoSurface(surface);
+    player.setTrackSelectionParameters(
+        player
+            .getTrackSelectionParameters()
+            .buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
+            .build());
+    player.setMediaSource(
+        new FakeMediaSource(
+            new FakeTimeline(),
+            ExoPlayerTestRunner.VIDEO_FORMAT,
+            ExoPlayerTestRunner.AUDIO_FORMAT));
+    player.prepare();
+    player.play();
+    advance(player).untilPosition(/* mediaItemIndex= */ 0, /* positionMs= */ 1000);
+    AnalyticsListener mockAnalyticsListener = mock(AnalyticsListener.class);
+    player.addAnalyticsListener(mockAnalyticsListener);
+    player.setScrubbingModeEnabled(true);
+    advance(player).untilPendingCommandsAreFullyHandled();
+
+    player.setTrackSelectionParameters(
+        player
+            .getTrackSelectionParameters()
+            .buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+            .build());
+    advance(player).untilPendingCommandsAreFullyHandled();
+    boolean audioSelectedDuringScrub = player.getCurrentTracks().isTypeSelected(C.TRACK_TYPE_AUDIO);
+    verify(mockAnalyticsListener, never()).onAudioEnabled(any(), any());
+    player.setScrubbingModeEnabled(false);
+    advance(player).untilPendingCommandsAreFullyHandled();
+    boolean audioSelectedAfterScrub = player.getCurrentTracks().isTypeSelected(C.TRACK_TYPE_AUDIO);
+    player.release();
+    surface.release();
+
+    assertThat(audioSelectedDuringScrub).isTrue();
+    assertThat(audioSelectedAfterScrub).isTrue();
+    ArgumentCaptor<Tracks> tracksCaptor = ArgumentCaptor.forClass(Tracks.class);
+    verify(mockAnalyticsListener).onTracksChanged(any(), tracksCaptor.capture());
+    assertThat(tracksCaptor.getValue().isTypeSelected(C.TRACK_TYPE_AUDIO)).isTrue();
+    verify(mockAnalyticsListener).onAudioEnabled(any(), any());
+  }
+
+  @Test
+  public void scrubbingMode_seekToVideoOnlyItem_updatesCurrentTracks() throws Exception {
+    ExoPlayer player =
+        new TestExoPlayerBuilder(ApplicationProvider.getApplicationContext())
+            .setStuckSuppressedDetectionTimeoutMs(Integer.MAX_VALUE)
+            .build();
+    Surface surface = new Surface(new SurfaceTexture(/* texName= */ 1));
+    player.setVideoSurface(surface);
+    player.setMediaSources(
+        ImmutableList.of(
+            new FakeMediaSource(
+                new FakeTimeline(),
+                ExoPlayerTestRunner.VIDEO_FORMAT,
+                ExoPlayerTestRunner.AUDIO_FORMAT),
+            new FakeMediaSource(new FakeTimeline(), ExoPlayerTestRunner.VIDEO_FORMAT)));
+    player.prepare();
+    player.play();
+    advance(player).untilPosition(/* mediaItemIndex= */ 0, /* positionMs= */ 1000);
+    AnalyticsListener mockAnalyticsListener = mock(AnalyticsListener.class);
+    player.addAnalyticsListener(mockAnalyticsListener);
+
+    player.setScrubbingModeEnabled(true);
+    advance(player).untilPendingCommandsAreFullyHandled();
+    player.seekTo(/* mediaItemIndex= */ 1, /* positionMs= */ 500);
+    advance(player).untilState(Player.STATE_READY);
+    advance(player).untilPendingCommandsAreFullyHandled();
+    boolean videoSelectedOnVideoOnlyItem =
+        player.getCurrentTracks().isTypeSelected(C.TRACK_TYPE_VIDEO);
+    boolean audioSelectedOnVideoOnlyItem =
+        player.getCurrentTracks().isTypeSelected(C.TRACK_TYPE_AUDIO);
+    player.setScrubbingModeEnabled(false);
+    advance(player).untilPendingCommandsAreFullyHandled();
+    player.release();
+    surface.release();
+
+    assertThat(videoSelectedOnVideoOnlyItem).isTrue();
+    assertThat(audioSelectedOnVideoOnlyItem).isFalse();
+    verify(mockAnalyticsListener, times(1))
+        .onTracksChanged(
+            any(),
+            argThat(t ->
+                t.isTypeSelected(C.TRACK_TYPE_VIDEO) && !t.isTypeSelected(C.TRACK_TYPE_AUDIO)));
+    verify(mockAnalyticsListener, never()).onAudioEnabled(any(), any());
+  }
+
+  @Test
+  public void scrubbingMode_enabledBeforePrepare_keepsAudioSelectedInTracks() throws Exception {
+    ExoPlayer player =
+        new TestExoPlayerBuilder(ApplicationProvider.getApplicationContext())
+            .setStuckSuppressedDetectionTimeoutMs(Integer.MAX_VALUE)
+            .build();
+    Surface surface = new Surface(new SurfaceTexture(/* texName= */ 1));
+    player.setVideoSurface(surface);
+    AnalyticsListener mockAnalyticsListener = mock(AnalyticsListener.class);
+    player.addAnalyticsListener(mockAnalyticsListener);
+    player.setScrubbingModeEnabled(true);
+
+    player.setMediaSource(
+        new FakeMediaSource(
+            new FakeTimeline(),
+            ExoPlayerTestRunner.VIDEO_FORMAT,
+            ExoPlayerTestRunner.AUDIO_FORMAT));
+    player.prepare();
+    player.play();
+    advance(player).untilState(Player.STATE_READY);
+    advance(player).untilPendingCommandsAreFullyHandled();
+    boolean audioSelectedWhileScrubbing =
+        player.getCurrentTracks().isTypeSelected(C.TRACK_TYPE_AUDIO);
+    verify(mockAnalyticsListener, never()).onAudioEnabled(any(), any());
+    player.setScrubbingModeEnabled(false);
+    advance(player).untilPendingCommandsAreFullyHandled();
+    player.release();
+    surface.release();
+
+    assertThat(audioSelectedWhileScrubbing).isTrue();
+    ArgumentCaptor<Tracks> tracksCaptor = ArgumentCaptor.forClass(Tracks.class);
+    verify(mockAnalyticsListener).onTracksChanged(any(), tracksCaptor.capture());
+    assertThat(tracksCaptor.getValue().isTypeSelected(C.TRACK_TYPE_AUDIO)).isTrue();
+    verify(mockAnalyticsListener).onAudioEnabled(any(), any());
+  }
+
+  @Test
+  public void scrubbingMode_customTrackSelector_disablesAudioTrack() throws Exception {
+    DefaultTrackSelector trackSelector =
+        new DefaultTrackSelector(ApplicationProvider.getApplicationContext()) {
+          @Override
+          public boolean isSetParametersSupported() {
+            return false;
+          }
+        };
+    ExoPlayer player =
+        new TestExoPlayerBuilder(ApplicationProvider.getApplicationContext())
+            .setTrackSelector(trackSelector)
+            .setStuckSuppressedDetectionTimeoutMs(Integer.MAX_VALUE)
+            .build();
+    Surface surface = new Surface(new SurfaceTexture(/* texName= */ 1));
+    player.setVideoSurface(surface);
+    player.setMediaSource(
+        new FakeMediaSource(
+            new FakeTimeline(),
+            ExoPlayerTestRunner.VIDEO_FORMAT,
+            ExoPlayerTestRunner.AUDIO_FORMAT));
+    player.prepare();
+    player.play();
+    advance(player).untilPosition(/* mediaItemIndex= */ 0, /* positionMs= */ 1000);
+    AnalyticsListener mockAnalyticsListener = mock(AnalyticsListener.class);
+    player.addAnalyticsListener(mockAnalyticsListener);
+
+    player.setScrubbingModeEnabled(true);
+    advance(player).untilPendingCommandsAreFullyHandled();
+    boolean audioSelectedWhileScrubbing =
+        player.getCurrentTracks().isTypeSelected(C.TRACK_TYPE_AUDIO);
+    player.setScrubbingModeEnabled(false);
+    advance(player).untilPendingCommandsAreFullyHandled();
+    player.release();
+    surface.release();
+
+    assertThat(audioSelectedWhileScrubbing).isTrue();
+    verify(mockAnalyticsListener).onAudioDisabled(any(), any());
+    verify(mockAnalyticsListener).onAudioEnabled(any(), any());
+    verify(mockAnalyticsListener, never()).onTracksChanged(any(), any());
+  }
+
+  @Test
+  public void scrubbingMode_doesNotSelectAudioStreamInMediaPeriod() throws Exception {
+    List<Boolean> audioStreamSelectedCalls = new ArrayList<>();
+    FakeMediaSource mediaSource =
+        new FakeMediaSource(
+            new FakeTimeline(),
+            ExoPlayerTestRunner.VIDEO_FORMAT,
+            ExoPlayerTestRunner.AUDIO_FORMAT) {
+          @Override
+          protected FakeMediaPeriod createMediaPeriod(
+              MediaPeriodId id,
+              TrackGroupArray trackGroupArray,
+              Allocator allocator,
+              MediaSourceEventListener.EventDispatcher mediaSourceEventDispatcher,
+              DrmSessionManager drmSessionManager,
+              DrmSessionEventListener.EventDispatcher drmEventDispatcher,
+              @Nullable TransferListener transferListener) {
+            return new FakeMediaPeriod(
+                trackGroupArray,
+                allocator,
+                /* singleSampleTimeUs= */ 0,
+                mediaSourceEventDispatcher,
+                drmSessionManager,
+                drmEventDispatcher,
+                /* deferOnPrepared= */ false) {
+              @Override
+              public long selectTracks(
+                  @Nullable ExoTrackSelection[] selections,
+                  boolean[] mayRetainStreamFlags,
+                  @Nullable SampleStream[] streams,
+                  boolean[] streamResetFlags,
+                  long positionUs) {
+                boolean hasAudioSelection = false;
+                for (@Nullable ExoTrackSelection selection : selections) {
+                  if (selection != null
+                      && MimeTypes.isAudio(selection.getFormat(/* index= */ 0).sampleMimeType)) {
+                    hasAudioSelection = true;
+                  }
+                }
+                audioStreamSelectedCalls.add(hasAudioSelection);
+                return super.selectTracks(
+                    selections, mayRetainStreamFlags, streams, streamResetFlags, positionUs);
+              }
+            };
+          }
+        };
+    ExoPlayer player =
+        new TestExoPlayerBuilder(ApplicationProvider.getApplicationContext())
+            .setStuckSuppressedDetectionTimeoutMs(Integer.MAX_VALUE)
+            .build();
+    Surface surface = new Surface(new SurfaceTexture(/* texName= */ 1));
+    player.setVideoSurface(surface);
+    player.setMediaSource(mediaSource);
+    player.prepare();
+    player.play();
+    advance(player).untilPosition(/* mediaItemIndex= */ 0, /* positionMs= */ 1000);
+
+    player.setScrubbingModeEnabled(true);
+    advance(player).untilPendingCommandsAreFullyHandled();
+    player.setTrackSelectionParameters(
+        player
+            .getTrackSelectionParameters()
+            .buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
+            .build());
+    advance(player).untilPendingCommandsAreFullyHandled();
+    boolean audioSelectedAfterDisableDuringScrub =
+        player.getCurrentTracks().isTypeSelected(C.TRACK_TYPE_AUDIO);
+    player.setTrackSelectionParameters(
+        player
+            .getTrackSelectionParameters()
+            .buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+            .build());
+    advance(player).untilPendingCommandsAreFullyHandled();
+    boolean audioSelectedAfterEnableDuringScrub =
+        player.getCurrentTracks().isTypeSelected(C.TRACK_TYPE_AUDIO);
+    player.setScrubbingModeEnabled(false);
+    advance(player).untilPendingCommandsAreFullyHandled();
+    player.release();
+    surface.release();
+
+    assertThat(audioSelectedAfterDisableDuringScrub).isFalse();
+    assertThat(audioSelectedAfterEnableDuringScrub).isTrue();
+    assertThat(audioStreamSelectedCalls).containsExactly(true, false, false, false, true).inOrder();
+  }
+
+  @Test
+  public void scrubbingMode_tunnelingEnabled_disablesVideoTunneling() throws Exception {
+    List<Boolean> videoTunnelingStates = new ArrayList<>();
+    FakeRenderer videoRenderer =
+        new FakeRenderer(C.TRACK_TYPE_VIDEO) {
+          @Override
+          public @Capabilities int supportsFormat(Format format) {
+            return MimeTypes.isVideo(format.sampleMimeType)
+                ? RendererCapabilities.create(
+                    C.FORMAT_HANDLED, ADAPTIVE_NOT_SEAMLESS, TUNNELING_SUPPORTED)
+                : RendererCapabilities.create(C.FORMAT_UNSUPPORTED_TYPE);
+          }
+
+          @Override
+          protected void onEnabled(boolean joining, boolean mayRenderStartOfStream) {
+            videoTunnelingStates.add(getConfiguration().tunneling);
+          }
+        };
+    FakeRenderer audioRenderer =
+        new FakeRenderer(C.TRACK_TYPE_AUDIO) {
+          @Override
+          public @Capabilities int supportsFormat(Format format) {
+            return MimeTypes.isAudio(format.sampleMimeType)
+                ? RendererCapabilities.create(
+                    C.FORMAT_HANDLED, ADAPTIVE_NOT_SEAMLESS, TUNNELING_SUPPORTED)
+                : RendererCapabilities.create(C.FORMAT_UNSUPPORTED_TYPE);
+          }
+        };
+    DefaultTrackSelector trackSelector =
+        new DefaultTrackSelector(ApplicationProvider.getApplicationContext());
+    trackSelector.setParameters(
+        trackSelector.buildUponParameters().setTunnelingEnabled(true).build());
+    ExoPlayer player =
+        new TestExoPlayerBuilder(ApplicationProvider.getApplicationContext())
+            .setRenderers(videoRenderer, audioRenderer)
+            .setTrackSelector(trackSelector)
+            .setStuckSuppressedDetectionTimeoutMs(Integer.MAX_VALUE)
+            .build();
+    player.setMediaSource(
+        new FakeMediaSource(
+            new FakeTimeline(),
+            ExoPlayerTestRunner.VIDEO_FORMAT,
+            ExoPlayerTestRunner.AUDIO_FORMAT));
+    player.prepare();
+    player.play();
+    advance(player).untilPosition(/* mediaItemIndex= */ 0, /* positionMs= */ 1000);
+
+    player.setScrubbingModeEnabled(true);
+    advance(player).untilPendingCommandsAreFullyHandled();
+    player.setScrubbingModeEnabled(false);
+    advance(player).untilPendingCommandsAreFullyHandled();
+    player.release();
+
+    assertThat(videoTunnelingStates).containsExactly(true, false, true).inOrder();
+  }
+
+  @Test
+  public void setScrubbingModeEnabledFalse_queuedSeekThrows_reEnablesAudioOnReprepare()
+      throws Exception {
+    AtomicBoolean throwOnQueuedSeekReset = new AtomicBoolean();
+    AtomicInteger resetsBeforeThrow = new AtomicInteger();
+    FakeRenderer videoRenderer =
+        new FakeRenderer(C.TRACK_TYPE_VIDEO) {
+          @Override
+          protected void onPositionReset(
+              long positionUs, boolean joining, boolean sampleStreamIsResetToKeyFrame)
+              throws ExoPlaybackException {
+            if (throwOnQueuedSeekReset.get()
+                && resetsBeforeThrow.getAndDecrement() == 0
+                && throwOnQueuedSeekReset.compareAndSet(true, false)) {
+              throw ExoPlaybackException.createForRenderer(
+                  new IllegalStateException("Queued scrub seek failure"),
+                  getName(),
+                  /* rendererIndex= */ 0,
+                  /* rendererFormat= */ null,
+                  C.FORMAT_HANDLED,
+                  /* mediaPeriodId= */ null,
+                  /* isRecoverable= */ false,
+                  PlaybackException.ERROR_CODE_UNSPECIFIED);
+            }
+            super.onPositionReset(positionUs, joining, sampleStreamIsResetToKeyFrame);
+          }
+        };
+    FakeRenderer audioRenderer = new FakeRenderer(C.TRACK_TYPE_AUDIO);
+    ExoPlayer player =
+        new TestExoPlayerBuilder(ApplicationProvider.getApplicationContext())
+            .setRenderers(videoRenderer, audioRenderer)
+            .setStuckSuppressedDetectionTimeoutMs(Integer.MAX_VALUE)
+            .build();
+    player.setMediaSource(
+        new FakeMediaSource(
+            new FakeTimeline(),
+            ExoPlayerTestRunner.VIDEO_FORMAT,
+            ExoPlayerTestRunner.AUDIO_FORMAT));
+    player.prepare();
+    player.play();
+    advance(player).untilPosition(/* mediaItemIndex= */ 0, /* positionMs= */ 1000);
+    player.setScrubbingModeEnabled(true);
+    advance(player).untilPendingCommandsAreFullyHandled();
+    assertThat(audioRenderer.getState()).isEqualTo(Renderer.STATE_DISABLED);
+
+    resetsBeforeThrow.set(1);
+    throwOnQueuedSeekReset.set(true);
+    player.seekTo(/* positionMs= */ 2000);
+    player.seekTo(/* positionMs= */ 3000);
+    player.setScrubbingModeEnabled(false);
+    advance(player).untilPlayerError();
+    player.prepare();
+    advance(player).untilState(Player.STATE_READY);
+
+    assertThat(audioRenderer.getState()).isEqualTo(Renderer.STATE_STARTED);
+    player.release();
   }
 
   @Test
@@ -535,8 +973,8 @@ public final class ExoPlayerScrubbingTest {
     InOrder analyticsListenerInOrder = inOrder(mockAnalyticsListener);
     analyticsListenerInOrder.verify(mockAnalyticsListener).onAudioDisabled(any(), any());
     // Manually disable the audio track which is already temporarily disabled by scrubbing mode.
-    // This is a no-op until scrubbing mode ends, at which point the audio track should stay
-    // disabled.
+    // The logical track selection updates immediately, and the audio track stays disabled after
+    // scrubbing mode ends.
     TrackSelectionParameters newTrackSelectionParameters =
         player
             .getTrackSelectionParameters()
@@ -548,16 +986,23 @@ public final class ExoPlayerScrubbingTest {
     analyticsListenerInOrder
         .verify(mockAnalyticsListener)
         .onTrackSelectionParametersChanged(any(), eq(newTrackSelectionParameters));
+    advance(player).untilPendingCommandsAreFullyHandled();
+    assertThat(player.getCurrentTracks().isTypeSelected(C.TRACK_TYPE_AUDIO)).isFalse();
+    analyticsListenerInOrder
+        .verify(mockAnalyticsListener)
+        .onTracksChanged(any(), argThat(t -> !t.isTypeSelected(C.TRACK_TYPE_AUDIO)));
 
     player.setScrubbingModeEnabled(false);
     assertThat(player.getTrackSelectionParameters()).isEqualTo(newTrackSelectionParameters);
     advance(player).untilPendingCommandsAreFullyHandled();
+    assertThat(player.getCurrentTracks().isTypeSelected(C.TRACK_TYPE_AUDIO)).isFalse();
     // This is never() because the InOrder verification above already 'consumed' the
     // expected onTrackSelectionParametersChanged call above, and we want to assert it's not fired
     // again when we leave scrubbing mode.
     analyticsListenerInOrder
         .verify(mockAnalyticsListener, never())
         .onTrackSelectionParametersChanged(any(), any());
+    analyticsListenerInOrder.verify(mockAnalyticsListener, never()).onTracksChanged(any(), any());
     analyticsListenerInOrder.verify(mockAnalyticsListener, never()).onAudioEnabled(any(), any());
 
     player.release();
@@ -671,12 +1116,15 @@ public final class ExoPlayerScrubbingTest {
     advance(player).untilPosition(/* mediaItemIndex= */ 0, /* positionMs= */ 1000);
     AnalyticsListener mockAnalyticsListener = mock(AnalyticsListener.class);
     player.addAnalyticsListener(mockAnalyticsListener);
+    TrackSelectionParameters initialParameters = player.getTrackSelectionParameters();
 
     player.setScrubbingModeEnabled(true);
+    TrackSelectionParameters parametersDuringScrubbing = player.getTrackSelectionParameters();
     advance(player).untilPendingCommandsAreFullyHandled();
     player.setScrubbingModeEnabled(false);
     advance(player).untilPendingCommandsAreFullyHandled();
 
+    assertThat(parametersDuringScrubbing).isEqualTo(initialParameters);
     verify(mockAnalyticsListener, never()).onAudioDisabled(any(), any());
 
     player.release();
@@ -713,6 +1161,7 @@ public final class ExoPlayerScrubbingTest {
     advance(player).untilPendingCommandsAreFullyHandled();
     // Check that the audio track gets re-enabled, because the parameters changed to configure this.
     verify(mockAnalyticsListener).onAudioEnabled(any(), any());
+    verify(mockAnalyticsListener, never()).onTracksChanged(any(), any());
 
     player.release();
     surface.release();

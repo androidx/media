@@ -21,6 +21,7 @@ import static com.google.common.base.Preconditions.checkState;
 
 import android.media.MediaCodecInfo.EncoderCapabilities;
 import androidx.media3.common.C;
+import androidx.media3.common.ColorInfo;
 import androidx.media3.common.Format;
 import androidx.media3.common.util.ExperimentalApi;
 import androidx.media3.transformer.VideoEncoderSettings;
@@ -89,7 +90,7 @@ public final class VideoEncoderConstraints {
     private float keyFrameIntervalSeconds;
     private boolean bFramesAllowed;
     private @VideoEncoderSettings.BitrateMode int bitrateMode;
-    private int bitDepth;
+    private @Nullable ColorInfo colorInfo;
 
     /**
      * Creates a new instance.
@@ -111,7 +112,6 @@ public final class VideoEncoderConstraints {
       keyFrameIntervalSeconds = 1;
       bFramesAllowed = true;
       bitrateMode = EncoderCapabilities.BITRATE_MODE_VBR;
-      bitDepth = 8;
     }
 
     private Builder(VideoEncoderConstraints constraints) {
@@ -124,7 +124,7 @@ public final class VideoEncoderConstraints {
       keyFrameIntervalSeconds = constraints.keyFrameIntervalSeconds;
       bFramesAllowed = constraints.bFramesAllowed;
       bitrateMode = constraints.bitrateMode;
-      bitDepth = constraints.bitDepth;
+      colorInfo = constraints.colorInfo;
     }
 
     /**
@@ -242,13 +242,14 @@ public final class VideoEncoderConstraints {
     }
 
     /**
-     * Sets the {@linkplain #bitDepth bit depth}.
+     * Sets the {@linkplain VideoEncoderConstraints#colorInfo color info}.
      *
-     * <p>The default is {@code 8}.
+     * <p>The default is {@code null}, which is treated as 8-bit standard dynamic range (SDR) video
+     * for model matching.
      */
     @CanIgnoreReturnValue
-    public Builder setBitDepth(int bitDepth) {
-      this.bitDepth = bitDepth;
+    public Builder setColorInfo(@Nullable ColorInfo colorInfo) {
+      this.colorInfo = colorInfo;
       return this;
     }
 
@@ -296,8 +297,11 @@ public final class VideoEncoderConstraints {
   /** The required bitrate mode for the encoder. */
   public final @VideoEncoderSettings.BitrateMode int bitrateMode;
 
-  /** The bit depth of the content to be encoded. */
-  public final int bitDepth;
+  /**
+   * The {@link ColorInfo} of the video to be encoded, or {@code null} for assumed standard dynamic
+   * range (SDR) video.
+   */
+  public final @Nullable ColorInfo colorInfo;
 
   private VideoEncoderConstraints(Builder builder) {
     checkState(
@@ -311,7 +315,7 @@ public final class VideoEncoderConstraints {
     keyFrameIntervalSeconds = builder.keyFrameIntervalSeconds;
     bFramesAllowed = builder.bFramesAllowed;
     bitrateMode = builder.bitrateMode;
-    bitDepth = builder.bitDepth;
+    colorInfo = builder.colorInfo;
   }
 
   /** Returns a {@link Builder} initialized with the values of this instance. */
@@ -337,7 +341,7 @@ public final class VideoEncoderConstraints {
         && Float.compare(keyFrameIntervalSeconds, that.keyFrameIntervalSeconds) == 0
         && bFramesAllowed == that.bFramesAllowed
         && bitrateMode == that.bitrateMode
-        && bitDepth == that.bitDepth;
+        && Objects.equals(colorInfo, that.colorInfo);
   }
 
   @Override
@@ -352,7 +356,7 @@ public final class VideoEncoderConstraints {
         keyFrameIntervalSeconds,
         bFramesAllowed,
         bitrateMode,
-        bitDepth);
+        colorInfo);
   }
 
   @Override
@@ -367,7 +371,7 @@ public final class VideoEncoderConstraints {
         .add("keyFrameIntervalSeconds", keyFrameIntervalSeconds)
         .add("bFramesAllowed", bFramesAllowed)
         .add("bitrateMode", bitrateMode)
-        .add("bitDepth", bitDepth)
+        .add("colorInfo", colorInfo)
         .toString();
   }
 }

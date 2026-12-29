@@ -31,9 +31,10 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
  * <p>The handling of wake locks requires the {@link android.Manifest.permission#WAKE_LOCK}
  * permission.
  *
- * <p>The class must be used from a single thread. This can be the main thread as all blocking
- * operations are internally handled on the background {@link Looper} thread provided in the
- * constructor.
+ * <p>The constructor may be called on any thread, provided there is a happens-before relationship
+ * between construction and any subsequent use of this class. All other methods must be called from
+ * a single thread. This can be the main thread as all blocking operations are internally handled on
+ * the background {@link Looper} thread provided in the constructor.
  */
 @UnstableApi
 public final class WakeLockManager {
@@ -50,23 +51,44 @@ public final class WakeLockManager {
   private boolean stayAwake;
 
   /**
-   * Creates the wake lock manager.
+   * Creates the wake lock manager with wake lock handling initially disabled.
    *
-   * @param context A {@link Context}
+   * <p>This constructor may be called on any thread, provided there is a happens-before
+   * relationship between construction and any subsequent use of this class.
+   *
+   * @param context A {@link Context}.
    * @param wakeLockLooper A background {@link Looper} to call wake lock system calls on.
    * @param clock The {@link Clock} to schedule handler messages.
    */
   public WakeLockManager(Context context, Looper wakeLockLooper, Clock clock) {
+    this(context, wakeLockLooper, clock, /* initialEnabled= */ false);
+  }
+
+  /**
+   * Creates the wake lock manager.
+   *
+   * <p>This constructor may be called on any thread, provided there is a happens-before
+   * relationship between construction and any subsequent use of this class.
+   *
+   * @param context A {@link Context}.
+   * @param wakeLockLooper A background {@link Looper} to call wake lock system calls on.
+   * @param clock The {@link Clock} to schedule handler messages.
+   * @param initialEnabled Whether wake lock handling is initially enabled.
+   */
+  public WakeLockManager(
+      Context context, Looper wakeLockLooper, Clock clock, boolean initialEnabled) {
     wakeLockManagerInternal = new WakeLockManagerInternal(context.getApplicationContext());
     wakeLockHandler = clock.createHandler(wakeLockLooper, /* callback= */ null);
     mainHandler = clock.createHandler(Looper.getMainLooper(), /* callback= */ null);
+    this.enabled = initialEnabled;
   }
 
   /**
    * Sets whether to enable the acquiring and releasing of the {@link WakeLock}.
    *
-   * <p>By default, wake lock handling is not enabled. Enabling this will acquire the wake lock if
-   * necessary. Disabling this will release the wake lock if it is held.
+   * <p>When using {@link #WakeLockManager(Context, Looper, Clock)}, wake lock handling is initially
+   * disabled. Enabling this will acquire the wake lock if necessary. Disabling this will release
+   * the wake lock if it is held.
    *
    * <p>Enabling {@link WakeLock} requires the {@link android.Manifest.permission#WAKE_LOCK}.
    *
@@ -83,8 +105,8 @@ public final class WakeLockManager {
   /**
    * Sets whether to acquire or release the {@link WakeLock}.
    *
-   * <p>Please note this method requires wake lock handling to be enabled through setEnabled(boolean
-   * enable) to actually have an impact on the {@link WakeLock}.
+   * <p>Please note this method requires wake lock handling to be enabled via the constructor or
+   * {@link #setEnabled(boolean)} to actually have an impact on the {@link WakeLock}.
    *
    * @param stayAwake True if the player should acquire the {@link WakeLock}. False if the player
    *     should release.

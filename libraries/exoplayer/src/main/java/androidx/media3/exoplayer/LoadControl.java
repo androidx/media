@@ -215,20 +215,7 @@ public interface LoadControl {
    *
    * @param playerId The {@linkplain PlayerId ID of the player} that was stopped.
    */
-  @SuppressWarnings("deprecation") // Calling deprecated version of this method.
-  default void onStopped(PlayerId playerId) {
-    onStopped();
-  }
-
-  /**
-   * @deprecated Implement {@link #onStopped(PlayerId)} instead.
-   */
-  @Deprecated
-  default void onStopped() {
-    // Media3 ExoPlayer will never call this method. This default implementation provides an
-    // implementation to please the compiler only.
-    throw new IllegalStateException("onStopped not implemented");
-  }
+  void onStopped(PlayerId playerId);
 
   /**
    * Called by the player when released.

@@ -132,8 +132,8 @@ public final class BitmapProcessor {
       Bitmap scaled =
           Bitmap.createScaledBitmap(
               bitmap,
-              Math.round(bitmap.getWidth() * ratio),
-              Math.round(bitmap.getHeight() * ratio),
+              Math.max(1, Math.round(bitmap.getWidth() * ratio)),
+              Math.max(1, Math.round(bitmap.getHeight() * ratio)),
               /* filter= */ true);
       bitmapToCompress = scaled;
     }

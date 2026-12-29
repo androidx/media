@@ -241,7 +241,7 @@ public final class RawResourceDataSource extends BaseDataSource {
               PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND);
         }
       }
-      if (path.matches("\\d+")) {
+      if (path.matches("-?\\d+")) {
         resourceId = parseResourceId(path);
       } else {
         // The javadoc of this class already discourages the URI form that requires this API call.

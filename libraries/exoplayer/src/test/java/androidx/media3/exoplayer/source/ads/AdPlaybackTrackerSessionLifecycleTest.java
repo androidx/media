@@ -64,6 +64,7 @@ import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.base.Defaults;
 import com.google.common.collect.ImmutableList;
+import com.google.common.util.concurrent.ListenableFuture;
 import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -837,7 +838,7 @@ public final class AdPlaybackTrackerSessionLifecycleTest {
   }
 
   @Test
-  public void allPublicMethods_afterRelease_throwIllegalStateExceptionOrNoOp() {
+  public void allPublicMethods_afterRelease_throwIllegalStateExceptionOrNoOp() throws Exception {
     AdPlaybackTracker.SdkBridge standaloneBridge = mock(AdPlaybackTracker.SdkBridge.class);
     standaloneTracker = new AdPlaybackTracker(standaloneBridge);
     standaloneTracker.release();
@@ -868,13 +869,19 @@ public final class AdPlaybackTrackerSessionLifecycleTest {
         () -> standaloneTracker.skipAdGroup(ADS_ID, /* adGroupIndex= */ 0));
 
     // Late AdsMediaSource callbacks after release() are handled gracefully without throwing:
-    // startSession publishes an empty AdPlaybackState so playback can proceed without ads.
+    // resolveContentMediaItem returns an immediate future with originalMediaItem, and startSession
+    // publishes an empty AdPlaybackState so playback can proceed without ads.
+    MediaItem originalMediaItem = createContentMediaItem(ADS_ID);
+    ListenableFuture<MediaItem> resolutionFuture =
+        standaloneTracker.resolveContentMediaItem(ADS_ID, originalMediaItem, adViewProvider);
+    assertThat(resolutionFuture.isDone()).isTrue();
+    assertThat(resolutionFuture.get()).isSameInstanceAs(originalMediaItem);
     AdsLoader.EventListener mockEventListener = mock(AdsLoader.EventListener.class);
     AdPlaybackState stateWithAd =
         new AdPlaybackState(ADS_ID, /* adGroupTimesUs...= */ 0L)
             .withAdCount(/* adGroupIndex= */ 0, /* adCount= */ 1);
     standaloneTracker.startSession(
-        createContentMediaItem(ADS_ID), adViewProvider, mockEventListener, stateWithAd);
+        originalMediaItem, adViewProvider, mockEventListener, stateWithAd);
     verify(mockEventListener).onAdPlaybackState(new AdPlaybackState(ADS_ID));
     assertThat(standaloneTracker.stopSession(ADS_ID)).isNull();
     standaloneTracker.handlePrepareComplete(

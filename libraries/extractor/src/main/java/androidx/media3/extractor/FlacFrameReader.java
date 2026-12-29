@@ -15,6 +15,9 @@
  */
 package androidx.media3.extractor;
 
+import static androidx.annotation.RestrictTo.Scope.LIBRARY;
+
+import androidx.annotation.RestrictTo;
 import androidx.media3.common.ParserException;
 import androidx.media3.common.util.Log;
 import androidx.media3.common.util.ParsableByteArray;
@@ -104,11 +107,40 @@ public final class FlacFrameReader {
       int frameStartMarker,
       SampleNumberHolder sampleNumberHolder)
       throws IOException {
+    return checkFrameHeaderFromPeek(
+        input, flacStreamMetadata, frameStartMarker, sampleNumberHolder, new ParsableByteArray());
+  }
+
+  /**
+   * Checks whether the given FLAC frame header is valid and, if so, writes the frame first sample
+   * number in {@code sampleNumberHolder}.
+   *
+   * <p>The {@code input} peek position is left unchanged.
+   *
+   * <p>If {@code input} contains enough data, the subframe header following the header is also
+   * checked for validity, to reduce the risk of a false-positive frame header match.
+   *
+   * @param input The input to get the data from, whose peek position must correspond to the frame
+   *     header.
+   * @param flacStreamMetadata The stream metadata.
+   * @param frameStartMarker The frame start marker of the stream.
+   * @param sampleNumberHolder The holder used to contain the sample number.
+   * @param scratch A scratch {@link ParsableByteArray} that will be reset and overwritten.
+   * @return Whether the frame header is valid.
+   */
+  @RestrictTo(LIBRARY)
+  public static boolean checkFrameHeaderFromPeek(
+      ExtractorInput input,
+      FlacStreamMetadata flacStreamMetadata,
+      int frameStartMarker,
+      SampleNumberHolder sampleNumberHolder,
+      ParsableByteArray scratch)
+      throws IOException {
     long originalPeekPosition = input.getPeekPosition();
 
     // We will try and read the first subframe header following the frame header as well.
     int dataToCheck = FlacConstants.MAX_FRAME_HEADER_SIZE + 1;
-    ParsableByteArray scratch = new ParsableByteArray(dataToCheck);
+    scratch.reset(dataToCheck);
 
     // Check the start marker first, before peeking the rest of the frame header.
     input.peekFully(scratch.getData(), 0, 2);
@@ -127,7 +159,8 @@ public final class FlacFrameReader {
     input.advancePeekPosition((int) (originalPeekPosition - input.getPosition()));
 
     return checkAndReadFrameHeader(
-        scratch, flacStreamMetadata, frameStartMarker, sampleNumberHolder);
+            scratch, flacStreamMetadata, frameStartMarker, sampleNumberHolder)
+        && scratch.getPosition() <= totalBytesPeeked;
   }
 
   /**

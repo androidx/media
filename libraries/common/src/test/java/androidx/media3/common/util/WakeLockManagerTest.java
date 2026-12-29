@@ -16,6 +16,7 @@
 package androidx.media3.common.util;
 
 import static com.google.common.truth.Truth.assertThat;
+import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.robolectric.Shadows.shadowOf;
 
 import android.Manifest;
@@ -28,6 +29,9 @@ import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.util.concurrent.Uninterruptibles;
 import java.time.Duration;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import org.jspecify.annotations.Nullable;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -144,5 +148,57 @@ public class WakeLockManagerTest {
     ShadowLooper.idleMainLooper();
 
     assertThat(wakeLock.isHeld()).isTrue();
+  }
+
+  @Test
+  public void initialEnabledTrue_fromBackgroundThread_acquiresOnStayAwakeWithoutInitWork()
+      throws Exception {
+    shadowOf(handlerThread.getLooper()).pause();
+    ExecutorService executor = Executors.newSingleThreadExecutor();
+    WakeLockManager wakeLockManager;
+    try {
+      wakeLockManager =
+          executor
+              .submit(() ->
+                  new WakeLockManager(
+                      context,
+                      handlerThread.getLooper(),
+                      Clock.DEFAULT,
+                      /* initialEnabled= */ true))
+              .get(5, SECONDS);
+    } finally {
+      executor.shutdownNow();
+    }
+    boolean backgroundLooperIdleAfterInit = shadowOf(handlerThread.getLooper()).isIdle();
+    Duration nextMainLooperTaskTimeAfterInit =
+        shadowOf(Looper.getMainLooper()).getNextScheduledTaskTime();
+    shadowOf(handlerThread.getLooper()).idle();
+    @Nullable WakeLock wakeLockBeforeStayAwake = ShadowPowerManager.getLatestWakeLock();
+
+    wakeLockManager.setStayAwake(true);
+    shadowOf(handlerThread.getLooper()).idle();
+    WakeLock wakeLock = ShadowPowerManager.getLatestWakeLock();
+    boolean heldWhenStayAwake = wakeLock.isHeld();
+    wakeLockManager.setEnabled(false);
+    shadowOf(handlerThread.getLooper()).idle();
+    boolean heldAfterDisable = wakeLock.isHeld();
+
+    assertThat(backgroundLooperIdleAfterInit).isTrue();
+    assertThat(nextMainLooperTaskTimeAfterInit).isEqualTo(Duration.ZERO);
+    assertThat(wakeLockBeforeStayAwake).isNull();
+    assertThat(heldWhenStayAwake).isTrue();
+    assertThat(heldAfterDisable).isFalse();
+  }
+
+  @Test
+  public void initialEnabledFalse_stayAwakeTrue_doesNotAcquireWakeLock() {
+    WakeLockManager wakeLockManager =
+        new WakeLockManager(
+            context, handlerThread.getLooper(), Clock.DEFAULT, /* initialEnabled= */ false);
+
+    wakeLockManager.setStayAwake(true);
+    shadowOf(handlerThread.getLooper()).idle();
+
+    assertThat(ShadowPowerManager.getLatestWakeLock()).isNull();
   }
 }
