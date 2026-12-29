@@ -94,6 +94,8 @@ public final class SphericalGLSurfaceView extends GLSurfaceView {
 
   /* package */ static final float UPRIGHT_ROLL = (float) Math.PI;
 
+  @VisibleForTesting /* package */ final Renderer renderer;
+
   private final CopyOnWriteArrayList<VideoSurfaceListener> videoSurfaceListeners;
   private final SensorManager sensorManager;
   private final @Nullable Sensor orientationSensor;
@@ -101,7 +103,6 @@ public final class SphericalGLSurfaceView extends GLSurfaceView {
   private final Handler mainHandler;
   private final TouchTracker touchTracker;
   private final SceneRenderer scene;
-  @VisibleForTesting /* package */ final Renderer renderer;
   private @Nullable SurfaceTexture surfaceTexture;
   private @Nullable Surface surface;
   private boolean useSensorRotation;
@@ -311,6 +312,9 @@ public final class SphericalGLSurfaceView extends GLSurfaceView {
   @VisibleForTesting
   /* package */ final class Renderer
       implements GLSurfaceView.Renderer, TouchTracker.Listener, OrientationListener.Listener {
+    // There is no model matrix for this scene so viewProjectionMatrix is used for the mvpMatrix.
+    @VisibleForTesting /* package */ final float[] viewProjectionMatrix = new float[16];
+
     private final SceneRenderer scene;
     private final float[] projectionMatrix = new float[16];
     // Accessed only by the GL thread.
@@ -320,9 +324,6 @@ public final class SphericalGLSurfaceView extends GLSurfaceView {
     // Accessed on any thread.
     @GuardedBy("this")
     private float fieldOfViewDegrees;
-
-    // There is no model matrix for this scene so viewProjectionMatrix is used for the mvpMatrix.
-    @VisibleForTesting /* package */ final float[] viewProjectionMatrix = new float[16];
 
     // Device orientation is derived from sensor data. This is accessed in the sensor's thread and
     // the GL thread.

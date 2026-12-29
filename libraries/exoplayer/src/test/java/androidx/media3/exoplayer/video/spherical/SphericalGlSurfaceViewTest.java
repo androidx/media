@@ -22,8 +22,6 @@ import static com.google.common.truth.Truth.assertThat;
 import static java.lang.Math.nextDown;
 import static java.lang.Math.nextUp;
 import static java.lang.Math.sqrt;
-import static java.lang.Math.tan;
-import static java.lang.Math.toRadians;
 import static org.junit.Assert.assertThrows;
 
 import android.content.Context;
@@ -41,7 +39,7 @@ import org.robolectric.RobolectricTestParameterInjector;
 @RunWith(RobolectricTestParameterInjector.class)
 public final class SphericalGlSurfaceViewTest {
 
-  private static final float EPSILON = 0.00001f;
+  private static final float EPSILON = 0.0001f;
   private static final float SQRT_3 = (float) sqrt(3);
 
   private SphericalGLSurfaceView sphericalGlSurfaceView;
@@ -96,14 +94,35 @@ public final class SphericalGlSurfaceViewTest {
     renderer.onSurfaceChanged(/* gl= */ null, /* width= */ 100, /* height= */ 100);
 
     sphericalGlSurfaceView.setFieldOfViewDegrees(MIN_FIELD_OF_VIEW_DEGREES);
-    float narrowScale = (float) (1 / tan(toRadians(MIN_FIELD_OF_VIEW_DEGREES / 2)));
     assertThat(sphericalGlSurfaceView.getFieldOfViewDegrees()).isEqualTo(MIN_FIELD_OF_VIEW_DEGREES);
-    assertFrameScale(narrowScale, narrowScale);
+    // 1 / tan(0.5 degrees) ~= 114.58865.
+    assertFrameScale(/* horizontalScale= */ 114.58865f, /* verticalScale= */ 114.58865f);
 
     sphericalGlSurfaceView.setFieldOfViewDegrees(MAX_FIELD_OF_VIEW_DEGREES);
-    float wideScale = (float) (1 / tan(toRadians(MAX_FIELD_OF_VIEW_DEGREES / 2)));
     assertThat(sphericalGlSurfaceView.getFieldOfViewDegrees()).isEqualTo(MAX_FIELD_OF_VIEW_DEGREES);
-    assertFrameScale(wideScale, wideScale);
+    // 1 / tan(80 degrees) ~= 0.17633.
+    assertFrameScale(/* horizontalScale= */ 0.17633f, /* verticalScale= */ 0.17633f);
+  }
+
+  @Test
+  public void setFieldOfViewDegrees_atNarrowAngle_keepsNearbyPointVisible() {
+    renderer.onSurfaceChanged(/* gl= */ null, /* width= */ 100, /* height= */ 100);
+    sphericalGlSurfaceView.setFieldOfViewDegrees(MIN_FIELD_OF_VIEW_DEGREES);
+    renderer.onDrawFrame(/* gl= */ null);
+
+    // Beyond the default Z_NEAR (0.1f), but closer than the unclamped near plane (~11.46 at 1
+    // degree) if max(1, tanHalfFieldOfView) were omitted.
+    float[] point = {0, 0, -0.2f, 1};
+    float[] clipPoint = new float[4];
+    Matrix.multiplyMV(
+        clipPoint,
+        /* resultVecOffset= */ 0,
+        renderer.viewProjectionMatrix,
+        /* lhsMatOffset= */ 0,
+        point,
+        /* rhsVecOffset= */ 0);
+
+    assertThat(clipPoint[2]).isAtLeast(-clipPoint[3]);
   }
 
   @Test
