@@ -63,7 +63,15 @@ import org.jspecify.annotations.Nullable;
  */
 public interface MediaSource {
 
-  /** Factory for creating {@link MediaSource MediaSources} from {@link MediaItem MediaItems}. */
+  /**
+   * Factory for creating {@link MediaSource MediaSources} from {@link MediaItem MediaItems}.
+   *
+   * <p>Once configured, {@link #createMediaSource(MediaItem)} and {@link #getSupportedTypes()} may
+   * be called concurrently from different threads (for example, from an application thread and a
+   * playback thread). Configuration setters should only be called before the factory is used.
+   *
+   * <p>Instances should not be shared across multiple {@link ExoPlayer} instances.
+   */
   interface Factory {
 
     /**

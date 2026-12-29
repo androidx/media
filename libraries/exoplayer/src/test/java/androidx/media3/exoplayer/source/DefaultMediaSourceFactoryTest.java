@@ -16,6 +16,7 @@
 package androidx.media3.exoplayer.source;
 
 import static com.google.common.truth.Truth.assertThat;
+import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.junit.Assert.assertThrows;
 import static org.mockito.Mockito.mock;
 
@@ -32,7 +33,12 @@ import androidx.media3.test.utils.Media3FlagsRule;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.collect.ImmutableList;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -337,6 +343,60 @@ public final class DefaultMediaSourceFactoryTest {
     MediaItem mediaItemFromSource = mediaSource.getMediaItem();
 
     assertThat(mediaItemFromSource).isEqualTo(mediaItem);
+  }
+
+  @Test
+  public void createMediaSource_concurrentWithGetSupportedTypes_succeeds() throws Exception {
+    Context context = ApplicationProvider.getApplicationContext();
+    MediaItem mediaItem = new MediaItem.Builder().setUri(URI_MEDIA).build();
+    int threadCount = 4;
+    int roundCount = 20;
+    ExecutorService executorService = Executors.newFixedThreadPool(threadCount);
+    List<MediaSource> createdSources = new ArrayList<>(roundCount * threadCount);
+
+    try {
+      for (int round = 0; round < roundCount; round++) {
+        // Create a fresh factory and latches each round so all worker threads are parked and
+        // released simultaneously to contend on the cold lazy-loaded delegate factory maps.
+        DefaultMediaSourceFactory defaultMediaSourceFactory =
+            new DefaultMediaSourceFactory(context);
+        CountDownLatch readyLatch = new CountDownLatch(threadCount);
+        CountDownLatch startLatch = new CountDownLatch(1);
+        List<Future<MediaSource>> futures = new ArrayList<>(threadCount);
+        for (int i = 0; i < threadCount; i++) {
+          boolean getSupportedTypesFirst = i % 2 == 0;
+          futures.add(
+              executorService.submit(() -> {
+                readyLatch.countDown();
+                assertThat(startLatch.await(5, SECONDS)).isTrue();
+                if (getSupportedTypesFirst) {
+                  assertThat(defaultMediaSourceFactory.getSupportedTypes())
+                      .asList()
+                      .containsExactly(C.CONTENT_TYPE_OTHER);
+                  return defaultMediaSourceFactory.createMediaSource(mediaItem);
+                } else {
+                  MediaSource mediaSource = defaultMediaSourceFactory.createMediaSource(mediaItem);
+                  assertThat(defaultMediaSourceFactory.getSupportedTypes())
+                      .asList()
+                      .containsExactly(C.CONTENT_TYPE_OTHER);
+                  return mediaSource;
+                }
+              }));
+        }
+        assertThat(readyLatch.await(5, SECONDS)).isTrue();
+        startLatch.countDown();
+        for (Future<MediaSource> future : futures) {
+          createdSources.add(future.get(10, SECONDS));
+        }
+      }
+    } finally {
+      executorService.shutdownNow();
+    }
+
+    assertThat(createdSources).hasSize(roundCount * threadCount);
+    for (MediaSource mediaSource : createdSources) {
+      assertThat(mediaSource).isInstanceOf(ProgressiveMediaSource.class);
+    }
   }
 
   @Test

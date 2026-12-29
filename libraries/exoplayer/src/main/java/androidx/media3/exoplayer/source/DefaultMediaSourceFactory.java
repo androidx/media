@@ -21,6 +21,7 @@ import static com.google.common.base.Preconditions.checkNotNull;
 
 import android.content.Context;
 import android.net.Uri;
+import androidx.annotation.GuardedBy;
 import androidx.media3.common.AdViewProvider;
 import androidx.media3.common.C;
 import androidx.media3.common.Flags;
@@ -684,22 +685,46 @@ public final class DefaultMediaSourceFactory implements MediaSourceFactory {
         /* useAdMediaSourceClipping= */ false);
   }
 
-  /** Loads media source factories lazily. */
+  /**
+   * Loads media source factories lazily.
+   *
+   * <p>This class is thread-safe because {@link DefaultMediaSourceFactory#createMediaSource} and
+   * {@link DefaultMediaSourceFactory#getSupportedTypes} may be called from different threads.
+   */
   private static final class DelegateFactoryLoader {
     private final ExtractorsFactory extractorsFactory;
+
+    @GuardedBy("this")
     private final Map<Integer, Supplier<MediaSource.Factory>> mediaSourceFactorySuppliers;
+
+    @GuardedBy("this")
     private final Map<Integer, MediaSource.Factory> mediaSourceFactories;
 
+    @GuardedBy("this")
     private DataSource.@MonotonicNonNull Factory dataSourceFactory;
+
+    @GuardedBy("this")
     private boolean parseSubtitlesDuringExtraction;
+
+    @GuardedBy("this")
     private SubtitleParser.Factory subtitleParserFactory;
-    private boolean loadOnlySelectedTracks;
+
+    // Volatile rather than @GuardedBy because it is read from a supplier lambda in loadSupplier().
+    private volatile boolean loadOnlySelectedTracks;
+
+    @GuardedBy("this")
     private CmcdConfiguration.@Nullable Factory cmcdConfigurationFactory;
+
+    @GuardedBy("this")
     private @Nullable DrmSessionManagerProvider drmSessionManagerProvider;
+
+    @GuardedBy("this")
     private @Nullable LoadErrorHandlingPolicy loadErrorHandlingPolicy;
+
+    @GuardedBy("this")
     private @Nullable Supplier<ReleasableExecutor> downloadExecutorSupplier;
 
-    public DelegateFactoryLoader(
+    DelegateFactoryLoader(
         ExtractorsFactory extractorsFactory, SubtitleParser.Factory subtitleParserFactory) {
       this.extractorsFactory = extractorsFactory;
       this.subtitleParserFactory = subtitleParserFactory;
@@ -709,13 +734,13 @@ public final class DefaultMediaSourceFactory implements MediaSourceFactory {
       loadOnlySelectedTracks = true;
     }
 
-    public @C.ContentType int[] getSupportedTypes() {
+    synchronized @C.ContentType int[] getSupportedTypes() {
       ensureAllSuppliersAreLoaded();
       return Ints.toArray(mediaSourceFactorySuppliers.keySet());
     }
 
     @SuppressWarnings("deprecation") // Forwarding to deprecated methods.
-    public MediaSource.Factory getMediaSourceFactory(@C.ContentType int contentType)
+    synchronized MediaSource.Factory getMediaSourceFactory(@C.ContentType int contentType)
         throws ClassNotFoundException {
       MediaSource.@Nullable Factory mediaSourceFactory = mediaSourceFactories.get(contentType);
       if (mediaSourceFactory != null) {
@@ -742,7 +767,7 @@ public final class DefaultMediaSourceFactory implements MediaSourceFactory {
       return mediaSourceFactory;
     }
 
-    public void setDataSourceFactory(DataSource.Factory dataSourceFactory) {
+    synchronized void setDataSourceFactory(DataSource.Factory dataSourceFactory) {
       if (dataSourceFactory != this.dataSourceFactory) {
         this.dataSourceFactory = dataSourceFactory;
         // TODO(b/233577470): Call MediaSource.Factory.setDataSourceFactory on each value when it
@@ -752,7 +777,7 @@ public final class DefaultMediaSourceFactory implements MediaSourceFactory {
       }
     }
 
-    public void setParseSubtitlesDuringExtraction(boolean parseSubtitlesDuringExtraction) {
+    synchronized void setParseSubtitlesDuringExtraction(boolean parseSubtitlesDuringExtraction) {
       this.parseSubtitlesDuringExtraction = parseSubtitlesDuringExtraction;
       extractorsFactory.experimentalSetTextTrackTranscodingEnabled(parseSubtitlesDuringExtraction);
       for (MediaSource.Factory mediaSourceFactory : mediaSourceFactories.values()) {
@@ -761,7 +786,7 @@ public final class DefaultMediaSourceFactory implements MediaSourceFactory {
       }
     }
 
-    public void setSubtitleParserFactory(SubtitleParser.Factory subtitleParserFactory) {
+    synchronized void setSubtitleParserFactory(SubtitleParser.Factory subtitleParserFactory) {
       this.subtitleParserFactory = subtitleParserFactory;
       extractorsFactory.setSubtitleParserFactory(subtitleParserFactory);
       for (MediaSource.Factory mediaSourceFactory : mediaSourceFactories.values()) {
@@ -769,28 +794,31 @@ public final class DefaultMediaSourceFactory implements MediaSourceFactory {
       }
     }
 
-    public void setCmcdConfigurationFactory(CmcdConfiguration.Factory cmcdConfigurationFactory) {
+    synchronized void setCmcdConfigurationFactory(
+        CmcdConfiguration.Factory cmcdConfigurationFactory) {
       this.cmcdConfigurationFactory = cmcdConfigurationFactory;
       for (MediaSource.Factory mediaSourceFactory : mediaSourceFactories.values()) {
         mediaSourceFactory.setCmcdConfigurationFactory(cmcdConfigurationFactory);
       }
     }
 
-    public void setDrmSessionManagerProvider(DrmSessionManagerProvider drmSessionManagerProvider) {
+    synchronized void setDrmSessionManagerProvider(
+        DrmSessionManagerProvider drmSessionManagerProvider) {
       this.drmSessionManagerProvider = drmSessionManagerProvider;
       for (MediaSource.Factory mediaSourceFactory : mediaSourceFactories.values()) {
         mediaSourceFactory.setDrmSessionManagerProvider(drmSessionManagerProvider);
       }
     }
 
-    public void setLoadErrorHandlingPolicy(LoadErrorHandlingPolicy loadErrorHandlingPolicy) {
+    synchronized void setLoadErrorHandlingPolicy(LoadErrorHandlingPolicy loadErrorHandlingPolicy) {
       this.loadErrorHandlingPolicy = loadErrorHandlingPolicy;
       for (MediaSource.Factory mediaSourceFactory : mediaSourceFactories.values()) {
         mediaSourceFactory.setLoadErrorHandlingPolicy(loadErrorHandlingPolicy);
       }
     }
 
-    public void setJpegExtractorFlags(@JpegExtractor.Flags int flags) {
+    // Unsynchronized because it only touches the internally synchronized DefaultExtractorsFactory.
+    void setJpegExtractorFlags(@JpegExtractor.Flags int flags) {
       if (this.extractorsFactory instanceof DefaultExtractorsFactory) {
         ((DefaultExtractorsFactory) this.extractorsFactory).setJpegExtractorFlags(flags);
       }
@@ -800,19 +828,21 @@ public final class DefaultMediaSourceFactory implements MediaSourceFactory {
       this.loadOnlySelectedTracks = loadOnlySelectedTracks;
     }
 
+    // Unsynchronized because it only touches the internally synchronized DefaultExtractorsFactory.
     private void setHeifExtractorFlags(@HeifExtractor.Flags int flags) {
       if (this.extractorsFactory instanceof DefaultExtractorsFactory) {
         ((DefaultExtractorsFactory) this.extractorsFactory).setHeifExtractorFlags(flags);
       }
     }
 
-    public void setDownloadExecutor(Supplier<ReleasableExecutor> downloadExecutor) {
+    synchronized void setDownloadExecutor(Supplier<ReleasableExecutor> downloadExecutor) {
       this.downloadExecutorSupplier = downloadExecutor;
       for (MediaSource.Factory mediaSourceFactory : mediaSourceFactories.values()) {
         mediaSourceFactory.setDownloadExecutor(downloadExecutor);
       }
     }
 
+    @GuardedBy("this")
     private void ensureAllSuppliersAreLoaded() {
       maybeLoadSupplier(C.CONTENT_TYPE_DASH);
       maybeLoadSupplier(C.CONTENT_TYPE_SS);
@@ -821,6 +851,7 @@ public final class DefaultMediaSourceFactory implements MediaSourceFactory {
       maybeLoadSupplier(C.CONTENT_TYPE_OTHER);
     }
 
+    @GuardedBy("this")
     @CanIgnoreReturnValue
     private @Nullable Supplier<MediaSource.Factory> maybeLoadSupplier(
         @C.ContentType int contentType) {
@@ -832,6 +863,7 @@ public final class DefaultMediaSourceFactory implements MediaSourceFactory {
       }
     }
 
+    @GuardedBy("this")
     private Supplier<MediaSource.Factory> loadSupplier(@C.ContentType int contentType)
         throws ClassNotFoundException {
       @Nullable Supplier<MediaSource.Factory> mediaSourceFactorySupplier =
