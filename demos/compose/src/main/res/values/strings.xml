@@ -32,4 +32,19 @@
   <string name="zoom_to_fill">Zoom to fill</string>
   <!-- Accessibility action that zooms the video back out to its original size. "Reset" is a verb. [CHAR_LIMIT=NONE] -->
   <string name="reset_zoom">Reset zoom</string>
+  <!-- Title of the ad info card shown while an ad is playing when the total number of ads in the pod is unknown. [CHAR_LIMIT=20] -->
+  <string name="ad_info_label">Ad</string>
+  <!-- Title of the ad info card showing the 1-based index of the current ad and the total number of ads in the pod. [CHAR_LIMIT=30] -->
+  <string name="ad_info_index_of_count">Ad %1$d of %2$d</string>
+  <!-- Secondary label showing the 1-based index of the current ad group, e.g. "· Group 1". [CHAR_LIMIT=20] -->
+  <string name="ad_info_group">· Group %d</string>
+  <!-- Remaining playback time of the currently playing ad, e.g. "0:13 left". [CHAR_LIMIT=30] -->
+  <string name="ad_info_remaining">%s left</string>
+  <!-- Shown when the currently playing ad will become skippable after the given number of seconds. [CHAR_LIMIT=NONE] -->
+  <plurals name="ad_info_skippable_in">
+    <item quantity="one">Skippable in %d second</item>
+    <item quantity="other">Skippable in %d seconds</item>
+  </plurals>
+  <!-- Shown when the currently playing ad can be skipped immediately. [CHAR_LIMIT=30] -->
+  <string name="ad_info_skippable_now">Skippable now</string>
 </resources>

@@ -86,6 +86,7 @@ import androidx.media3.demo.compose.buttons.CcButton
 import androidx.media3.demo.compose.buttons.FullscreenButton
 import androidx.media3.demo.compose.buttons.SettingsBottomSheet
 import androidx.media3.demo.compose.buttons.SettingsButton
+import androidx.media3.demo.compose.text.AdInfoCard
 import androidx.media3.demo.compose.text.CastingOverlay
 import androidx.media3.demo.compose.text.CurrentMediaItemCard
 import androidx.media3.demo.compose.text.FastForwardOverlay
@@ -398,6 +399,7 @@ internal fun LongFormPlayerScreen(
             Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
           ) {
+            AdInfoCard(player, Modifier.fillMaxWidth())
             CurrentMediaItemCard(player, Modifier.fillMaxWidth())
             PlaylistButton(onClick = { scope.launch { playlistSheetState.show() } })
           }
