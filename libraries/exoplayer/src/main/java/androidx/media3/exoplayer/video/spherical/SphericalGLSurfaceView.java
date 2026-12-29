@@ -41,6 +41,7 @@ import android.view.WindowManager;
 import androidx.annotation.AnyThread;
 import androidx.annotation.BinderThread;
 import androidx.annotation.FloatRange;
+import androidx.annotation.GuardedBy;
 import androidx.annotation.UiThread;
 import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.C;
@@ -75,6 +76,9 @@ public final class SphericalGLSurfaceView extends GLSurfaceView {
     void onVideoSurfaceDestroyed(Surface surface);
   }
 
+  /** The default field of view, in degrees. */
+  public static final float DEFAULT_FIELD_OF_VIEW_DEGREES = 90f;
+
   /** The minimum supported field of view, in degrees. */
   public static final float MIN_FIELD_OF_VIEW_DEGREES = 1f;
 
@@ -82,7 +86,6 @@ public final class SphericalGLSurfaceView extends GLSurfaceView {
   /** The maximum supported field of view, in degrees. */
   public static final float MAX_FIELD_OF_VIEW_DEGREES = 160f;
 
-  private static final float DEFAULT_FIELD_OF_VIEW_DEGREES = 90f;
   private static final float Z_NEAR = 0.1f;
   private static final float Z_FAR = 100;
 
@@ -98,8 +101,7 @@ public final class SphericalGLSurfaceView extends GLSurfaceView {
   private final Handler mainHandler;
   private final TouchTracker touchTracker;
   private final SceneRenderer scene;
-  // Accessed on any thread.
-  private volatile float fieldOfViewDegrees;
+  @VisibleForTesting /* package */ final Renderer renderer;
   private @Nullable SurfaceTexture surfaceTexture;
   private @Nullable Surface surface;
   private boolean useSensorRotation;
@@ -129,14 +131,13 @@ public final class SphericalGLSurfaceView extends GLSurfaceView {
     this.orientationSensor = orientationSensor;
 
     scene = new SceneRenderer();
-    Renderer renderer = new Renderer(scene);
+    renderer = new Renderer(scene);
 
     touchTracker = new TouchTracker(context, renderer, PX_PER_DEGREES);
     WindowManager windowManager = (WindowManager) context.getSystemService(Context.WINDOW_SERVICE);
     @SuppressWarnings("deprecation") // Context.getDisplay() throws for non-visual contexts.
     Display display = checkNotNull(windowManager).getDefaultDisplay();
     orientationListener = new OrientationListener(display, touchTracker, renderer);
-    fieldOfViewDegrees = DEFAULT_FIELD_OF_VIEW_DEGREES;
     useSensorRotation = true;
 
     setEGLContextClientVersion(2);
@@ -193,7 +194,8 @@ public final class SphericalGLSurfaceView extends GLSurfaceView {
   /**
    * Sets the camera's field of view along the longer axis of the view.
    *
-   * <p>The default is 90 degrees. Smaller angles zoom in and larger angles zoom out.
+   * <p>The default is {@link #DEFAULT_FIELD_OF_VIEW_DEGREES} degrees. Smaller angles zoom in and
+   * larger angles zoom out.
    *
    * @param fieldOfViewDegrees An angle in degrees, from {@link #MIN_FIELD_OF_VIEW_DEGREES} to
    *     {@link #MAX_FIELD_OF_VIEW_DEGREES} inclusive.
@@ -210,18 +212,18 @@ public final class SphericalGLSurfaceView extends GLSurfaceView {
             + " and "
             + MAX_FIELD_OF_VIEW_DEGREES
             + " degrees inclusive.");
-    this.fieldOfViewDegrees = fieldOfViewDegrees;
+    renderer.setFieldOfViewDegrees(fieldOfViewDegrees);
     requestRender();
   }
 
   /**
    * Returns the camera's field of view along the longer axis of the view, in degrees.
    *
-   * <p>The default is 90 degrees.
+   * <p>The default is {@link #DEFAULT_FIELD_OF_VIEW_DEGREES} degrees.
    */
   @FloatRange(from = MIN_FIELD_OF_VIEW_DEGREES, to = MAX_FIELD_OF_VIEW_DEGREES)
   public float getFieldOfViewDegrees() {
-    return fieldOfViewDegrees;
+    return renderer.getFieldOfViewDegrees();
   }
 
   /** Sets whether to use the orientation sensor for rotation (if available). */
@@ -315,6 +317,10 @@ public final class SphericalGLSurfaceView extends GLSurfaceView {
     private float aspectRatio;
     private float appliedFieldOfViewDegrees;
 
+    // Accessed on any thread.
+    @GuardedBy("this")
+    private float fieldOfViewDegrees;
+
     // There is no model matrix for this scene so viewProjectionMatrix is used for the mvpMatrix.
     @VisibleForTesting /* package */ final float[] viewProjectionMatrix = new float[16];
 
@@ -339,6 +345,15 @@ public final class SphericalGLSurfaceView extends GLSurfaceView {
       GlUtil.setToIdentity(touchPitchMatrix);
       GlUtil.setToIdentity(touchYawMatrix);
       deviceRoll = UPRIGHT_ROLL;
+      fieldOfViewDegrees = DEFAULT_FIELD_OF_VIEW_DEGREES;
+    }
+
+    public synchronized void setFieldOfViewDegrees(float fieldOfViewDegrees) {
+      this.fieldOfViewDegrees = fieldOfViewDegrees;
+    }
+
+    public synchronized float getFieldOfViewDegrees() {
+      return fieldOfViewDegrees;
     }
 
     @Override
@@ -350,24 +365,24 @@ public final class SphericalGLSurfaceView extends GLSurfaceView {
     public void onSurfaceChanged(GL10 gl, int width, int height) {
       GLES20.glViewport(0, 0, width, height);
       aspectRatio = (float) width / height;
-      updateProjectionMatrix(fieldOfViewDegrees);
+      updateProjectionMatrix(getFieldOfViewDegrees());
     }
 
     @Override
     public void onDrawFrame(GL10 gl) {
-      float requestedFieldOfViewDegrees = fieldOfViewDegrees;
-      if (requestedFieldOfViewDegrees != appliedFieldOfViewDegrees) {
-        updateProjectionMatrix(requestedFieldOfViewDegrees);
-      }
-
       // Combine touch & sensor data.
       // Orientation = pitch * sensor * yaw since that is closest to what most users expect the
       // behavior to be.
+      float requestedFieldOfViewDegrees;
       synchronized (this) {
+        requestedFieldOfViewDegrees = fieldOfViewDegrees;
         Matrix.multiplyMM(tempMatrix, 0, deviceOrientationMatrix, 0, touchYawMatrix, 0);
         Matrix.multiplyMM(viewMatrix, 0, touchPitchMatrix, 0, tempMatrix, 0);
       }
 
+      if (requestedFieldOfViewDegrees != appliedFieldOfViewDegrees) {
+        updateProjectionMatrix(requestedFieldOfViewDegrees);
+      }
       Matrix.multiplyMM(viewProjectionMatrix, 0, projectionMatrix, 0, viewMatrix, 0);
       scene.drawFrame(viewProjectionMatrix, /* rightEye= */ false);
     }

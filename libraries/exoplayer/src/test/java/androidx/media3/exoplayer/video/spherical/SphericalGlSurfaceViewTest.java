@@ -15,6 +15,7 @@
  */
 package androidx.media3.exoplayer.video.spherical;
 
+import static androidx.media3.exoplayer.video.spherical.SphericalGLSurfaceView.DEFAULT_FIELD_OF_VIEW_DEGREES;
 import static androidx.media3.exoplayer.video.spherical.SphericalGLSurfaceView.MAX_FIELD_OF_VIEW_DEGREES;
 import static androidx.media3.exoplayer.video.spherical.SphericalGLSurfaceView.MIN_FIELD_OF_VIEW_DEGREES;
 import static com.google.common.truth.Truth.assertThat;
@@ -50,12 +51,13 @@ public final class SphericalGlSurfaceViewTest {
   public void setUp() {
     Context context = ApplicationProvider.getApplicationContext();
     sphericalGlSurfaceView = new SphericalGLSurfaceView(context);
-    renderer = sphericalGlSurfaceView.new Renderer(new SceneRenderer());
+    renderer = sphericalGlSurfaceView.renderer;
   }
 
   @Test
-  public void getFieldOfViewDegrees_byDefault_returns90Degrees() {
-    assertThat(sphericalGlSurfaceView.getFieldOfViewDegrees()).isEqualTo(90);
+  public void getFieldOfViewDegrees_byDefault_returnsDefaultValue() {
+    assertThat(sphericalGlSurfaceView.getFieldOfViewDegrees())
+        .isEqualTo(DEFAULT_FIELD_OF_VIEW_DEGREES);
   }
 
   @Test
