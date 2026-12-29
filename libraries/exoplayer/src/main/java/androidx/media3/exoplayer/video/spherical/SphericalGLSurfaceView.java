@@ -15,7 +15,13 @@
  */
 package androidx.media3.exoplayer.video.spherical;
 
+import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
+import static java.lang.Math.atan;
+import static java.lang.Math.max;
+import static java.lang.Math.tan;
+import static java.lang.Math.toDegrees;
+import static java.lang.Math.toRadians;
 
 import android.content.Context;
 import android.graphics.PointF;
@@ -34,6 +40,8 @@ import android.view.Surface;
 import android.view.WindowManager;
 import androidx.annotation.AnyThread;
 import androidx.annotation.BinderThread;
+import androidx.annotation.FloatRange;
+import androidx.annotation.GuardedBy;
 import androidx.annotation.UiThread;
 import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.C;
@@ -68,8 +76,16 @@ public final class SphericalGLSurfaceView extends GLSurfaceView {
     void onVideoSurfaceDestroyed(Surface surface);
   }
 
-  // Arbitrary vertical field of view.
-  private static final int FIELD_OF_VIEW_DEGREES = 90;
+  /** The default field of view, in degrees. */
+  public static final float DEFAULT_FIELD_OF_VIEW_DEGREES = 90f;
+
+  /** The minimum supported field of view, in degrees. */
+  public static final float MIN_FIELD_OF_VIEW_DEGREES = 1f;
+
+  // Keep the projection away from the singularity at 180 degrees.
+  /** The maximum supported field of view, in degrees. */
+  public static final float MAX_FIELD_OF_VIEW_DEGREES = 160f;
+
   private static final float Z_NEAR = 0.1f;
   private static final float Z_FAR = 100;
 
@@ -77,6 +93,8 @@ public final class SphericalGLSurfaceView extends GLSurfaceView {
   private static final float PX_PER_DEGREES = 25;
 
   /* package */ static final float UPRIGHT_ROLL = (float) Math.PI;
+
+  @VisibleForTesting /* package */ final Renderer renderer;
 
   private final CopyOnWriteArrayList<VideoSurfaceListener> videoSurfaceListeners;
   private final SensorManager sensorManager;
@@ -114,7 +132,7 @@ public final class SphericalGLSurfaceView extends GLSurfaceView {
     this.orientationSensor = orientationSensor;
 
     scene = new SceneRenderer();
-    Renderer renderer = new Renderer(scene);
+    renderer = new Renderer(scene);
 
     touchTracker = new TouchTracker(context, renderer, PX_PER_DEGREES);
     WindowManager windowManager = (WindowManager) context.getSystemService(Context.WINDOW_SERVICE);
@@ -172,6 +190,41 @@ public final class SphericalGLSurfaceView extends GLSurfaceView {
    */
   public void setDefaultStereoMode(@C.StereoMode int stereoMode) {
     scene.setDefaultStereoMode(stereoMode);
+  }
+
+  /**
+   * Sets the camera's field of view along the longer axis of the view.
+   *
+   * <p>The default is {@link #DEFAULT_FIELD_OF_VIEW_DEGREES} degrees. Smaller angles zoom in and
+   * larger angles zoom out.
+   *
+   * @param fieldOfViewDegrees An angle in degrees, from {@link #MIN_FIELD_OF_VIEW_DEGREES} to
+   *     {@link #MAX_FIELD_OF_VIEW_DEGREES} inclusive.
+   * @throws IllegalArgumentException If the angle is outside the supported range.
+   */
+  public void setFieldOfViewDegrees(
+      @FloatRange(from = MIN_FIELD_OF_VIEW_DEGREES, to = MAX_FIELD_OF_VIEW_DEGREES)
+          float fieldOfViewDegrees) {
+    checkArgument(
+        fieldOfViewDegrees >= MIN_FIELD_OF_VIEW_DEGREES
+            && fieldOfViewDegrees <= MAX_FIELD_OF_VIEW_DEGREES,
+        "The field of view must be between "
+            + MIN_FIELD_OF_VIEW_DEGREES
+            + " and "
+            + MAX_FIELD_OF_VIEW_DEGREES
+            + " degrees inclusive.");
+    renderer.setFieldOfViewDegrees(fieldOfViewDegrees);
+    requestRender();
+  }
+
+  /**
+   * Returns the camera's field of view along the longer axis of the view, in degrees.
+   *
+   * <p>The default is {@link #DEFAULT_FIELD_OF_VIEW_DEGREES} degrees.
+   */
+  @FloatRange(from = MIN_FIELD_OF_VIEW_DEGREES, to = MAX_FIELD_OF_VIEW_DEGREES)
+  public float getFieldOfViewDegrees() {
+    return renderer.getFieldOfViewDegrees();
   }
 
   /** Sets whether to use the orientation sensor for rotation (if available). */
@@ -259,11 +312,18 @@ public final class SphericalGLSurfaceView extends GLSurfaceView {
   @VisibleForTesting
   /* package */ final class Renderer
       implements GLSurfaceView.Renderer, TouchTracker.Listener, OrientationListener.Listener {
+    // There is no model matrix for this scene so viewProjectionMatrix is used for the mvpMatrix.
+    @VisibleForTesting /* package */ final float[] viewProjectionMatrix = new float[16];
+
     private final SceneRenderer scene;
     private final float[] projectionMatrix = new float[16];
+    // Accessed only by the GL thread.
+    private float aspectRatio;
+    private float appliedFieldOfViewDegrees;
 
-    // There is no model matrix for this scene so viewProjectionMatrix is used for the mvpMatrix.
-    private final float[] viewProjectionMatrix = new float[16];
+    // Accessed on any thread.
+    @GuardedBy("this")
+    private float fieldOfViewDegrees;
 
     // Device orientation is derived from sensor data. This is accessed in the sensor's thread and
     // the GL thread.
@@ -286,6 +346,15 @@ public final class SphericalGLSurfaceView extends GLSurfaceView {
       GlUtil.setToIdentity(touchPitchMatrix);
       GlUtil.setToIdentity(touchYawMatrix);
       deviceRoll = UPRIGHT_ROLL;
+      fieldOfViewDegrees = DEFAULT_FIELD_OF_VIEW_DEGREES;
+    }
+
+    public synchronized void setFieldOfViewDegrees(float fieldOfViewDegrees) {
+      this.fieldOfViewDegrees = fieldOfViewDegrees;
+    }
+
+    public synchronized float getFieldOfViewDegrees() {
+      return fieldOfViewDegrees;
     }
 
     @Override
@@ -296,9 +365,8 @@ public final class SphericalGLSurfaceView extends GLSurfaceView {
     @Override
     public void onSurfaceChanged(GL10 gl, int width, int height) {
       GLES20.glViewport(0, 0, width, height);
-      float aspect = (float) width / height;
-      float fovY = calculateFieldOfViewInYDirection(aspect);
-      Matrix.perspectiveM(projectionMatrix, 0, fovY, aspect, Z_NEAR, Z_FAR);
+      aspectRatio = (float) width / height;
+      updateProjectionMatrix(getFieldOfViewDegrees());
     }
 
     @Override
@@ -306,11 +374,16 @@ public final class SphericalGLSurfaceView extends GLSurfaceView {
       // Combine touch & sensor data.
       // Orientation = pitch * sensor * yaw since that is closest to what most users expect the
       // behavior to be.
+      float requestedFieldOfViewDegrees;
       synchronized (this) {
+        requestedFieldOfViewDegrees = fieldOfViewDegrees;
         Matrix.multiplyMM(tempMatrix, 0, deviceOrientationMatrix, 0, touchYawMatrix, 0);
         Matrix.multiplyMM(viewMatrix, 0, touchPitchMatrix, 0, tempMatrix, 0);
       }
 
+      if (requestedFieldOfViewDegrees != appliedFieldOfViewDegrees) {
+        updateProjectionMatrix(requestedFieldOfViewDegrees);
+      }
       Matrix.multiplyMM(viewProjectionMatrix, 0, projectionMatrix, 0, viewMatrix, 0);
       scene.drawFrame(viewProjectionMatrix, /* rightEye= */ false);
     }
@@ -356,16 +429,24 @@ public final class SphericalGLSurfaceView extends GLSurfaceView {
       return performClick();
     }
 
-    private float calculateFieldOfViewInYDirection(float aspect) {
-      boolean landscapeMode = aspect > 1;
-      if (landscapeMode) {
-        double halfFovX = FIELD_OF_VIEW_DEGREES / 2f;
-        double tanY = Math.tan(Math.toRadians(halfFovX)) / aspect;
-        double halfFovY = Math.toDegrees(Math.atan(tanY));
-        return (float) (halfFovY * 2);
-      } else {
-        return FIELD_OF_VIEW_DEGREES;
+    private void updateProjectionMatrix(float fieldOfViewDegrees) {
+      double tanHalfFieldOfView = tan(toRadians(fieldOfViewDegrees / 2));
+      float verticalFieldOfViewDegrees = fieldOfViewDegrees;
+      if (aspectRatio > 1) {
+        verticalFieldOfViewDegrees =
+            (float) (2 * toDegrees(atan(tanHalfFieldOfView / aspectRatio)));
       }
+      // Move the near plane closer when zooming out so that its width along the longer axis
+      // does not grow and clip nearby mesh geometry.
+      float nearPlane = (float) (Z_NEAR / max(1, tanHalfFieldOfView));
+      Matrix.perspectiveM(
+          projectionMatrix,
+          /* offset= */ 0,
+          verticalFieldOfViewDegrees,
+          aspectRatio,
+          nearPlane,
+          Z_FAR);
+      appliedFieldOfViewDegrees = fieldOfViewDegrees;
     }
   }
 }
