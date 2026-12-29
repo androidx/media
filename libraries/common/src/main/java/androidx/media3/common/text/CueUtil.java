@@ -18,9 +18,15 @@ package androidx.media3.common.text;
 import static androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP;
 
 import android.graphics.Rect;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.style.AbsoluteSizeSpan;
+import android.text.style.RelativeSizeSpan;
 import androidx.annotation.RestrictTo;
 import androidx.media3.common.util.UnstableApi;
+import com.google.common.base.Predicate;
 import java.util.List;
+import org.jspecify.annotations.Nullable;
 
 /** Utility methods and constants for {@link Cue} layout and styling. */
 @UnstableApi
@@ -161,6 +167,53 @@ public final class CueUtil {
       }
     }
     return cueRect.top;
+  }
+
+  /**
+   * Returns a copy of {@code cue} without any of its embedded styling.
+   *
+   * <p>The copy has no {@link Cue#windowColor} or {@link Cue#textSize}, and its {@link Cue#text}
+   * keeps only {@link LanguageFeatureSpan} instances (such as ruby text), which aren't styling.
+   * {@code cue} and its text aren't modified.
+   */
+  @RestrictTo(LIBRARY_GROUP)
+  public static Cue removeEmbeddedStyling(Cue cue) {
+    // TODO(b/597686610): Only remove styling spans.
+    return removeTextSizeAndSpans(
+        cue.buildUpon().clearWindowColor(),
+        /* shouldRemoveSpan= */ span -> !(span instanceof LanguageFeatureSpan));
+  }
+
+  /**
+   * Returns a copy of {@code cue} without its embedded font sizes.
+   *
+   * <p>The copy has no {@link Cue#textSize}, and its {@link Cue#text} has no {@link
+   * AbsoluteSizeSpan} or {@link RelativeSizeSpan} instances. {@code cue} and its text aren't
+   * modified.
+   */
+  @RestrictTo(LIBRARY_GROUP)
+  public static Cue removeEmbeddedFontSizes(Cue cue) {
+    return removeTextSizeAndSpans(
+        cue.buildUpon(),
+        /* shouldRemoveSpan= */ span ->
+            span instanceof AbsoluteSizeSpan || span instanceof RelativeSizeSpan);
+  }
+
+  private static Cue removeTextSizeAndSpans(
+      Cue.Builder cueBuilder, Predicate<Object> shouldRemoveSpan) {
+    cueBuilder.setTextSize(Cue.DIMEN_UNSET, Cue.TYPE_UNSET);
+    @Nullable CharSequence text = cueBuilder.getText();
+    if (text instanceof Spanned) {
+      // Cue.text is an immutable SpannedString, so copy it to remove spans.
+      SpannableString strippedText = new SpannableString(text);
+      for (Object span : strippedText.getSpans(0, strippedText.length(), Object.class)) {
+        if (shouldRemoveSpan.apply(span)) {
+          strippedText.removeSpan(span);
+        }
+      }
+      cueBuilder.setText(strippedText);
+    }
+    return cueBuilder.build();
   }
 
   private static boolean intersects(int left, int top, int right, int bottom, Rect placed) {

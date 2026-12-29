@@ -204,7 +204,6 @@ public interface VideoFrameProcessor {
    * Indicates the frame should preserve the input presentation time when {@link
    * #renderOutputFrame(long)} is invoked.
    */
-  @SuppressWarnings("GoodTime-ApiWithNumericTimeUnit") // This is a named constant, not a time unit.
   long RENDER_OUTPUT_FRAME_WITH_PRESENTATION_TIME = -3;
 
   /** A marker for passing to {@link #registerInputStream} to signal a redraw. */

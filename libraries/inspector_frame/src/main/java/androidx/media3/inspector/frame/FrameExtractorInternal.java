@@ -30,6 +30,7 @@ import static androidx.media3.common.util.Util.usToMs;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
 import static com.google.common.util.concurrent.Futures.immediateCancelledFuture;
+import static com.google.common.util.concurrent.Futures.immediateFailedFuture;
 import static com.google.common.util.concurrent.Futures.immediateFuture;
 import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
 import static java.lang.Math.max;
@@ -46,7 +47,6 @@ import android.os.Handler;
 import android.os.Looper;
 import androidx.annotation.CallSuper;
 import androidx.annotation.GuardedBy;
-import androidx.concurrent.futures.CallbackToFutureAdapter;
 import androidx.media3.common.C;
 import androidx.media3.common.Effect;
 import androidx.media3.common.Format;
@@ -98,6 +98,7 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.util.concurrent.ExecutionSequencer;
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
+import com.google.common.util.concurrent.SettableFuture;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.List;
@@ -176,12 +177,11 @@ import org.jspecify.annotations.Nullable;
 
   private static final class ActiveTask {
     private final int playerGeneration;
-    private final CallbackToFutureAdapter.Completer<FrameExtractor.Frame> completer;
+    private final SettableFuture<FrameExtractor.Frame> future;
 
-    private ActiveTask(
-        int playerGeneration, CallbackToFutureAdapter.Completer<FrameExtractor.Frame> completer) {
+    private ActiveTask(int playerGeneration, SettableFuture<FrameExtractor.Frame> future) {
       this.playerGeneration = playerGeneration;
-      this.completer = completer;
+      this.future = future;
     }
   }
 
@@ -297,18 +297,8 @@ import org.jspecify.annotations.Nullable;
 
   /** Gets the decoder counters from the player. */
   /* package */ ListenableFuture<@Nullable DecoderCounters> getDecoderCounters() {
-    return CallbackToFutureAdapter.<@Nullable DecoderCounters>getFuture(completer -> {
-      ListenableFuture<Void> unused =
-          executionSequencer.submit(
-              () -> {
-                DecoderCounters counters =
-                    (player != null) ? player.getVideoDecoderCounters() : null;
-                completer.set(counters);
-                return null;
-              },
-              playerHandler::post);
-      return "FrameExtractorInternal.getDecoderCounters";
-    });
+    return executionSequencer.<@Nullable DecoderCounters>submit(
+        () -> (player != null) ? player.getVideoDecoderCounters() : null, playerHandler::post);
   }
 
   private ListenableFuture<FrameExtractor.Frame> submitSequencedTask(
@@ -395,7 +385,7 @@ import org.jspecify.annotations.Nullable;
         // interfere with subsequent requests.
         releasePlayer();
       } finally {
-        task.completer.setCancelled();
+        task.future.cancel(/* mayInterruptIfRunning= */ false);
       }
     }
   }
@@ -439,48 +429,45 @@ import org.jspecify.annotations.Nullable;
       ImmutableList<Effect> videoEffects,
       boolean needsPrepare,
       RequestCancellation cancellation) {
-    return CallbackToFutureAdapter.getFuture(completer -> {
-      if (cancellation.cancelled) {
-        completer.setCancelled();
-        return "FrameExtractorInternal.processTask - cancelled";
-      }
-      ActiveTask task = new ActiveTask(playerGeneration, completer);
-      if (!activeTask.compareAndSet(null, task)) {
-        completer.setException(new IllegalStateException("Another task is already active"));
-        return "FrameExtractorInternal.processTask - conflict";
-      }
-      cancellation.activeTask = task;
+    if (cancellation.cancelled) {
+      return immediateCancelledFuture();
+    }
+    SettableFuture<FrameExtractor.Frame> future = SettableFuture.create();
+    ActiveTask task = new ActiveTask(playerGeneration, future);
+    if (!activeTask.compareAndSet(null, task)) {
+      return immediateFailedFuture(new IllegalStateException("Another task is already active"));
+    }
+    cancellation.activeTask = task;
 
-      boolean scheduled = false;
-      try {
-        ExoPlayer player = checkNotNull(this.player);
-        if (needsPrepare) {
-          currentVideoEffects = videoEffects;
-          lastSeekDedupeFrame = null;
+    boolean scheduled = false;
+    try {
+      ExoPlayer player = checkNotNull(this.player);
+      if (needsPrepare) {
+        currentVideoEffects = videoEffects;
+        lastSeekDedupeFrame = null;
+        rendererEndedWithoutFrame = false;
+        extractedFrameNeedsRendering.set(true);
+        thumbnailPresentationTimeMs = C.TIME_UNSET;
+        player.setVideoEffects(videoEffects);
+        player.setMediaItem(request.mediaItem);
+        player.setSeekParameters(request.seekParameters);
+        player.prepare();
+      } else {
+        if (lastSeekDedupeFrame != null) {
           rendererEndedWithoutFrame = false;
-          extractedFrameNeedsRendering.set(true);
-          thumbnailPresentationTimeMs = C.TIME_UNSET;
-          player.setVideoEffects(videoEffects);
-          player.setMediaItem(request.mediaItem);
-          player.setSeekParameters(request.seekParameters);
-          player.prepare();
-        } else {
-          if (lastSeekDedupeFrame != null) {
-            rendererEndedWithoutFrame = false;
-          }
-          extractedFrameNeedsRendering.set(false);
-          player.setVideoEffects(videoEffects);
-          player.setSeekParameters(request.seekParameters);
-          player.seekTo(request.positionMs);
         }
-        scheduled = true;
-        return "FrameExtractorInternal.processTask - scheduled";
-      } finally {
-        if (!scheduled) {
-          activeTask.compareAndSet(task, null);
-        }
+        extractedFrameNeedsRendering.set(false);
+        player.setVideoEffects(videoEffects);
+        player.setSeekParameters(request.seekParameters);
+        player.seekTo(request.positionMs);
       }
-    });
+      scheduled = true;
+      return future;
+    } finally {
+      if (!scheduled) {
+        activeTask.compareAndSet(task, null);
+      }
+    }
   }
 
   private @Nullable ActiveTask takeActiveTask(int expectedPlayerGeneration) {
@@ -521,7 +508,7 @@ import org.jspecify.annotations.Nullable;
           rendererEndedWithoutFrame = endedWithoutFrame;
         }
       } finally {
-        task.completer.setException(error);
+        task.future.setException(error);
       }
     }
   }
@@ -669,9 +656,9 @@ import org.jspecify.annotations.Nullable;
           @Nullable ActiveTask task = internal.takeActiveTask(playerGeneration);
           if (task != null) {
             if (internal.lastSeekDedupeFrame != null) {
-              task.completer.set(internal.lastSeekDedupeFrame);
+              task.future.set(internal.lastSeekDedupeFrame);
             } else {
-              task.completer.setException(
+              task.future.setException(
                   new IllegalStateException(
                       internal.rendererEndedWithoutFrame
                           ? "Reached end of stream without extracting a frame."
@@ -1015,7 +1002,7 @@ import org.jspecify.annotations.Nullable;
       if (task != null) {
         FrameExtractor.Frame frame = new FrameExtractor.Frame(usToMs(presentationTimeUs), bitmap);
         internal.lastSeekDedupeFrame = frame;
-        task.completer.set(frame);
+        task.future.set(frame);
       }
       // Drop frame: do not call outputListener.onOutputFrameAvailable().
       // Block effects pipeline: do not call inputListener.onReadyToAcceptInputFrame().

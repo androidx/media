@@ -184,11 +184,13 @@ public final class HlsContentSteeringTracker extends BaseContentSteeringTracker 
 
   @Override
   protected ImmutableMap<String, String> getSteeringQueryParameters() {
-    return ImmutableMap.of(
-        PATHWAY_PARAM,
-        checkNotNull(currentPathwayId),
-        THROUGHPUT_PARAM,
-        String.valueOf(bandwidthMeter.getBitrateEstimate()));
+    ImmutableMap.Builder<String, String> queryParameters = ImmutableMap.builder();
+    queryParameters.put(PATHWAY_PARAM, checkNotNull(currentPathwayId));
+    long bitrateEstimate = bandwidthMeter.getBitrateEstimate();
+    if (bitrateEstimate != C.RATE_UNSET_INT) {
+      queryParameters.put(THROUGHPUT_PARAM, String.valueOf(bitrateEstimate));
+    }
+    return queryParameters.buildOrThrow();
   }
 
   @Override

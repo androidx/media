@@ -61,11 +61,12 @@ public final class DefaultHardwareBufferFrame implements HardwareBufferFrame, Re
      *
      * @param hardwareBuffer The {@link HardwareBuffer} that backs the frame.
      * @param releaseExecutor The {@link Executor} on which {@code releaseCallback} is called.
-     * @param releaseCallback The callback invoked when the frame is fully released.
+     * @param releaseCallback The callback invoked after all references are released and any release
+     *     fences have been awaited and closed.
      */
     @RequiresApi(26)
     public Builder(
-        HardwareBuffer hardwareBuffer, Executor releaseExecutor, ReleaseCallback releaseCallback) {
+        HardwareBuffer hardwareBuffer, Executor releaseExecutor, Runnable releaseCallback) {
       this.hardwareBuffer = hardwareBuffer;
       this.delegateCounterBuilder =
           new SharedStateReferenceCounter.Builder(releaseExecutor, releaseCallback);

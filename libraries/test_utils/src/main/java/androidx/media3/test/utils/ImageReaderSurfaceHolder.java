@@ -19,6 +19,7 @@ import static android.os.Build.VERSION.SDK_INT;
 import static com.google.common.truth.Truth.assertThat;
 
 import android.graphics.Canvas;
+import android.graphics.ImageFormat;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.hardware.HardwareBuffer;
@@ -48,6 +49,7 @@ public final class ImageReaderSurfaceHolder implements SurfaceHolder, AutoClosea
   private int width = 1;
   private int height = 1;
   private int format = PixelFormat.RGBA_8888;
+  private int readerFormat;
 
   @Override
   public void addCallback(Callback callback) {
@@ -108,17 +110,25 @@ public final class ImageReaderSurfaceHolder implements SurfaceHolder, AutoClosea
   @Override
   public Surface getSurface() {
     if (imageReader == null) {
+      int readerWidth = width == 0 ? 1 : width;
+      int readerHeight = height == 0 ? 1 : height;
       if (SDK_INT >= 33 && format == HardwareBuffer.RGBA_1010102) {
         imageReader =
-            new ImageReader.Builder(width, height)
+            new ImageReader.Builder(readerWidth, readerHeight)
                 .setMaxImages(2)
                 .setDefaultHardwareBufferFormat(HardwareBuffer.RGBA_1010102)
                 .build();
-      } else {
+      } else if (SDK_INT >= 26 && format == HardwareBuffer.RGBA_FP16) {
+        // ImageReader throws UnsupportedOperationException for RGBA_FP16 (22) on API 33, so use
+        // ImageFormat.PRIVATE for the backing consumer Surface.
         imageReader =
             ImageReader.newInstance(
-                width == 0 ? 1 : width, height == 0 ? 1 : height, format, /* maxImages= */ 2);
+                readerWidth, readerHeight, ImageFormat.PRIVATE, /* maxImages= */ 2);
+      } else {
+        imageReader =
+            ImageReader.newInstance(readerWidth, readerHeight, format, /* maxImages= */ 2);
       }
+      readerFormat = format;
     }
     return imageReader.getSurface();
   }
@@ -130,6 +140,7 @@ public final class ImageReaderSurfaceHolder implements SurfaceHolder, AutoClosea
       reader.getSurface().release();
       reader.close();
       imageReader = null;
+      readerFormat = 0;
     }
   }
 
@@ -147,12 +158,11 @@ public final class ImageReaderSurfaceHolder implements SurfaceHolder, AutoClosea
   private void triggerCallbacks() {
     ImageReader reader = imageReader;
     if (reader != null
-        && (reader.getWidth() != width
-            || reader.getHeight() != height
-            || reader.getImageFormat() != format)) {
+        && (reader.getWidth() != width || reader.getHeight() != height || readerFormat != format)) {
       reader.getSurface().release();
       reader.close();
       imageReader = null;
+      readerFormat = 0;
     }
     for (Callback callback : callbacks) {
       callback.surfaceChanged(/* holder= */ this, format, width, height);

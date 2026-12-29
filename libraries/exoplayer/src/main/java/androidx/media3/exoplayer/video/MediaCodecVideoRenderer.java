@@ -3338,6 +3338,7 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
       case "AFTEU014":
       case "AFTEUFF014":
       case "AFTJMST12":
+      case "AFTKM":
       case "AFTKMST12":
       case "AFTSO001":
         return true;

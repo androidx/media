@@ -1695,8 +1695,7 @@ public final class MediaItemExportTest {
                 new EditedMediaItem.Builder(MediaItem.fromUri(outputPath)).build(),
                 Looper.myLooper(),
                 listener,
-                new CompositionSettings(
-                    Composition.HDR_MODE_KEEP_HDR, /* retainHdrFromUltraHdrImage= */ false));
+                CompositionSettings.DEFAULT);
     assetLoader.start();
     try {
       runLooperUntil(

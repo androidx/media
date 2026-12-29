@@ -769,6 +769,91 @@ class KtorDataSourceTest(
     assertThat(takeRequest().target).isEqualTo("/fresh")
   }
 
+  @Test
+  fun open_concurrentPermanentAndTempRedirects_isolatesCaches() {
+    val permAUrl = mockWebServer.url("/permA").toString()
+    val tempBUrl = mockWebServer.url("/tempB").toString()
+    val sourceAPausedAtTarget = ConditionVariable()
+    val allowSourceAFinish = ConditionVariable()
+    val firstPermARequest = AtomicBoolean(true)
+    val requestedPaths = Collections.synchronizedList(mutableListOf<String>())
+    mockWebServer.dispatcher =
+      object : Dispatcher() {
+        override fun dispatch(request: RecordedRequest): MockResponse {
+          requestedPaths.add(request.target)
+          return when (request.target) {
+            "/origA" ->
+              MockResponse.Builder()
+                .code(301)
+                .setHeader(HttpHeaders.LOCATION, permAUrl)
+                .setHeader(HttpHeaders.CONNECTION, "close")
+                .build()
+            "/permA" -> {
+              if (firstPermARequest.compareAndSet(true, false)) {
+                sourceAPausedAtTarget.open()
+                allowSourceAFinish.block()
+              }
+              MockResponse.Builder().setHeader(HttpHeaders.CONNECTION, "close").body("a").build()
+            }
+            "/origB" ->
+              MockResponse.Builder()
+                .code(302)
+                .setHeader(HttpHeaders.LOCATION, tempBUrl)
+                .setHeader(HttpHeaders.CONNECTION, "close")
+                .build()
+            else ->
+              MockResponse.Builder().setHeader(HttpHeaders.CONNECTION, "close").body("b").build()
+          }
+        }
+      }
+    httpClient = HttpClient(httpClientEngineFactory)
+    val factory = KtorDataSource.Factory(httpClient)
+    val sourceA = factory.createDataSource()
+    val sourceB = factory.createDataSource()
+    val specA = DataSpec.Builder().setUri(mockWebServer.url("/origA").toString()).build()
+    val specB = DataSpec.Builder().setUri(mockWebServer.url("/origB").toString()).build()
+    val threadAError = AtomicReference<Throwable>()
+    val threadA = Thread {
+      try {
+        openIgnoringLength(specA, sourceA)
+      } catch (t: Throwable) {
+        threadAError.set(t)
+      }
+    }
+
+    val paused: Boolean
+    val secondUriA: Uri?
+    val secondUriB: Uri?
+    try {
+      threadA.start()
+      paused = sourceAPausedAtTarget.block(5_000)
+      openIgnoringLength(specB, sourceB)
+      sourceB.close()
+      allowSourceAFinish.open()
+      threadA.join(5_000)
+      sourceA.close()
+      openIgnoringLength(specA, sourceA)
+      secondUriA = sourceA.uri
+      sourceA.close()
+      openIgnoringLength(specB, sourceB)
+      secondUriB = sourceB.uri
+      sourceB.close()
+    } finally {
+      allowSourceAFinish.open()
+      threadA.join(5_000)
+      sourceA.close()
+      sourceB.close()
+    }
+
+    assertThat(paused).isTrue()
+    assertThat(threadA.isAlive).isFalse()
+    assertThat(threadAError.get()).isNull()
+    assertThat(secondUriA).isEqualTo(Uri.parse(permAUrl))
+    assertThat(secondUriB).isEqualTo(Uri.parse(tempBUrl))
+    assertThat(requestedPaths)
+      .containsExactly("/origA", "/permA", "/permA", "/origB", "/origB", "/tempB", "/tempB")
+  }
+
   private fun openIgnoringLength(dataSpec: DataSpec, source: KtorDataSource = dataSource) {
     val unused = source.open(dataSpec)
   }

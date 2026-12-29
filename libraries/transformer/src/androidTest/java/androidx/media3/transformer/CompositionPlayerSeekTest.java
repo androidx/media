@@ -789,6 +789,7 @@ public class CompositionPlayerSeekTest {
     assertThat(actualTimestampsUs).isEqualTo(expectedTimestampsUs);
   }
 
+  @Ignore("Flaky: b/590571201")
   @Test
   public void seekToVideo_atTransitionBetweenImages_completes() throws Exception {
     assumeFalse("Skipped due to surface dropping frames", dropsFramesOnVideoDecoderSurface());

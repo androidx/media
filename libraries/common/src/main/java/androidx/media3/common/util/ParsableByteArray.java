@@ -20,6 +20,7 @@ import static com.google.common.base.Preconditions.checkNotNull;
 import static java.nio.ByteOrder.BIG_ENDIAN;
 import static java.nio.ByteOrder.LITTLE_ENDIAN;
 
+import androidx.annotation.IntRange;
 import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.Flags;
 import com.google.common.collect.ImmutableSet;
@@ -718,27 +719,41 @@ public final class ParsableByteArray {
 
   /**
    * Reads an unsigned variable-length <a href="https://en.wikipedia.org/wiki/LEB128">LEB128</a>
-   * value into a long.
+   * value of at most 9 bytes into a {@code long}.
    *
-   * @throws IllegalStateException if the byte to be read is over the limit of the parsable byte
-   *     array
-   * @return long value
+   * @return The decoded non-negative {@code long} value.
+   * @throws IllegalStateException If the byte to be read is over the limit of the parsable byte
+   *     array, or if the LEB128 sequence has not terminated after 9 bytes.
    */
   public long readUnsignedLeb128ToLong() {
-    long value = 0;
-    // At most, 63 bits of unsigned data can be stored in a long, which corresponds to 63/7=9 bytes
-    // in LEB128.
-    for (int i = 0; i < 9; i++) {
-      if (this.position == limit) {
-        throw new IllegalStateException("Attempting to read a byte over the limit.");
-      }
-      long currentByte = this.readUnsignedByte();
-      value |= (currentByte & 0x7F) << (i * 7);
-      if ((currentByte & 0x80) == 0) {
-        break;
-      }
-    }
-    return value;
+    // At most 63 bits of unsigned data fit in a non-negative long (7 payload bits per byte, with
+    // the 8th bit used as the continuation flag, so 63 / 7 = 9 bytes).
+    return readUnsignedLeb128ToLong(/* maxBytes= */ 9);
+  }
+
+  /**
+   * Reads an unsigned variable-length <a href="https://en.wikipedia.org/wiki/LEB128">LEB128</a>
+   * value of at most {@code maxBytes} bytes into a {@code long}.
+   *
+   * @param maxBytes The maximum number of encoded bytes to read, between 1 and 9 inclusive (at most
+   *     63 bits of unsigned data fit in a non-negative {@code long}).
+   * @return The decoded non-negative {@code long} value.
+   * @throws IllegalArgumentException If {@code maxBytes} is outside {@code [1, 9]}.
+   * @throws IllegalStateException If the byte to be read is over the limit of the parsable byte
+   *     array, or if the LEB128 sequence has not terminated after {@code maxBytes} bytes.
+   */
+  public long readUnsignedLeb128ToLong(@IntRange(from = 1, to = 9) int maxBytes) {
+    return Util.readUnsignedLeb128(
+        () -> {
+          // TODO(b/147657250): Consider removing this check once readUnsignedByte()
+          // unconditionally enforces limit (note: doing so changes the out-of-bounds exception from
+          // IllegalStateException to IndexOutOfBoundsException).
+          if (bytesLeft() == 0) {
+            throw new IllegalStateException("Attempting to read a byte over the limit.");
+          }
+          return readUnsignedByte();
+        },
+        maxBytes);
   }
 
   /**

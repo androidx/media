@@ -649,7 +649,7 @@ public final class TtmlParserTest {
 
     Spanned spanned = getOnlyCueTextAtIndex(allCues, 0);
     assertThat(String.valueOf(spanned)).isEqualTo("text 1");
-    assertThat(spanned).hasAbsoluteSizeSpanBetween(0, spanned.length()).withAbsoluteSize(32);
+    assertThat(spanned).hasAbsoluteSizeSpanBetween(0, spanned.length()).withSizeDp(32);
 
     spanned = getOnlyCueTextAtIndex(allCues, 1);
     assertThat(spanned.toString()).isEqualTo("text 2");
@@ -661,7 +661,7 @@ public final class TtmlParserTest {
 
     spanned = getOnlyCueTextAtIndex(allCues, 3);
     assertThat(spanned.toString()).isEqualTo("two values");
-    assertThat(spanned).hasAbsoluteSizeSpanBetween(0, spanned.length()).withAbsoluteSize(16);
+    assertThat(spanned).hasAbsoluteSizeSpanBetween(0, spanned.length()).withSizeDp(16);
 
     spanned = getOnlyCueTextAtIndex(allCues, 4);
     assertThat(spanned.toString()).isEqualTo("leading dot");

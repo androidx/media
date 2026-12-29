@@ -519,6 +519,7 @@ public final class WebServerDispatcher extends Dispatcher {
       return response.setResponseCode(406);
     }
 
+    boolean isHttp2 = isHttp2Request(request);
     @Nullable String rangeHeader = request.getHeader(HttpHeaders.RANGE);
     if (!resource.supportsRangeRequests() || rangeHeader == null) {
       response.setResponseCode(resource.getNonRangeResponseCode());
@@ -526,7 +527,8 @@ public final class WebServerDispatcher extends Dispatcher {
           response,
           preferredContentCoding,
           resourceData,
-          /* chunked= */ resource.resolvesToUnknownLength());
+          /* omitContentLength= */ resource.resolvesToUnknownLength(),
+          isHttp2);
       return response;
     }
 
@@ -555,7 +557,12 @@ public final class WebServerDispatcher extends Dispatcher {
           // The Content-Range header requires defining the length of the returned data, which
           // we can't fulfil for an unbounded range request to a resource with an unknown length, so
           // we just return a 200 response instead.
-          setResponseBody(response, preferredContentCoding, resourceData, /* chunked= */ true);
+          setResponseBody(
+              response,
+              preferredContentCoding,
+              resourceData,
+              /* omitContentLength= */ true,
+              isHttp2);
           return response;
         }
         start = checkNotNull(range.first);
@@ -569,7 +576,8 @@ public final class WebServerDispatcher extends Dispatcher {
       setResponseBody(
           response,
           Arrays.copyOfRange(resourceData, start, resourceData.length),
-          /* chunked= */ !resource.includesContentLengthInRangeResponses);
+          /* omitContentLength= */ !resource.includesContentLengthInRangeResponses,
+          isHttp2);
       return response;
     }
 
@@ -595,8 +603,16 @@ public final class WebServerDispatcher extends Dispatcher {
     setResponseBody(
         response,
         Arrays.copyOfRange(resourceData, range.first, end),
-        /* chunked= */ !resource.includesContentLengthInRangeResponses());
+        /* omitContentLength= */ !resource.includesContentLengthInRangeResponses(),
+        isHttp2);
     return response;
+  }
+
+  /** Returns whether {@code request} was sent over HTTP/2. */
+  /* package */ static boolean isHttp2Request(RecordedRequest request) {
+    // Check :scheme in addition to the request line for OkHttp 4 MockWebServer compatibility,
+    // which reports "HTTP/1.1" in the synthetic request line for HTTP/2 requests.
+    return request.getRequestLine().endsWith(" HTTP/2") || request.getHeader(":scheme") != null;
   }
 
   /**
@@ -604,14 +620,18 @@ public final class WebServerDispatcher extends Dispatcher {
    * Accept-Encoding} request header.
    */
   private static void setResponseBody(
-      MockResponse response, String preferredContentCoding, byte[] body, boolean chunked) {
+      MockResponse response,
+      String preferredContentCoding,
+      byte[] body,
+      boolean omitContentLength,
+      boolean isHttp2) {
     switch (preferredContentCoding) {
       case "gzip":
-        setResponseBody(response, Util.gzip(body), chunked);
+        setResponseBody(response, Util.gzip(body), omitContentLength, isHttp2);
         response.setHeader(HttpHeaders.CONTENT_ENCODING, "gzip");
         break;
       case "identity":
-        setResponseBody(response, body, chunked);
+        setResponseBody(response, body, omitContentLength, isHttp2);
         response.setHeader(HttpHeaders.CONTENT_ENCODING, "identity");
         break;
       default:
@@ -624,14 +644,20 @@ public final class WebServerDispatcher extends Dispatcher {
    *
    * @param response The response whose body should be populated.
    * @param body The body data.
-   * @param chunked Whether to use chunked transfer encoding. Note that if set to {@code true}, the
-   *     "Content-Length" header will not be set.
+   * @param omitContentLength Whether to omit the {@code Content-Length} header (using chunked
+   *     transfer encoding for HTTP/1.x, or frame-delimited streaming without {@code Content-Length}
+   *     for HTTP/2).
+   * @param isHttp2 Whether the request was sent over HTTP/2.
    */
-  private static void setResponseBody(MockResponse response, byte[] body, boolean chunked) {
-    if (chunked) {
+  private static void setResponseBody(
+      MockResponse response, byte[] body, boolean omitContentLength, boolean isHttp2) {
+    if (omitContentLength && !isHttp2) {
       response.setChunkedBody(new Buffer().write(body), /* maxChunkSize= */ Integer.MAX_VALUE);
     } else {
       response.setBody(new Buffer().write(body));
+      if (omitContentLength) {
+        response.removeHeader(HttpHeaders.CONTENT_LENGTH);
+      }
     }
   }
 

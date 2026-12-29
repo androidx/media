@@ -30,9 +30,10 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
  * <p>The handling of wifi locks requires the {@link android.Manifest.permission#WAKE_LOCK}
  * permission.
  *
- * <p>The class must be used from a single thread. This can be the main thread as all blocking
- * operations are internally handled on the background {@link Looper} thread provided in the
- * constructor.
+ * <p>The constructor may be called on any thread, provided there is a happens-before relationship
+ * between construction and any subsequent use of this class. All other methods must be called from
+ * a single thread. This can be the main thread as all blocking operations are internally handled on
+ * the background {@link Looper} thread provided in the constructor.
  */
 @UnstableApi
 public final class WifiLockManager {
@@ -49,23 +50,44 @@ public final class WifiLockManager {
   private boolean stayAwake;
 
   /**
-   * Creates the wifi lock manager.
+   * Creates the wifi lock manager with wifi lock handling initially disabled.
    *
-   * @param context A {@link Context}
+   * <p>This constructor may be called on any thread, provided there is a happens-before
+   * relationship between construction and any subsequent use of this class.
+   *
+   * @param context A {@link Context}.
    * @param wifiLockLooper A background {@link Looper} to call wifi lock system calls on.
    * @param clock The {@link Clock} to schedule handler messages.
    */
   public WifiLockManager(Context context, Looper wifiLockLooper, Clock clock) {
+    this(context, wifiLockLooper, clock, /* initialEnabled= */ false);
+  }
+
+  /**
+   * Creates the wifi lock manager.
+   *
+   * <p>This constructor may be called on any thread, provided there is a happens-before
+   * relationship between construction and any subsequent use of this class.
+   *
+   * @param context A {@link Context}.
+   * @param wifiLockLooper A background {@link Looper} to call wifi lock system calls on.
+   * @param clock The {@link Clock} to schedule handler messages.
+   * @param initialEnabled Whether wifi lock handling is initially enabled.
+   */
+  public WifiLockManager(
+      Context context, Looper wifiLockLooper, Clock clock, boolean initialEnabled) {
     wifiLockManagerInternal = new WifiLockManagerInternal(context.getApplicationContext());
     wifiLockHandler = clock.createHandler(wifiLockLooper, /* callback= */ null);
     mainHandler = clock.createHandler(Looper.getMainLooper(), /* callback= */ null);
+    this.enabled = initialEnabled;
   }
 
   /**
    * Sets whether to enable the usage of a {@link WifiLock}.
    *
-   * <p>By default, wifi lock handling is not enabled. Enabling will acquire the wifi lock if
-   * necessary. Disabling will release the wifi lock if held.
+   * <p>When using {@link #WifiLockManager(Context, Looper, Clock)}, wifi lock handling is initially
+   * disabled. Enabling will acquire the wifi lock if necessary. Disabling will release the wifi
+   * lock if held.
    *
    * <p>Enabling {@link WifiLock} requires the {@link android.Manifest.permission#WAKE_LOCK}.
    *
@@ -82,8 +104,8 @@ public final class WifiLockManager {
   /**
    * Sets whether to acquire or release the {@link WifiLock}.
    *
-   * <p>The wifi lock will not be acquired unless handling has been enabled through {@link
-   * #setEnabled(boolean)}.
+   * <p>The wifi lock will not be acquired unless handling has been enabled via the constructor or
+   * {@link #setEnabled(boolean)}.
    *
    * @param stayAwake True if the player should acquire the {@link WifiLock}. False if it should
    *     release.

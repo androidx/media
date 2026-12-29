@@ -113,15 +113,13 @@ public final class DefaultImagePlanesFrame implements ImagePlanesFrame, Referenc
      * @param format The {@link Format} of the frame. {@link Format#pixelFormat} must be set (i.e.
      *     not {@link Format#NO_VALUE}).
      * @param releaseExecutor The {@link Executor} on which {@code releaseCallback} is called.
-     * @param releaseCallback The callback invoked when the frame is fully released.
+     * @param releaseCallback The callback invoked after all references are released and any release
+     *     fences have been awaited and closed.
      * @throws IllegalArgumentException If {@code planes} is empty or {@link Format#pixelFormat} on
      *     {@code format} is {@link Format#NO_VALUE}.
      */
     public Builder(
-        List<Plane> planes,
-        Format format,
-        Executor releaseExecutor,
-        ReleaseCallback releaseCallback) {
+        List<Plane> planes, Format format, Executor releaseExecutor, Runnable releaseCallback) {
       checkArgument(!planes.isEmpty(), "planes cannot be empty");
       checkArgument(format.pixelFormat != Format.NO_VALUE, "Format.pixelFormat must be set.");
       this.planes = ImmutableList.copyOf(planes);

@@ -22,7 +22,6 @@ import androidx.media3.common.C;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.exoplayer.LoadingInfo;
 import com.google.common.collect.ImmutableList;
-import java.util.Collections;
 import java.util.List;
 
 /** A {@link SequenceableLoader} that encapsulates multiple other {@link SequenceableLoader}s. */
@@ -31,17 +30,6 @@ public final class CompositeSequenceableLoader implements SequenceableLoader {
 
   private final ImmutableList<SequenceableLoaderWithTrackTypes> loadersWithTrackTypes;
   private long lastAudioVideoBufferedPositionUs;
-
-  /**
-   * @deprecated Use {@link CompositeSequenceableLoader#CompositeSequenceableLoader(List, List)}
-   *     instead.
-   */
-  @Deprecated
-  public CompositeSequenceableLoader(SequenceableLoader[] loaders) {
-    this(
-        ImmutableList.copyOf(loaders),
-        Collections.nCopies(loaders.length, ImmutableList.of(C.TRACK_TYPE_UNKNOWN)));
-  }
 
   public CompositeSequenceableLoader(
       List<? extends SequenceableLoader> loaders,

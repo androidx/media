@@ -16,7 +16,9 @@
 package androidx.media3.extractor.mp4;
 
 import static com.google.common.truth.Truth.assertThat;
+import static org.junit.Assert.assertThrows;
 
+import androidx.media3.common.ParserException;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -26,7 +28,8 @@ import org.junit.runner.RunWith;
 public class FixedSampleSizeRechunkerTest {
 
   @Test
-  public void rechunk_withFixedSampleSizeExceedingMaxSampleSize_doesNotThrowDivisionByZero() {
+  public void rechunk_withFixedSampleSizeExceedingMaxSampleSize_doesNotThrowDivisionByZero()
+      throws Exception {
     int fixedSampleSize = 10_000; // > MAX_SAMPLE_SIZE (8192)
     long[] chunkOffsets = new long[] {100};
     int[] chunkSampleCounts = new int[] {5};
@@ -41,5 +44,24 @@ public class FixedSampleSizeRechunkerTest {
     assertThat(results.maximumSize).isEqualTo(10000);
     assertThat(results.timestamps).isEqualTo(new long[] {0, 1000, 2000, 3000, 4000});
     assertThat(results.flags).isEqualTo(new int[] {1, 1, 1, 1, 1});
+  }
+
+  @Test
+  public void rechunk_rechunkedSampleCountOverflowsInt_throwsParserException() {
+    int fixedSampleSize = 10_000; // > MAX_SAMPLE_SIZE (8192), so maxSampleCount = 1.
+    long[] chunkOffsets = new long[] {0, 100};
+    int[] chunkSampleCounts = new int[] {Integer.MAX_VALUE, 1};
+
+    ParserException exception =
+        assertThrows(
+            ParserException.class,
+            () ->
+                FixedSampleSizeRechunker.rechunk(
+                    fixedSampleSize,
+                    chunkOffsets,
+                    chunkSampleCounts,
+                    /* timestampDeltaInTimeUnits= */ 1));
+
+    assertThat(exception.contentIsMalformed).isTrue();
   }
 }

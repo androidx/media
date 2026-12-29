@@ -30,6 +30,5 @@ dependencies {
   testImplementation(libs.androidx.test.core)
   testImplementation(libs.androidx.test.ext.junit)
   testImplementation(project(":test-utils"))
-  testImplementation(project(":test-data"))
   testImplementation(libs.robolectric)
 }

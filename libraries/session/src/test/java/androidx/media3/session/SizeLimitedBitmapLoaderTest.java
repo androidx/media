@@ -29,6 +29,7 @@ import androidx.media3.common.MediaMetadata;
 import androidx.media3.common.util.BitmapLoader;
 import androidx.media3.datasource.DataSourceBitmapLoader;
 import androidx.media3.datasource.HttpDataSource;
+import androidx.media3.test.utils.FakeBitmapLoader;
 import androidx.media3.test.utils.TestUtil;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
@@ -250,6 +251,48 @@ public class SizeLimitedBitmapLoaderTest {
     // We can't assert the shared state directly, so using the fact that sharable Bitmaps are
     // immutable as a proxy.
     assertThat(bitmap.isMutable()).isFalse();
+  }
+
+  @Test
+  public void decodeBitmap_wideExtremeAspectRatio_clampsHeightToOne() throws Exception {
+    Bitmap source =
+        Bitmap.createBitmap(/* width= */ 10000, /* height= */ 1, Bitmap.Config.ARGB_8888);
+    SizeLimitedBitmapLoader loader =
+        new SizeLimitedBitmapLoader(
+            new FakeBitmapLoader(source), /* maxBitmapSize= */ 16, /* makeShared= */ false);
+
+    Bitmap scaled = loader.decodeBitmap(new byte[0]).get(10, SECONDS);
+
+    assertThat(scaled.getWidth()).isEqualTo(16);
+    assertThat(scaled.getHeight()).isEqualTo(1);
+  }
+
+  @Test
+  public void decodeBitmap_tallExtremeAspectRatio_clampsWidthToOne() throws Exception {
+    Bitmap source =
+        Bitmap.createBitmap(/* width= */ 1, /* height= */ 10000, Bitmap.Config.ARGB_8888);
+    SizeLimitedBitmapLoader loader =
+        new SizeLimitedBitmapLoader(
+            new FakeBitmapLoader(source), /* maxBitmapSize= */ 16, /* makeShared= */ false);
+
+    Bitmap scaled = loader.decodeBitmap(new byte[0]).get(10, SECONDS);
+
+    assertThat(scaled.getWidth()).isEqualTo(1);
+    assertThat(scaled.getHeight()).isEqualTo(16);
+  }
+
+  @Test
+  public void decodeBitmap_limitOfOne_clampsBothDimensionsToOne() throws Exception {
+    // 41 * (1f / 41) truncates to 0 for both width and height without clamping.
+    Bitmap source = Bitmap.createBitmap(/* width= */ 41, /* height= */ 41, Bitmap.Config.ARGB_8888);
+    SizeLimitedBitmapLoader loader =
+        new SizeLimitedBitmapLoader(
+            new FakeBitmapLoader(source), /* maxBitmapSize= */ 1, /* makeShared= */ false);
+
+    Bitmap scaled = loader.decodeBitmap(new byte[0]).get(10, SECONDS);
+
+    assertThat(scaled.getWidth()).isEqualTo(1);
+    assertThat(scaled.getHeight()).isEqualTo(1);
   }
 
   private static Bitmap apply90DegreeExifRotation(Bitmap bitmap) {

@@ -594,8 +594,9 @@ public final class MediaMetadata {
       }
       if (mediaMetadata.artworkUri != null || mediaMetadata.artworkData != null) {
         setArtworkUri(mediaMetadata.artworkUri);
-        setArtworkData(mediaMetadata.artworkData, mediaMetadata.artworkDataType);
-        bundleableArtworkData = mediaMetadata.bundleableArtworkData;
+        this.artworkData = mediaMetadata.artworkData;
+        this.artworkDataType = mediaMetadata.artworkDataType;
+        this.bundleableArtworkData = mediaMetadata.bundleableArtworkData;
       }
       if (mediaMetadata.trackNumber != null) {
         setTrackNumber(mediaMetadata.trackNumber);
@@ -1622,11 +1623,12 @@ public final class MediaMetadata {
       if (interfaceVersion >= 9) {
         @Nullable Bundle artworkDataBundle = bundle.getBundle(FIELD_ARTWORK_DATA);
         if (artworkDataBundle != null) {
-          builder.setArtworkData(
-              BundleableByteArray.fromBundle(artworkDataBundle), artworkDataType);
+          builder.artworkData = BundleableByteArray.fromBundle(artworkDataBundle);
+          builder.artworkDataType = artworkDataType;
         }
       } else {
-        builder.setArtworkData(bundle.getByteArray(FIELD_ARTWORK_DATA), artworkDataType);
+        builder.artworkData = bundle.getByteArray(FIELD_ARTWORK_DATA);
+        builder.artworkDataType = artworkDataType;
       }
     }
 

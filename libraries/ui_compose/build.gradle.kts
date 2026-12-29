@@ -32,7 +32,7 @@ dependencies {
   api(project(":lib-common"))
   api(project(":lib-common-ktx"))
 
-  api(libs.androidx.collection.compose)
+  api(libs.androidx.collection)
   api(platform(libs.androidx.compose.bom))
   api(libs.androidx.compose.foundation)
 

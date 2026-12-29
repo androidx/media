@@ -17,7 +17,11 @@ package androidx.media3.extractor.ogg;
 
 import static androidx.media3.test.utils.TestUtil.getByteArray;
 import static com.google.common.truth.Truth.assertThat;
+import static java.lang.Math.min;
 
+import androidx.media3.common.C;
+import androidx.media3.common.DataReader;
+import androidx.media3.extractor.DefaultExtractorInput;
 import androidx.media3.test.utils.FakeExtractorInput;
 import androidx.media3.test.utils.FakeExtractorInput.SimulatedIOException;
 import androidx.media3.test.utils.TestUtil;
@@ -26,6 +30,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.primitives.Bytes;
 import java.io.IOException;
 import java.util.Random;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
@@ -84,6 +89,141 @@ public final class OggPageHeaderTest {
 
     assertThat(result).isFalse();
     assertThat(input.getPosition()).isEqualTo(10);
+  }
+
+  @Test
+  public void skipToNextPage_patternBeyondFirstChunk_findsPattern() throws Exception {
+    int patternOffset = OggPageHeader.MAX_SEGMENT_COUNT * 2 + 37;
+    FakeExtractorInput input =
+        createInput(
+            Bytes.concat(new byte[patternOffset], new byte[] {'O', 'g', 'g', 'S'}, new byte[20]),
+            /* simulateUnknownLength= */ false);
+    OggPageHeader oggHeader = new OggPageHeader();
+
+    boolean result = retrySimulatedIOException(() -> oggHeader.skipToNextPage(input));
+
+    assertThat(result).isTrue();
+    assertThat(input.getPosition()).isEqualTo(patternOffset);
+    assertThat(input.getPeekPosition()).isEqualTo(patternOffset);
+  }
+
+  // Exercises capture patterns starting at every overlap offset across the 255-byte chunk boundary,
+  // including a false 'Ogg' prefix immediately before the real pattern.
+  @Test
+  public void skipToNextPage_patternStraddlingChunkBoundary_findsPattern() throws Exception {
+    for (int offset = OggPageHeader.MAX_SEGMENT_COUNT - 4;
+        offset <= OggPageHeader.MAX_SEGMENT_COUNT;
+        offset++) {
+      byte[] prefix = new byte[offset];
+      prefix[offset - 3] = 'O';
+      prefix[offset - 2] = 'g';
+      prefix[offset - 1] = 'g';
+      FakeExtractorInput input =
+          createInput(
+              Bytes.concat(prefix, new byte[] {'O', 'g', 'g', 'S'}, new byte[10]),
+              /* simulateUnknownLength= */ false);
+      OggPageHeader oggHeader = new OggPageHeader();
+
+      boolean result = retrySimulatedIOException(() -> oggHeader.skipToNextPage(input));
+
+      assertThat(result).isTrue();
+      assertThat(input.getPosition()).isEqualTo(offset);
+      assertThat(input.getPeekPosition()).isEqualTo(offset);
+    }
+  }
+
+  @Test
+  public void skipToNextPage_patternEndingAtLimit_returnsFalse() throws Exception {
+    int patternOffset = OggPageHeader.MAX_SEGMENT_COUNT + 10;
+    FakeExtractorInput input =
+        createInput(
+            Bytes.concat(new byte[patternOffset], new byte[] {'O', 'g', 'g', 'S'}, new byte[10]),
+            /* simulateUnknownLength= */ false);
+    OggPageHeader oggHeader = new OggPageHeader();
+
+    boolean result =
+        retrySimulatedIOException(
+            () -> oggHeader.skipToNextPage(input, /* limit= */ patternOffset + 4));
+
+    assertThat(result).isFalse();
+    assertThat(input.getPosition()).isEqualTo(patternOffset + 4);
+    assertThat(input.getPeekPosition()).isEqualTo(patternOffset + 4);
+  }
+
+  @Test
+  public void skipToNextPage_patternJustBeforeLimit_findsPattern() throws Exception {
+    int patternOffset = OggPageHeader.MAX_SEGMENT_COUNT + 10;
+    FakeExtractorInput input =
+        createInput(
+            Bytes.concat(new byte[patternOffset], new byte[] {'O', 'g', 'g', 'S'}, new byte[10]),
+            /* simulateUnknownLength= */ false);
+    OggPageHeader oggHeader = new OggPageHeader();
+
+    boolean result =
+        retrySimulatedIOException(
+            () -> oggHeader.skipToNextPage(input, /* limit= */ patternOffset + 5));
+
+    assertThat(result).isTrue();
+    assertThat(input.getPosition()).isEqualTo(patternOffset);
+    assertThat(input.getPeekPosition()).isEqualTo(patternOffset);
+  }
+
+  @Test
+  public void skipToNextPage_largeGap_readsInChunks() throws Exception {
+    int gapLength = 4096;
+    byte[] data = Bytes.concat(new byte[gapLength], new byte[] {'O', 'g', 'g', 'S'}, new byte[20]);
+    AtomicInteger readCount = new AtomicInteger();
+    DataReader countingReader =
+        new DataReader() {
+          private int position;
+
+          @Override
+          public int read(byte[] buffer, int offset, int length) {
+            readCount.incrementAndGet();
+            if (position >= data.length) {
+              return C.RESULT_END_OF_INPUT;
+            }
+            int bytesToRead = min(length, data.length - position);
+            System.arraycopy(data, position, buffer, offset, bytesToRead);
+            position += bytesToRead;
+            return bytesToRead;
+          }
+        };
+    DefaultExtractorInput input =
+        new DefaultExtractorInput(countingReader, /* position= */ 0, data.length);
+    OggPageHeader oggHeader = new OggPageHeader();
+
+    boolean result = oggHeader.skipToNextPage(input);
+
+    assertThat(result).isTrue();
+    assertThat(input.getPosition()).isEqualTo(gapLength);
+    assertThat(input.getPeekPosition()).isEqualTo(gapLength);
+    assertThat(readCount.get()).isAtMost(gapLength / (OggPageHeader.MAX_SEGMENT_COUNT - 3) + 2);
+  }
+
+  @Test
+  public void skipToNextPage_patternAtStart_doesNotReadPastPattern() throws Exception {
+    byte[] pattern = new byte[] {'O', 'g', 'g', 'S'};
+    AtomicInteger readCount = new AtomicInteger();
+    DataReader singleChunkReader =
+        (buffer, offset, length) -> {
+          if (readCount.incrementAndGet() > 1) {
+            throw new AssertionError("Unexpected extra read when capture pattern already peeked");
+          }
+          int bytesToRead = min(length, pattern.length);
+          System.arraycopy(pattern, 0, buffer, offset, bytesToRead);
+          return bytesToRead;
+        };
+    DefaultExtractorInput input =
+        new DefaultExtractorInput(singleChunkReader, /* position= */ 0, C.LENGTH_UNSET);
+    OggPageHeader oggHeader = new OggPageHeader();
+
+    boolean result = oggHeader.skipToNextPage(input);
+
+    assertThat(result).isTrue();
+    assertThat(input.getPosition()).isEqualTo(0);
+    assertThat(input.getPeekPosition()).isEqualTo(0);
+    assertThat(readCount.get()).isEqualTo(1);
   }
 
   @Test

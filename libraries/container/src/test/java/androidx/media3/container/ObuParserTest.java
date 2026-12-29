@@ -23,7 +23,9 @@ import static androidx.media3.container.ObuParser.OBU_SEQUENCE_HEADER;
 import static androidx.media3.container.ObuParser.OBU_TEMPORAL_DELIMITER;
 import static androidx.media3.test.utils.TestUtil.createByteArray;
 import static com.google.common.truth.Truth.assertThat;
+import static org.junit.Assert.assertThrows;
 
+import androidx.media3.common.ParserException;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import java.nio.ByteBuffer;
 import java.util.List;
@@ -62,7 +64,7 @@ public class ObuParserTest {
               0xcc, 0x80));
 
   @Test
-  public void split_sequenceHeaderAndFrame_parsesCorrectTypesAndSizes() {
+  public void split_sequenceHeaderAndFrame_parsesCorrectTypesAndSizes() throws Exception {
     List<ObuParser.Obu> obuList = ObuParser.split(SEQUENCE_HEADER_AND_FRAME);
 
     assertThat(obuList).hasSize(2);
@@ -74,7 +76,7 @@ public class ObuParserTest {
   }
 
   @Test
-  public void split_delimiterAndHeaderAndPadding_parsesCorrectTypesAndSizes() {
+  public void split_delimiterAndHeaderAndPadding_parsesCorrectTypesAndSizes() throws Exception {
     List<ObuParser.Obu> obuList =
         ObuParser.split(DELIMITER_AND_HEADER_AND_PADDING_WITH_EXTENSION_AND_MISSING_SIZE);
 
@@ -89,7 +91,8 @@ public class ObuParserTest {
   }
 
   @Test
-  public void split_truncatedSequenceHeaderAndFrame_failsToGetByte_returnsFullObuOnly() {
+  public void split_truncatedSequenceHeaderAndFrame_failsToGetByte_returnsFullObuOnly()
+      throws Exception {
     ByteBuffer truncatedSample = SEQUENCE_HEADER_AND_FRAME.duplicate();
     truncatedSample.limit(17);
 
@@ -101,7 +104,8 @@ public class ObuParserTest {
   }
 
   @Test
-  public void split_truncatedSequenceHeaderAndFrame_failsToSetLimit_returnsFullObuOnly() {
+  public void split_truncatedSequenceHeaderAndFrame_failsToSetLimit_returnsFullObuOnly()
+      throws Exception {
     ByteBuffer truncatedSample = SEQUENCE_HEADER_AND_FRAME.asReadOnlyBuffer();
     truncatedSample.limit(18);
 
@@ -113,7 +117,7 @@ public class ObuParserTest {
   }
 
   @Test
-  public void split_truncatedSequenceHeaderAndFrame_failsToGetByte_returnsNoObu() {
+  public void split_truncatedSequenceHeaderAndFrame_failsToGetByte_returnsNoObu() throws Exception {
     ByteBuffer truncatedSample = SEQUENCE_HEADER_AND_FRAME.asReadOnlyBuffer();
     truncatedSample.limit(1);
 
@@ -123,7 +127,7 @@ public class ObuParserTest {
   }
 
   @Test
-  public void split_temporalDelimiterSequenceHeaderAndMetadata() {
+  public void split_temporalDelimiterSequenceHeaderAndMetadata() throws Exception {
     List<ObuParser.Obu> obuList = ObuParser.split(TEMPORAL_DELIMITER_SEQUENCE_HEADER_AND_METADATA);
 
     assertThat(obuList).hasSize(3);
@@ -137,7 +141,73 @@ public class ObuParserTest {
   }
 
   @Test
-  public void sequenceHeader_parses() {
+  public void split_obuSizeRewindingPosition_stopsParsing() throws Exception {
+    // 5-byte LEB128 for 0xFFFF_FFFA (-6 as signed int), which would rewind position from 6 to 0.
+    ByteBuffer sample = ByteBuffer.wrap(createByteArray(0x12, 0xFA, 0xFF, 0xFF, 0xFF, 0x0F));
+
+    List<ObuParser.Obu> obuList = ObuParser.split(sample);
+
+    assertThat(obuList).isEmpty();
+  }
+
+  @Test
+  public void split_obuSizeExceedingUint32_throwsParserException() {
+    // 6-byte LEB128 for (1L << 35), which exceeds the AV1 32-bit limit and would shift-wrap to 8
+    // if accumulated into a 32-bit int.
+    ByteBuffer sample =
+        ByteBuffer.wrap(
+            createByteArray(
+                0x12, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0x00));
+
+    assertThrows(ParserException.class, () -> ObuParser.split(sample));
+  }
+
+  @Test
+  public void split_unterminatedLeb128ObuSize_throwsParserException() {
+    // 8 LEB128 bytes all with continuation bit (0x80) set, followed by 1 byte.
+    ByteBuffer sample =
+        ByteBuffer.wrap(
+            createByteArray(0x12, 0x81, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00));
+
+    assertThrows(ParserException.class, () -> ObuParser.split(sample));
+  }
+
+  @Test
+  public void split_overlongEightByteLeb128ObuSize_parsesObu() throws Exception {
+    // Valid 8-byte AV1 LEB128 encoding of size 1, followed by a 1-byte payload.
+    ByteBuffer sample =
+        ByteBuffer.wrap(
+            createByteArray(0x12, 0x81, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00, 0xAB));
+
+    List<ObuParser.Obu> obuList = ObuParser.split(sample);
+
+    assertThat(obuList).hasSize(1);
+    assertThat(obuList.get(0).type).isEqualTo(OBU_TEMPORAL_DELIMITER);
+    assertThat(obuList.get(0).payload.remaining()).isEqualTo(1);
+    reconstructAndVerify(sample, obuList);
+  }
+
+  @Test
+  public void split_nonZeroBufferPosition_parsesValidAndStopsOnOverflow() throws Exception {
+    // Two leading skipped bytes, a valid 1-byte temporal delimiter, and an OBU with size
+    // Integer.MAX_VALUE - 2 (where position() + obuSize overflows signed int).
+    ByteBuffer sample =
+        ByteBuffer.wrap(
+            createByteArray(0xFF, 0xFF, 0x12, 0x01, 0xAB, 0x12, 0xFD, 0xFF, 0xFF, 0xFF, 0x07));
+    sample.position(2);
+
+    List<ObuParser.Obu> obuList = ObuParser.split(sample);
+
+    assertThat(sample.position()).isEqualTo(2);
+    assertThat(obuList).hasSize(1);
+    assertThat(obuList.get(0).type).isEqualTo(OBU_TEMPORAL_DELIMITER);
+    assertThat(obuList.get(0).payload.remaining()).isEqualTo(1);
+    assertThat(obuList.get(0).payload.get()).isEqualTo((byte) 0xAB);
+  }
+
+  @Test
+  public void sequenceHeader_parses() throws Exception {
     ObuParser.Obu sequenceHeaderObu = ObuParser.split(SEQUENCE_HEADER_AND_FRAME).get(0);
 
     ObuParser.SequenceHeader sequenceHeader = ObuParser.SequenceHeader.parse(sequenceHeaderObu);
@@ -165,7 +235,7 @@ public class ObuParserTest {
   }
 
   @Test
-  public void parseFrameHeader_fromFrame_returnsIsDependedOn() {
+  public void parseFrameHeader_fromFrame_returnsIsDependedOn() throws Exception {
     List<ObuParser.Obu> obuList = ObuParser.split(SEQUENCE_HEADER_AND_FRAME);
     ObuParser.Obu sequenceHeaderObu = obuList.get(0);
     ObuParser.SequenceHeader sequenceHeader = ObuParser.SequenceHeader.parse(sequenceHeaderObu);
@@ -177,7 +247,8 @@ public class ObuParserTest {
   }
 
   @Test
-  public void parseFrameHeader_fromShowExistingFrameHeader_returnsIsNotDependedOn() {
+  public void parseFrameHeader_fromShowExistingFrameHeader_returnsIsNotDependedOn()
+      throws Exception {
     ObuParser.Obu sequenceHeaderObu = ObuParser.split(SEQUENCE_HEADER_AND_FRAME).get(0);
     ObuParser.SequenceHeader sequenceHeader = ObuParser.SequenceHeader.parse(sequenceHeaderObu);
     ObuParser.Obu frameHeaderObu =
@@ -189,7 +260,7 @@ public class ObuParserTest {
   }
 
   @Test
-  public void parseFrameHeader_fromNonReferenceFrame_returnsNotDependedOn() {
+  public void parseFrameHeader_fromNonReferenceFrame_returnsNotDependedOn() throws Exception {
     ObuParser.Obu sequenceHeaderObu = ObuParser.split(SEQUENCE_HEADER_AND_FRAME).get(0);
     ObuParser.SequenceHeader sequenceHeader = ObuParser.SequenceHeader.parse(sequenceHeaderObu);
     ObuParser.Obu frameObu = ObuParser.split(NON_REFERENCE_FRAME).get(0);
@@ -200,12 +271,42 @@ public class ObuParserTest {
   }
 
   @Test
-  public void metadata_parses() {
+  public void metadata_parses() throws Exception {
     ObuParser.Obu metadataObu =
         ObuParser.split(TEMPORAL_DELIMITER_SEQUENCE_HEADER_AND_METADATA).get(2);
     ObuParser.Metadata metadata = ObuParser.Metadata.parse(metadataObu);
     assertThat(metadata.type).isEqualTo(ObuParser.Metadata.METADATA_TYPE_ITUT_T35);
     assertThat(metadata.payload.remaining()).isEqualTo(51);
+  }
+
+  @Test
+  public void parseMetadata_truncatedLeb128Type_throwsParserException() throws Exception {
+    // Metadata OBU (0x2A) with size 1 and a single byte with continuation bit set.
+    ByteBuffer sample = ByteBuffer.wrap(createByteArray(0x2A, 0x01, 0xB5));
+    ObuParser.Obu metadataObu = ObuParser.split(sample).get(0);
+
+    assertThrows(ParserException.class, () -> ObuParser.Metadata.parse(metadataObu));
+  }
+
+  @Test
+  public void parseMetadata_typeExceedingUint32_throwsParserException() throws Exception {
+    // Metadata OBU (0x2A) with size 5 and 5-byte LEB128 for 0x1_0000_0000L.
+    ByteBuffer sample = ByteBuffer.wrap(createByteArray(0x2A, 0x05, 0x80, 0x80, 0x80, 0x80, 0x10));
+    ObuParser.Obu metadataObu = ObuParser.split(sample).get(0);
+
+    assertThrows(ParserException.class, () -> ObuParser.Metadata.parse(metadataObu));
+  }
+
+  @Test
+  public void parseMetadata_maxUint32Type_parsesType() throws Exception {
+    // Metadata OBU (0x2A) with size 5 and 5-byte LEB128 for 0xFFFF_FFFFL.
+    ByteBuffer sample = ByteBuffer.wrap(createByteArray(0x2A, 0x05, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F));
+    ObuParser.Obu metadataObu = ObuParser.split(sample).get(0);
+
+    ObuParser.Metadata metadata = ObuParser.Metadata.parse(metadataObu);
+
+    assertThat(metadata.type).isEqualTo(0xFFFF_FFFF);
+    assertThat(metadata.payload.remaining()).isEqualTo(0);
   }
 
   private static void reconstructAndVerify(ByteBuffer expectedObuBytes, List<ObuParser.Obu> obus) {

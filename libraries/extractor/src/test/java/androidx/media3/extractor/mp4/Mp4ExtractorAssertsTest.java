@@ -29,9 +29,9 @@ import org.robolectric.ParameterizedRobolectricTestRunner;
 import org.robolectric.ParameterizedRobolectricTestRunner.Parameter;
 import org.robolectric.ParameterizedRobolectricTestRunner.Parameters;
 
-/** Parameterized tests for {@link Mp4Extractor} using {@link ExtractorAsserts}. */
+/** Tests for {@link Mp4Extractor} using {@link ExtractorAsserts}. */
 @RunWith(ParameterizedRobolectricTestRunner.class)
-public final class Mp4ExtractorParameterizedTest {
+public final class Mp4ExtractorAssertsTest {
 
   @Parameters(name = "{0},subtitlesParsedDuringExtraction={1}")
   public static List<Object[]> params() {

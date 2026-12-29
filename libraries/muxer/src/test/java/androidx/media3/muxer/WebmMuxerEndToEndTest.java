@@ -35,6 +35,8 @@ import androidx.test.core.app.ApplicationProvider;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import java.io.FileOutputStream;
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.List;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -174,5 +176,168 @@ public class WebmMuxerEndToEndTest {
     assertThat(exception).hasCauseThat().hasMessageThat().isEqualTo(CLOSE_FAILURE_MESSAGE);
     muxer.close();
     assertThrows(IllegalStateException.class, () -> muxer.addTrack(format));
+  }
+
+  // Samples before 0 or at/after the EOS buffer get the Invisible flag and EOS sets duration.
+  @Test
+  public void writeWebmFile_decodeOnlyAndEos_setsInvisibleAndDuration() throws Exception {
+    String outputFilePath = temporaryFolder.newFile().getPath();
+    Format format =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.VIDEO_VP9)
+            .setWidth(640)
+            .setHeight(480)
+            .build();
+    byte[] sampleData = new byte[] {0x01, 0x02, 0x03, 0x04};
+
+    try (WebmMuxer muxer =
+        new WebmMuxer.Builder(SeekableMuxerOutput.of(new FileOutputStream(outputFilePath)))
+            .build()) {
+      int trackId = muxer.addTrack(format);
+      muxer.writeSampleData(
+          trackId,
+          ByteBuffer.wrap(sampleData),
+          new BufferInfo(
+              /* presentationTimeUs= */ -100_000L,
+              sampleData.length,
+              /* flags= */ C.BUFFER_FLAG_KEY_FRAME));
+      muxer.writeSampleData(
+          trackId,
+          ByteBuffer.wrap(sampleData),
+          new BufferInfo(/* presentationTimeUs= */ 0L, sampleData.length, /* flags= */ 0));
+      muxer.writeSampleData(
+          trackId,
+          ByteBuffer.wrap(sampleData),
+          new BufferInfo(/* presentationTimeUs= */ 100_000L, sampleData.length, /* flags= */ 0));
+      muxer.writeSampleData(
+          trackId,
+          ByteBuffer.wrap(sampleData),
+          new BufferInfo(/* presentationTimeUs= */ 200_000L, sampleData.length, /* flags= */ 0));
+      muxer.writeSampleData(
+          trackId,
+          ByteBuffer.allocate(0),
+          new BufferInfo(
+              /* presentationTimeUs= */ 150_000L, /* size= */ 0, C.BUFFER_FLAG_END_OF_STREAM));
+    }
+
+    FakeExtractorOutput extractorOutput =
+        TestUtil.extractAllSamplesFromFilePath(
+            new MatroskaExtractor(new DefaultSubtitleParserFactory()), outputFilePath);
+    assertThat(extractorOutput.trackOutputs.valueAt(0).getSampleCount()).isEqualTo(4);
+    assertThat(extractorOutput.seekMap.getDurationUs()).isEqualTo(250_000L);
+    // Verify SimpleBlock headers in the output bytes: each SimpleBlock starts with 0xA3, size 0x88
+    // (4 bytes header + 4 bytes sampleData), trackNumber 0x81, 2-byte relative timecode, 1-byte
+    // flags.
+    byte[] outputBytes = TestUtil.getByteArrayFromFilePath(outputFilePath);
+    List<Byte> simpleBlockFlags = new ArrayList<>();
+    for (int i = 0; i <= outputBytes.length - 6; i++) {
+      if ((outputBytes[i] & 0xFF) == 0xA3
+          && (outputBytes[i + 1] & 0xFF) == 0x88
+          && (outputBytes[i + 2] & 0xFF) == 0x81) {
+        simpleBlockFlags.add(outputBytes[i + 5]);
+      }
+    }
+    // Sample 0 (-100ms, keyframe + decode-only): 0x80 | 0x08 = 0x88.
+    // Sample 1 (0ms, visible): 0x00.
+    // Sample 2 (100ms, visible): 0x00.
+    // Sample 3 (200ms >= 150ms EOS, decode-only): 0x08.
+    assertThat(simpleBlockFlags)
+        .containsExactly((byte) 0x88, (byte) 0x00, (byte) 0x00, (byte) 0x08)
+        .inOrder();
+  }
+
+  // Samples already flushed in an earlier cluster are patched with the Invisible flag on EOS.
+  @Test
+  public void writeWebmFile_eosAfterFlushedCluster_marksDecodeOnly() throws Exception {
+    String outputFilePath = temporaryFolder.newFile().getPath();
+    Format format =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.VIDEO_VP9)
+            .setWidth(640)
+            .setHeight(480)
+            .build();
+    byte[] sampleData = new byte[] {0x01, 0x02, 0x03, 0x04};
+    long[] presentationTimesUs = {0L, 100_000L, 200_000L, 300_000L, 400_000L};
+    boolean[] isKeyFrame = {true, false, true, false, true};
+
+    try (WebmMuxer muxer =
+        new WebmMuxer.Builder(SeekableMuxerOutput.of(new FileOutputStream(outputFilePath)))
+            .build()) {
+      int trackId = muxer.addTrack(format);
+      // Each key frame starts a new cluster, so the cluster with the samples at 200ms and 300ms is
+      // written when the sample at 400ms arrives, before the end of stream timestamp is known.
+      for (int i = 0; i < presentationTimesUs.length; i++) {
+        muxer.writeSampleData(
+            trackId,
+            ByteBuffer.wrap(sampleData),
+            new BufferInfo(
+                presentationTimesUs[i],
+                sampleData.length,
+                /* flags= */ isKeyFrame[i] ? C.BUFFER_FLAG_KEY_FRAME : 0));
+      }
+      muxer.writeSampleData(
+          trackId,
+          ByteBuffer.allocate(0),
+          new BufferInfo(
+              /* presentationTimeUs= */ 150_000L, /* size= */ 0, C.BUFFER_FLAG_END_OF_STREAM));
+    }
+
+    FakeExtractorOutput extractorOutput =
+        TestUtil.extractAllSamplesFromFilePath(
+            new MatroskaExtractor(new DefaultSubtitleParserFactory()), outputFilePath);
+    assertThat(extractorOutput.trackOutputs.valueAt(0).getSampleCount()).isEqualTo(5);
+    byte[] outputBytes = TestUtil.getByteArrayFromFilePath(outputFilePath);
+    List<Byte> simpleBlockFlags = new ArrayList<>();
+    for (int i = 0; i <= outputBytes.length - 6; i++) {
+      if ((outputBytes[i] & 0xFF) == 0xA3
+          && (outputBytes[i + 1] & 0xFF) == 0x88
+          && (outputBytes[i + 2] & 0xFF) == 0x81) {
+        simpleBlockFlags.add(outputBytes[i + 5]);
+      }
+    }
+    // Samples at 0ms and 100ms are visible. Samples at 200ms, 300ms and 400ms are at or after the
+    // 150ms end of stream timestamp, so they are decode-only (0x08), including the ones written
+    // before the end of stream buffer.
+    assertThat(simpleBlockFlags)
+        .containsExactly((byte) 0x80, (byte) 0x00, (byte) 0x88, (byte) 0x08, (byte) 0x88)
+        .inOrder();
+  }
+
+  // Out-of-order PTS without an EOS buffer must not overwrite the track's max estimated end time.
+  @Test
+  public void writeWebmFile_outOfOrderPtsWithoutEos_keepsMaxDuration() throws Exception {
+    String outputFilePath = temporaryFolder.newFile().getPath();
+    Format format =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.VIDEO_VP9)
+            .setWidth(640)
+            .setHeight(480)
+            .build();
+    byte[] sampleData = new byte[] {0x01, 0x02, 0x03, 0x04};
+
+    try (WebmMuxer muxer =
+        new WebmMuxer.Builder(SeekableMuxerOutput.of(new FileOutputStream(outputFilePath)))
+            .build()) {
+      int trackId = muxer.addTrack(format);
+      muxer.writeSampleData(
+          trackId,
+          ByteBuffer.wrap(sampleData),
+          new BufferInfo(/* presentationTimeUs= */ 0L, sampleData.length, C.BUFFER_FLAG_KEY_FRAME));
+      muxer.writeSampleData(
+          trackId,
+          ByteBuffer.wrap(sampleData),
+          new BufferInfo(/* presentationTimeUs= */ 120_000L, sampleData.length, /* flags= */ 0));
+      // Out-of-order sample whose timestamp is earlier than the previous sample.
+      muxer.writeSampleData(
+          trackId,
+          ByteBuffer.wrap(sampleData),
+          new BufferInfo(/* presentationTimeUs= */ 40_000L, sampleData.length, /* flags= */ 0));
+    }
+
+    FakeExtractorOutput extractorOutput =
+        TestUtil.extractAllSamplesFromFilePath(
+            new MatroskaExtractor(new DefaultSubtitleParserFactory()), outputFilePath);
+    assertThat(extractorOutput.trackOutputs.valueAt(0).getSampleCount()).isEqualTo(3);
+    assertThat(extractorOutput.seekMap.getDurationUs()).isEqualTo(240_000L);
   }
 }

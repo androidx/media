@@ -24,6 +24,7 @@ import static java.lang.Math.min;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
 
 import android.media.NotProvisionedException;
+import android.media.ResourceBusyException;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -99,6 +100,18 @@ import org.jspecify.annotations.Nullable;
     void onProvisionCompleted();
   }
 
+  /** Handles resource shortages when opening a session fails. */
+  public interface ResourceShortageHandler {
+
+    /**
+     * Attempts to reclaim DRM session resources so {@code session} can retry opening.
+     *
+     * @param session The session that failed to open due to resource shortage.
+     * @return Whether opening {@code session} should be retried.
+     */
+    boolean tryReclaimResources(DefaultDrmSession session);
+  }
+
   /** Callback to be notified when the reference count of this session changes. */
   public interface ReferenceCountListener {
 
@@ -130,6 +143,7 @@ import org.jspecify.annotations.Nullable;
 
   private final ExoMediaDrm mediaDrm;
   private final ProvisioningManager provisioningManager;
+  private final ResourceShortageHandler resourceShortageHandler;
   private final ReferenceCountListener referenceCountListener;
   private final @DefaultDrmSessionManager.Mode int mode;
   private final boolean playClearSamplesWithoutKeys;
@@ -160,10 +174,12 @@ import org.jspecify.annotations.Nullable;
    * @param uuid The UUID of the drm scheme.
    * @param mediaDrm The media DRM.
    * @param provisioningManager The manager for provisioning.
+   * @param resourceShortageHandler The handler for resource shortages during session opening.
    * @param referenceCountListener The {@link ReferenceCountListener}.
    * @param schemeDatas DRM scheme datas for this session, or null if an {@code
    *     offlineLicenseKeySetId} is provided or if {@code isPlaceholderSession} is true.
    * @param mode The DRM mode. Ignored if {@code isPlaceholderSession} is true.
+   * @param playClearSamplesWithoutKeys Whether clear samples may be played prior to keys loading.
    * @param isPlaceholderSession Whether this session is not expected to acquire any keys.
    * @param offlineLicenseKeySetId The offline license key set identifier, or null when not using
    *     offline keys.
@@ -172,11 +188,13 @@ import org.jspecify.annotations.Nullable;
    * @param playbackLooper The playback looper.
    * @param loadErrorHandlingPolicy The {@link LoadErrorHandlingPolicy} for key and provisioning
    *     requests.
+   * @param playerId The {@link PlayerId}.
    */
   public DefaultDrmSession(
       UUID uuid,
       ExoMediaDrm mediaDrm,
       ProvisioningManager provisioningManager,
+      ResourceShortageHandler resourceShortageHandler,
       ReferenceCountListener referenceCountListener,
       @Nullable List<SchemeData> schemeDatas,
       @DefaultDrmSessionManager.Mode int mode,
@@ -194,6 +212,7 @@ import org.jspecify.annotations.Nullable;
     }
     this.uuid = uuid;
     this.provisioningManager = provisioningManager;
+    this.resourceShortageHandler = resourceShortageHandler;
     this.referenceCountListener = referenceCountListener;
     this.mediaDrm = mediaDrm;
     this.mode = mode;
@@ -274,8 +293,10 @@ import org.jspecify.annotations.Nullable;
   }
 
   /* package */ void onProvisionCompleted() {
-    if (openInternal()) {
-      doLicense(true);
+    if (isOpen()) {
+      doLicense(/* allowRetry= */ true);
+    } else if (state == STATE_OPENING && openInternal()) {
+      doLicense(/* allowRetry= */ true);
     }
   }
 
@@ -402,17 +423,13 @@ import org.jspecify.annotations.Nullable;
   // Internal methods.
 
   /**
-   * Try to open a session, do provisioning if necessary.
+   * Tries to open a session, performing provisioning or reclaiming resources if necessary.
    *
-   * @return true on success, false otherwise.
+   * @return Whether the session is now open.
    */
   @EnsuresNonNullIf(result = true, expression = "sessionId")
   private boolean openInternal() {
-    if (isOpen()) {
-      // Already opened
-      return true;
-    }
-
+    checkState(state == STATE_OPENING);
     try {
       sessionId = mediaDrm.openSession();
       mediaDrm.setPlayerIdForSession(sessionId, playerId);
@@ -430,6 +447,13 @@ import org.jspecify.annotations.Nullable;
       if (DrmUtil.isFailureToConstructNotProvisionedException(e)) {
         provisioningManager.provisionRequired(this);
       } else {
+        if (sessionId == null
+            && (e instanceof ResourceBusyException
+                || DrmUtil.isFailureToConstructResourceBusyException(e))
+            && resourceShortageHandler.tryReclaimResources(this)) {
+          // A listener on a released preacquired session may have released this session.
+          return state == STATE_OPENING && openInternal();
+        }
         onError(e, DrmUtil.ERROR_SOURCE_EXO_MEDIA_DRM);
       }
     }

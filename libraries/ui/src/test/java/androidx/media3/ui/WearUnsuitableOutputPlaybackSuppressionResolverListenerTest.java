@@ -20,6 +20,7 @@ import static androidx.media3.test.utils.robolectric.TestPlayerRunHelper.advance
 import static androidx.media3.test.utils.robolectric.TestPlayerRunHelper.runUntilPlayWhenReady;
 import static androidx.media3.test.utils.robolectric.TestPlayerRunHelper.runUntilPlaybackState;
 import static androidx.test.ext.truth.content.IntentSubject.assertThat;
+import static com.google.common.base.Preconditions.checkState;
 import static com.google.common.truth.Truth.assertThat;
 import static java.util.Arrays.stream;
 import static org.robolectric.Shadows.shadowOf;
@@ -35,13 +36,17 @@ import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
 import android.os.Looper;
 import android.provider.Settings;
+import androidx.media3.common.C;
 import androidx.media3.common.FlagSet;
+import androidx.media3.common.Flags;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.Player;
 import androidx.media3.common.Player.PlayWhenReadyChangeReason;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.source.SilenceMediaSource;
 import androidx.media3.test.utils.FakeClock;
 import androidx.media3.test.utils.FakeSuitableOutputChecker;
+import androidx.media3.test.utils.Media3FlagsRule;
 import androidx.media3.test.utils.TestExoPlayerBuilder;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
@@ -50,8 +55,10 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.After;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.annotation.Config;
@@ -74,6 +81,8 @@ public class WearUnsuitableOutputPlaybackSuppressionResolverListenerTest {
   private static final String FAKE_SYSTEM_BT_SETTINGS_CLASS_NAME =
       "com.fake.btsettings.BluetoothSettingsActivity";
   private static final long TEST_TIME_OUT_MS = Duration.ofMinutes(10).toMillis();
+
+  @Rule public final Media3FlagsRule flagsRule = new Media3FlagsRule(this);
 
   private ShadowPackageManager shadowPackageManager;
   private ShadowApplication shadowApplication;
@@ -942,6 +951,325 @@ public class WearUnsuitableOutputPlaybackSuppressionResolverListenerTest {
     shadowOf(Looper.getMainLooper()).idle();
 
     assertThat(lastPlayWhenReady.get()).isFalse();
+  }
+
+  @Test
+  public void audioBecomingNoisy_unsuitableOutputWithinTimeout_autoResumes() throws Exception {
+    registerFakeActivity(
+        OUTPUT_SWITCHER_INTENT_ACTION_NAME,
+        FAKE_SYSTEM_OUTPUT_SWITCHER_PACKAGE_NAME,
+        FAKE_SYSTEM_OUTPUT_SWITCHER_CLASS_NAME,
+        ApplicationInfo.FLAG_SYSTEM);
+    FakeClock fakeClock = new FakeClock(/* isAutoAdvancing= */ true);
+    FakeSuitableOutputChecker outputChecker =
+        new FakeSuitableOutputChecker(/* isSelectedOutputSuitableForPlayback= */ true);
+    ExoPlayer player = createPlayingAudioPlayerWithBecomingNoisy(outputChecker);
+    player.addListener(
+        new WearUnsuitableOutputPlaybackSuppressionResolverListener(
+            ApplicationProvider.getApplicationContext(), TEST_TIME_OUT_MS, fakeClock));
+    AtomicInteger lastPlayWhenReadyChangeReason = new AtomicInteger();
+    player.addListener(
+        new Player.Listener() {
+          @Override
+          public void onPlayWhenReadyChanged(
+              boolean playWhenReady, @PlayWhenReadyChangeReason int reason) {
+            lastPlayWhenReadyChangeReason.set(reason);
+          }
+        });
+
+    deliverBecomingNoisyBroadcast(player);
+    int pauseReason = lastPlayWhenReadyChangeReason.get();
+    fakeClock.advanceTime(/* timeDiffMs= */ 1_000);
+    outputChecker.updateIsSelectedSuitableOutputAvailableAndNotify(
+        /* isSelectedOutputSuitableForPlayback= */ false);
+    advance(player).untilPendingCommandsAreFullyHandled();
+    boolean wakeLockHeldWhileSuppressed = isLatestWakeLockHeld();
+    Intent activityAfterSuppression = shadowApplication.getNextStartedActivity();
+    fakeClock.advanceTime(TEST_TIME_OUT_MS / 2);
+    outputChecker.updateIsSelectedSuitableOutputAvailableAndNotify(
+        /* isSelectedOutputSuitableForPlayback= */ true);
+    runUntilPlayWhenReady(player, /* expectedPlayWhenReady= */ true);
+    boolean isPlayingAfterReconnect = player.isPlaying();
+    boolean wakeLockHeldAfterReconnect = isLatestWakeLockHeld();
+
+    assertThat(pauseReason).isEqualTo(Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY);
+    assertThat(wakeLockHeldWhileSuppressed).isTrue();
+    assertThat(activityAfterSuppression).isNull();
+    assertThat(isPlayingAfterReconnect).isTrue();
+    assertThat(wakeLockHeldAfterReconnect).isFalse();
+    assertThat(shadowApplication.getNextStartedActivity()).isNull();
+  }
+
+  @Test
+  public void audioBecomingNoisy_unsuitableOutputAfterTimeout_doesNotAutoResume() throws Exception {
+    FakeClock fakeClock = new FakeClock(/* isAutoAdvancing= */ true);
+    FakeSuitableOutputChecker outputChecker =
+        new FakeSuitableOutputChecker(/* isSelectedOutputSuitableForPlayback= */ true);
+    ExoPlayer player = createPlayingAudioPlayerWithBecomingNoisy(outputChecker);
+    player.addListener(
+        new WearUnsuitableOutputPlaybackSuppressionResolverListener(
+            ApplicationProvider.getApplicationContext(), TEST_TIME_OUT_MS, fakeClock));
+
+    deliverBecomingNoisyBroadcast(player);
+    fakeClock.advanceTime(
+        WearUnsuitableOutputPlaybackSuppressionResolverListener
+            .AUDIO_BECOMING_NOISY_SUPPRESSION_TIMEOUT_MS);
+    outputChecker.updateIsSelectedSuitableOutputAvailableAndNotify(
+        /* isSelectedOutputSuitableForPlayback= */ false);
+    advance(player).untilPendingCommandsAreFullyHandled();
+    boolean wakeLockHeldWhileSuppressed = isLatestWakeLockHeld();
+    outputChecker.updateIsSelectedSuitableOutputAvailableAndNotify(
+        /* isSelectedOutputSuitableForPlayback= */ true);
+    advance(player).untilPendingCommandsAreFullyHandled();
+    boolean playWhenReadyAfterReconnect = player.getPlayWhenReady();
+
+    assertThat(wakeLockHeldWhileSuppressed).isFalse();
+    assertThat(playWhenReadyAfterReconnect).isFalse();
+  }
+
+  @Test
+  public void audioBecomingNoisy_userPauseBeforeUnsuitableOutput_doesNotAutoResume()
+      throws Exception {
+    FakeClock fakeClock = new FakeClock(/* isAutoAdvancing= */ true);
+    FakeSuitableOutputChecker outputChecker =
+        new FakeSuitableOutputChecker(/* isSelectedOutputSuitableForPlayback= */ true);
+    ExoPlayer player = createPlayingAudioPlayerWithBecomingNoisy(outputChecker);
+    player.addListener(
+        new WearUnsuitableOutputPlaybackSuppressionResolverListener(
+            ApplicationProvider.getApplicationContext(), TEST_TIME_OUT_MS, fakeClock));
+
+    deliverBecomingNoisyBroadcast(player);
+    fakeClock.advanceTime(/* timeDiffMs= */ 500);
+    player.pause();
+    advance(player).untilPendingCommandsAreFullyHandled();
+    fakeClock.advanceTime(/* timeDiffMs= */ 500);
+    outputChecker.updateIsSelectedSuitableOutputAvailableAndNotify(
+        /* isSelectedOutputSuitableForPlayback= */ false);
+    advance(player).untilPendingCommandsAreFullyHandled();
+    boolean wakeLockHeldWhileSuppressed = isLatestWakeLockHeld();
+    outputChecker.updateIsSelectedSuitableOutputAvailableAndNotify(
+        /* isSelectedOutputSuitableForPlayback= */ true);
+    advance(player).untilPendingCommandsAreFullyHandled();
+    boolean playWhenReadyAfterReconnect = player.getPlayWhenReady();
+
+    assertThat(wakeLockHeldWhileSuppressed).isFalse();
+    assertThat(playWhenReadyAfterReconnect).isFalse();
+  }
+
+  @Test
+  public void audioBecomingNoisy_stopBeforeUnsuitableOutput_doesNotAutoResume() throws Exception {
+    FakeClock fakeClock = new FakeClock(/* isAutoAdvancing= */ true);
+    FakeSuitableOutputChecker outputChecker =
+        new FakeSuitableOutputChecker(/* isSelectedOutputSuitableForPlayback= */ true);
+    ExoPlayer player = createPlayingAudioPlayerWithBecomingNoisy(outputChecker);
+    player.addListener(
+        new WearUnsuitableOutputPlaybackSuppressionResolverListener(
+            ApplicationProvider.getApplicationContext(), TEST_TIME_OUT_MS, fakeClock));
+
+    deliverBecomingNoisyBroadcast(player);
+    fakeClock.advanceTime(/* timeDiffMs= */ 500);
+    player.stop();
+    advance(player).untilState(Player.STATE_IDLE);
+    player.prepare();
+    advance(player).untilState(Player.STATE_READY);
+    fakeClock.advanceTime(/* timeDiffMs= */ 500);
+    outputChecker.updateIsSelectedSuitableOutputAvailableAndNotify(
+        /* isSelectedOutputSuitableForPlayback= */ false);
+    advance(player).untilPendingCommandsAreFullyHandled();
+    boolean wakeLockHeldWhileSuppressed = isLatestWakeLockHeld();
+    outputChecker.updateIsSelectedSuitableOutputAvailableAndNotify(
+        /* isSelectedOutputSuitableForPlayback= */ true);
+    advance(player).untilPendingCommandsAreFullyHandled();
+    boolean playWhenReadyAfterReconnect = player.getPlayWhenReady();
+
+    assertThat(wakeLockHeldWhileSuppressed).isFalse();
+    assertThat(playWhenReadyAfterReconnect).isFalse();
+  }
+
+  @Test
+  public void audioBecomingNoisy_endedBeforeUnsuitableOutput_doesNotAutoResume() throws Exception {
+    FakeClock fakeClock = new FakeClock(/* isAutoAdvancing= */ true);
+    FakeSuitableOutputChecker outputChecker =
+        new FakeSuitableOutputChecker(/* isSelectedOutputSuitableForPlayback= */ true);
+    ExoPlayer player = createPlayingAudioPlayerWithBecomingNoisy(outputChecker);
+    player.addListener(
+        new WearUnsuitableOutputPlaybackSuppressionResolverListener(
+            ApplicationProvider.getApplicationContext(), TEST_TIME_OUT_MS, fakeClock));
+
+    deliverBecomingNoisyBroadcast(player);
+    fakeClock.advanceTime(/* timeDiffMs= */ 500);
+    player.clearMediaItems();
+    advance(player).untilState(Player.STATE_ENDED);
+    player.setMediaSource(new SilenceMediaSource(/* durationUs= */ 60 * 60 * C.MICROS_PER_SECOND));
+    advance(player).untilState(Player.STATE_READY);
+    fakeClock.advanceTime(/* timeDiffMs= */ 500);
+    outputChecker.updateIsSelectedSuitableOutputAvailableAndNotify(
+        /* isSelectedOutputSuitableForPlayback= */ false);
+    advance(player).untilPendingCommandsAreFullyHandled();
+    boolean wakeLockHeldWhileSuppressed = isLatestWakeLockHeld();
+    outputChecker.updateIsSelectedSuitableOutputAvailableAndNotify(
+        /* isSelectedOutputSuitableForPlayback= */ true);
+    advance(player).untilPendingCommandsAreFullyHandled();
+    boolean playWhenReadyAfterReconnect = player.getPlayWhenReady();
+
+    assertThat(wakeLockHeldWhileSuppressed).isFalse();
+    assertThat(playWhenReadyAfterReconnect).isFalse();
+  }
+
+  @Test
+  public void audioBecomingNoisy_reconnectAfterAutoResumeTimeout_doesNotAutoResume()
+      throws Exception {
+    FakeClock fakeClock = new FakeClock(/* isAutoAdvancing= */ true);
+    FakeSuitableOutputChecker outputChecker =
+        new FakeSuitableOutputChecker(/* isSelectedOutputSuitableForPlayback= */ true);
+    ExoPlayer player = createPlayingAudioPlayerWithBecomingNoisy(outputChecker);
+    player.addListener(
+        new WearUnsuitableOutputPlaybackSuppressionResolverListener(
+            ApplicationProvider.getApplicationContext(), TEST_TIME_OUT_MS, fakeClock));
+
+    deliverBecomingNoisyBroadcast(player);
+    fakeClock.advanceTime(/* timeDiffMs= */ 1_000);
+    outputChecker.updateIsSelectedSuitableOutputAvailableAndNotify(
+        /* isSelectedOutputSuitableForPlayback= */ false);
+    advance(player).untilPendingCommandsAreFullyHandled();
+    fakeClock.advanceTime(TEST_TIME_OUT_MS * 2);
+    outputChecker.updateIsSelectedSuitableOutputAvailableAndNotify(
+        /* isSelectedOutputSuitableForPlayback= */ true);
+    advance(player).untilPendingCommandsAreFullyHandled();
+    boolean playWhenReadyAfterReconnect = player.getPlayWhenReady();
+
+    assertThat(playWhenReadyAfterReconnect).isFalse();
+  }
+
+  @Test
+  public void userPause_unsuitableOutputImmediatelyAfter_doesNotAutoResume() throws Exception {
+    FakeClock fakeClock = new FakeClock(/* isAutoAdvancing= */ true);
+    FakeSuitableOutputChecker outputChecker =
+        new FakeSuitableOutputChecker(/* isSelectedOutputSuitableForPlayback= */ true);
+    ExoPlayer player = createPlayingAudioPlayerWithBecomingNoisy(outputChecker);
+    player.addListener(
+        new WearUnsuitableOutputPlaybackSuppressionResolverListener(
+            ApplicationProvider.getApplicationContext(), TEST_TIME_OUT_MS, fakeClock));
+
+    player.pause();
+    advance(player).untilPendingCommandsAreFullyHandled();
+    outputChecker.updateIsSelectedSuitableOutputAvailableAndNotify(
+        /* isSelectedOutputSuitableForPlayback= */ false);
+    advance(player).untilPendingCommandsAreFullyHandled();
+    boolean wakeLockHeldWhileSuppressed = isLatestWakeLockHeld();
+    outputChecker.updateIsSelectedSuitableOutputAvailableAndNotify(
+        /* isSelectedOutputSuitableForPlayback= */ true);
+    advance(player).untilPendingCommandsAreFullyHandled();
+    boolean playWhenReadyAfterReconnect = player.getPlayWhenReady();
+
+    assertThat(wakeLockHeldWhileSuppressed).isFalse();
+    assertThat(playWhenReadyAfterReconnect).isFalse();
+  }
+
+  @Test
+  public void audioBecomingNoisy_flagDisabled_doesNotAutoResume() throws Exception {
+    Flags.disableFlag(Flags.FLAG_HANDLE_AUDIO_BECOMING_NOISY_ONLY_WHEN_PLAYING);
+    FakeClock fakeClock = new FakeClock(/* isAutoAdvancing= */ true);
+    FakeSuitableOutputChecker outputChecker =
+        new FakeSuitableOutputChecker(/* isSelectedOutputSuitableForPlayback= */ true);
+    ExoPlayer player = createPlayingAudioPlayerWithBecomingNoisy(outputChecker);
+    player.addListener(
+        new WearUnsuitableOutputPlaybackSuppressionResolverListener(
+            ApplicationProvider.getApplicationContext(), TEST_TIME_OUT_MS, fakeClock));
+
+    deliverBecomingNoisyBroadcast(player);
+    fakeClock.advanceTime(/* timeDiffMs= */ 1_000);
+    outputChecker.updateIsSelectedSuitableOutputAvailableAndNotify(
+        /* isSelectedOutputSuitableForPlayback= */ false);
+    advance(player).untilPendingCommandsAreFullyHandled();
+    boolean wakeLockHeldWhileSuppressed = isLatestWakeLockHeld();
+    outputChecker.updateIsSelectedSuitableOutputAvailableAndNotify(
+        /* isSelectedOutputSuitableForPlayback= */ true);
+    advance(player).untilPendingCommandsAreFullyHandled();
+    boolean playWhenReadyAfterReconnect = player.getPlayWhenReady();
+
+    assertThat(wakeLockHeldWhileSuppressed).isFalse();
+    assertThat(playWhenReadyAfterReconnect).isFalse();
+  }
+
+  @Test
+  public void audioBecomingNoisy_sameBatchUnsuitableOutput_autoResumesWithoutUi() throws Exception {
+    registerFakeActivity(
+        OUTPUT_SWITCHER_INTENT_ACTION_NAME,
+        FAKE_SYSTEM_OUTPUT_SWITCHER_PACKAGE_NAME,
+        FAKE_SYSTEM_OUTPUT_SWITCHER_CLASS_NAME,
+        ApplicationInfo.FLAG_SYSTEM);
+    FakeClock fakeClock = new FakeClock(/* isAutoAdvancing= */ true);
+    FakeSuitableOutputChecker outputChecker =
+        new FakeSuitableOutputChecker(/* isSelectedOutputSuitableForPlayback= */ true);
+    ExoPlayer player = createPlayingAudioPlayerWithBecomingNoisy(outputChecker);
+    AtomicBoolean sawCombinedOnEventsBatch = new AtomicBoolean();
+    player.addListener(
+        new Player.Listener() {
+          @Override
+          public void onPlayWhenReadyChanged(
+              boolean playWhenReady, @PlayWhenReadyChangeReason int reason) {
+            if (!playWhenReady
+                && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY) {
+              outputChecker.updateIsSelectedSuitableOutputAvailableAndNotify(
+                  /* isSelectedOutputSuitableForPlayback= */ false);
+            }
+          }
+
+          @Override
+          public void onEvents(Player player, Player.Events events) {
+            if (events.contains(Player.EVENT_PLAY_WHEN_READY_CHANGED)
+                && events.contains(Player.EVENT_PLAYBACK_SUPPRESSION_REASON_CHANGED)) {
+              sawCombinedOnEventsBatch.set(true);
+            }
+          }
+        });
+    player.addListener(
+        new WearUnsuitableOutputPlaybackSuppressionResolverListener(
+            ApplicationProvider.getApplicationContext(), TEST_TIME_OUT_MS, fakeClock));
+
+    deliverBecomingNoisyBroadcast(player);
+    checkState(sawCombinedOnEventsBatch.get());
+    boolean wakeLockHeldWhileSuppressed = isLatestWakeLockHeld();
+    Intent activityAfterSuppression = shadowApplication.getNextStartedActivity();
+    outputChecker.updateIsSelectedSuitableOutputAvailableAndNotify(
+        /* isSelectedOutputSuitableForPlayback= */ true);
+    runUntilPlayWhenReady(player, /* expectedPlayWhenReady= */ true);
+    boolean isPlayingAfterReconnect = player.isPlaying();
+
+    assertThat(wakeLockHeldWhileSuppressed).isTrue();
+    assertThat(activityAfterSuppression).isNull();
+    assertThat(isPlayingAfterReconnect).isTrue();
+  }
+
+  private ExoPlayer createPlayingAudioPlayerWithBecomingNoisy(
+      FakeSuitableOutputChecker outputChecker) throws Exception {
+    ExoPlayer player =
+        new TestExoPlayerBuilder(ApplicationProvider.getApplicationContext())
+            .setSuppressPlaybackOnUnsuitableOutput(true)
+            .setSuitableOutputChecker(outputChecker)
+            .build();
+    testPlayer.release();
+    testPlayer = player;
+    player.setHandleAudioBecomingNoisy(true);
+    player.setMediaSource(new SilenceMediaSource(/* durationUs= */ 60 * 60 * C.MICROS_PER_SECOND));
+    player.prepare();
+    player.play();
+    advance(player).untilState(Player.STATE_READY);
+    advance(player).untilPendingCommandsAreFullyHandled();
+    return player;
+  }
+
+  private static boolean isLatestWakeLockHeld() {
+    return ShadowPowerManager.getLatestWakeLock() != null
+        && ShadowPowerManager.getLatestWakeLock().isHeld();
+  }
+
+  private static void deliverBecomingNoisyBroadcast(ExoPlayer player) throws Exception {
+    ApplicationProvider.getApplicationContext()
+        .sendBroadcast(new Intent(AudioManager.ACTION_AUDIO_BECOMING_NOISY));
+    runUntilPlayWhenReady(player, /* expectedPlayWhenReady= */ false);
+    advance(player).untilPendingCommandsAreFullyHandled();
   }
 
   private void registerFakeActivity(

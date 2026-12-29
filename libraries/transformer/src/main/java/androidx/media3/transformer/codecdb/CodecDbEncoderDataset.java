@@ -18,8 +18,11 @@ package androidx.media3.transformer.codecdb;
 import static androidx.media3.transformer.codecdb.CodecDbUtil.calculatePixelsPerSecond;
 import static com.google.common.base.Preconditions.checkArgument;
 
+import androidx.media3.common.C;
+import androidx.media3.common.ColorInfo;
 import androidx.media3.common.Format;
 import androidx.media3.common.util.ExperimentalApi;
+import androidx.media3.transformer.VideoEncoderSettings;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.primitives.Ints;
 import java.util.Map;
@@ -68,6 +71,31 @@ public final class CodecDbEncoderDataset {
    * VideoEncoderConstraints} based on the loaded CodecDB dataset (or its fallback provider), or
    * {@code null} if no suitable configuration is found.
    *
+   * <p>This method matches models using three fields of {@link VideoEncoderConstraints#colorInfo}:
+   * {@link ColorInfo#colorTransfer}, {@link ColorInfo#lumaBitdepth}, and {@link
+   * ColorInfo#chromaBitdepth}. Other {@link ColorInfo} fields do not affect model selection. For
+   * matching, unset values default as follows:
+   *
+   * <ul>
+   *   <li>A {@code null} {@code constraints.colorInfo} defaults to {@link C#COLOR_TRANSFER_SDR}
+   *       with 8-bit luma and chroma.
+   *   <li>A {@code colorTransfer} of {@link Format#NO_VALUE} defaults to {@link
+   *       C#COLOR_TRANSFER_SDR}.
+   *   <li>A {@code lumaBitdepth} or {@code chromaBitdepth} of {@link Format#NO_VALUE} defaults to
+   *       10 for high dynamic range (HDR) transfers ({@link C#COLOR_TRANSFER_HLG} and {@link
+   *       C#COLOR_TRANSFER_ST2084}) and 8 otherwise.
+   * </ul>
+   *
+   * <p>When a model in the loaded dataset matches ({@link VideoEncoderConfiguration#isFallback} is
+   * {@code false}), this method copies {@code constraints.colorInfo} unchanged (including {@code
+   * null}) to {@link Format#colorInfo} on the returned {@link VideoEncoderConfiguration#format}.
+   * For matched HDR configurations (where {@link ColorInfo#isTransferHdr} returns {@code true} for
+   * {@code constraints.colorInfo}), {@link VideoEncoderSettings#profile} and {@link
+   * VideoEncoderSettings#level} on the returned {@link
+   * VideoEncoderConfiguration#videoEncoderSettings} are either both set to an HDR-compatible
+   * profile and level, or both {@link VideoEncoderSettings#NO_VALUE}. When both are {@code
+   * NO_VALUE}, the caller or encoder selects the HDR profile.
+   *
    * <p>Callers can obtain {@link VideoEncoderConstraints} for common encoding use cases from {@link
    * VideoEncoderConstraintsPresets} (such as {@link VideoEncoderConstraintsPresets#forEditing},
    * {@link VideoEncoderConstraintsPresets#forHqCameraRecording}, or {@link
@@ -89,8 +117,11 @@ public final class CodecDbEncoderDataset {
    * Attempts to predict the expected quality of the provided {@link VideoEncoderConfiguration}.
    *
    * <p>The predicted quality is on a [0, 100] scale, representing the Video Multi-method Assessment
-   * Fusion (VMAF) score. If no configuration in this dataset matches, the quality fallback provider
-   * is queried instead. Returns {@link Double#NaN} if neither can predict a quality.
+   * Fusion (VMAF) score. Model matching requires a compatible {@link Format#colorInfo} using the
+   * same color transfer and bit-depth rules as {@link
+   * #findOptimalConfiguration(VideoEncoderConstraints)}. If no configuration in this dataset
+   * matches, the quality fallback provider is queried instead. Returns {@link Double#NaN} if
+   * neither can predict a quality.
    *
    * @param videoEncoderConfiguration The configuration to predict quality for.
    * @return The predicted VMAF quality score, or {@link Double#NaN} if unavailable.

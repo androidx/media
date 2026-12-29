@@ -49,7 +49,7 @@ locally. Instructions for doing this can be found in the [top level README][].
 
 To use the module, follow the instructions on the
 [Ad insertion page](https://developer.android.com/media/media3/exoplayer/ad-insertion#declarative-ad-support)
-of the developer guide. The `AdsLoaderProvider` passed to the player's
+of the developer guide. The `AdsLoader.Provider` passed to the player's
 `DefaultMediaSourceFactory` should return an `ImaAdsLoader`. Note that the IMA
 module only supports players that are accessed on the application's main thread.
 
@@ -59,7 +59,7 @@ entering the background, and are recreated when returning to the foreground.
 When playing ads it is necessary to persist ad playback state while in the
 background by keeping a reference to the `ImaAdsLoader`. When re-entering the
 foreground, pass the same instance back when
-`AdsLoaderProvider.getAdsLoader(MediaItem.AdsConfiguration adsConfiguration)`
+`AdsLoader.Provider.getAdsLoader(MediaItem.AdsConfiguration adsConfiguration)`
 is called to restore the state. It is also important to persist the player
 position when entering the background by storing the value of
 `player.getContentPosition()`.  On returning to the foreground, seek to that

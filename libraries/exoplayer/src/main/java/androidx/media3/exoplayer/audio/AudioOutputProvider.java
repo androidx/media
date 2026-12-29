@@ -747,6 +747,20 @@ public interface AudioOutputProvider {
     return false;
   }
 
+  /**
+   * Returns whether this provider outputs audible local audio (for example, to a platform {@link
+   * android.media.AudioTrack} or another local device audio output), rather than consuming audio
+   * data without playing it out locally (for example, for transcoding, mixing, remote streaming, or
+   * testing).
+   *
+   * <p>The default implementation returns {@code false}. The return value is expected to remain
+   * constant for a given provider instance.
+   */
+  @UnstableApi
+  default boolean hasAudibleOutput() {
+    return false;
+  }
+
   /** Releases resources held by the provider. */
   void release();
 }

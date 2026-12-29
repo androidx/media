@@ -26,8 +26,10 @@ import android.media.AudioFormat;
 import android.media.MediaCodec;
 import android.media.MediaFormat;
 import android.os.SystemClock;
+import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
+import androidx.media3.exoplayer.mediacodec.ExtensionCodecAdapter;
 import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.collect.ImmutableList;
@@ -353,6 +355,120 @@ public final class LibopusCodecAdapterAndroidTest {
     assertThat(outputBufferSize).isEqualTo((DECODED_SAMPLES_PER_CHANNEL - 480) * CHANNELS * 2);
   }
 
+  @Test(timeout = 10_000)
+  public void queueInputBuffer_firstSampleAfterStreamOffset_trimsPreSkip() throws Exception {
+    LibopusCodecAdapter adapter =
+        (LibopusCodecAdapter)
+            createAdapter(
+                new LibopusCodecAdapter.Factory(),
+                createStereoOpusFormatWithPreSkipAndSeekPreRoll(),
+                new MediaFormat());
+    AdapterBufferWaiter waiter = new AdapterBufferWaiter(adapter);
+    MediaCodec.BufferInfo bufferInfo = new MediaCodec.BufferInfo();
+    long streamOffsetUs = 1_000_000_000_000L;
+    // The stream starts at its start, but its first packet starts 10 ms after the stream offset.
+    long firstPacketTimeUs = streamOffsetUs + 10_000L;
+
+    adapter.onOutputStreamOffsetUsChanged(streamOffsetUs);
+    queuePackets(adapter, waiter, firstPacketTimeUs);
+    int outputBufferSize = awaitFormatChangedAndFirstOutputSize(adapter, waiter, bufferInfo);
+
+    // The 10 ms pre-skip (480 samples) is trimmed rather than the 80 ms seek pre-roll.
+    assertThat(bufferInfo.presentationTimeUs).isEqualTo(firstPacketTimeUs);
+    assertThat(outputBufferSize).isEqualTo((DECODED_SAMPLES_PER_CHANNEL - 480) * CHANNELS * 2);
+  }
+
+  @Test(timeout = 10_000)
+  public void flush_thenFirstSampleAfterStreamOffset_trimsPreSkip() throws Exception {
+    LibopusCodecAdapter adapter =
+        (LibopusCodecAdapter)
+            createAdapter(
+                new LibopusCodecAdapter.Factory(),
+                createStereoOpusFormatWithPreSkipAndSeekPreRoll(),
+                new MediaFormat());
+    AdapterBufferWaiter waiter = new AdapterBufferWaiter(adapter);
+    MediaCodec.BufferInfo bufferInfo = new MediaCodec.BufferInfo();
+    long streamOffsetUs = 1_000_000_000_000L;
+    long firstPacketTimeUs = streamOffsetUs + 10_000L;
+    adapter.onOutputStreamOffsetUsChanged(streamOffsetUs);
+    queuePackets(adapter, waiter, firstPacketTimeUs);
+    int unusedOutputBufferSize = awaitFormatChangedAndFirstOutputSize(adapter, waiter, bufferInfo);
+
+    // Seek back to the start of the stream.
+    adapter.flush();
+    queuePackets(adapter, waiter, firstPacketTimeUs);
+    int outputIndex = waiter.awaitDequeueOutput(bufferInfo);
+    int outputBufferSize = checkNotNull(adapter.getOutputBuffer(outputIndex)).remaining();
+    adapter.releaseOutputBuffer(outputIndex, /* render= */ false);
+
+    assertThat(bufferInfo.presentationTimeUs).isEqualTo(firstPacketTimeUs);
+    assertThat(outputBufferSize).isEqualTo((DECODED_SAMPLES_PER_CHANNEL - 480) * CHANNELS * 2);
+  }
+
+  @Test(timeout = 10_000)
+  public void flush_thenMidStreamPacketAfterStreamOffset_trimsSeekPreRoll() throws Exception {
+    LibopusCodecAdapter adapter =
+        (LibopusCodecAdapter)
+            createAdapter(
+                new LibopusCodecAdapter.Factory(),
+                createStereoOpusFormatWithPreSkipAndSeekPreRoll(),
+                new MediaFormat());
+    AdapterBufferWaiter waiter = new AdapterBufferWaiter(adapter);
+    MediaCodec.BufferInfo bufferInfo = new MediaCodec.BufferInfo();
+    long streamOffsetUs = 1_000_000_000_000L;
+    adapter.onOutputStreamOffsetUsChanged(streamOffsetUs);
+    queuePackets(adapter, waiter, streamOffsetUs + 10_000L);
+    int unusedOutputBufferSize = awaitFormatChangedAndFirstOutputSize(adapter, waiter, bufferInfo);
+
+    // Seek to 500 ms. MediaCodecRenderer doesn't set BUFFER_FLAG_FIRST_SAMPLE on a mid-stream seek.
+    adapter.flush();
+    long seekPacketTimeUs = streamOffsetUs + 500_000L;
+    for (int i = 0; i < 5; i++) {
+      queuePacket(adapter, waiter, VALID_OPUS_PACKET, seekPacketTimeUs + i * 20_000L);
+    }
+    int outputIndex = waiter.awaitDequeueOutput(bufferInfo);
+    int outputBufferSize = checkNotNull(adapter.getOutputBuffer(outputIndex)).remaining();
+    adapter.releaseOutputBuffer(outputIndex, /* render= */ false);
+
+    // The 80 ms seek pre-roll covers the first 4 packets.
+    assertThat(bufferInfo.presentationTimeUs).isEqualTo(seekPacketTimeUs + 80_000L);
+    assertThat(outputBufferSize).isEqualTo(DECODED_SAMPLES_PER_CHANNEL * CHANNELS * 2);
+  }
+
+  @Test(timeout = 10_000)
+  public void onOutputStreamOffsetUsChanged_nextStreamFirstSampleAfterOffset_trimsPreSkip()
+      throws Exception {
+    LibopusCodecAdapter adapter =
+        (LibopusCodecAdapter)
+            createAdapter(
+                new LibopusCodecAdapter.Factory(),
+                createStereoOpusFormatWithPreSkipAndSeekPreRoll(),
+                new MediaFormat());
+    AdapterBufferWaiter waiter = new AdapterBufferWaiter(adapter);
+    MediaCodec.BufferInfo bufferInfo = new MediaCodec.BufferInfo();
+    long firstStreamOffsetUs = 1_000_000_000_000L;
+    long secondStreamOffsetUs = 1_000_010_000_000L;
+    adapter.onOutputStreamOffsetUsChanged(firstStreamOffsetUs);
+    queuePackets(adapter, waiter, firstStreamOffsetUs + 10_000L);
+    int unusedFirstOutputBufferSize =
+        awaitFormatChangedAndFirstOutputSize(adapter, waiter, bufferInfo);
+    for (int i = 1; i < 5; i++) {
+      int outputIndex = waiter.awaitDequeueOutput(bufferInfo);
+      adapter.releaseOutputBuffer(outputIndex, /* render= */ false);
+    }
+
+    // The second stream starts at its start, with its first packet 10 ms after its offset.
+    adapter.onOutputStreamOffsetUsChanged(secondStreamOffsetUs);
+    long secondStreamFirstPacketTimeUs = secondStreamOffsetUs + 10_000L;
+    queuePackets(adapter, waiter, secondStreamFirstPacketTimeUs);
+    int outputIndex = waiter.awaitDequeueOutput(bufferInfo);
+    int outputBufferSize = checkNotNull(adapter.getOutputBuffer(outputIndex)).remaining();
+    adapter.releaseOutputBuffer(outputIndex, /* render= */ false);
+
+    assertThat(bufferInfo.presentationTimeUs).isEqualTo(secondStreamFirstPacketTimeUs);
+    assertThat(outputBufferSize).isEqualTo((DECODED_SAMPLES_PER_CHANNEL - 480) * CHANNELS * 2);
+  }
+
   private MediaCodecAdapter createAdapter() throws Exception {
     return createAdapter(
         new LibopusCodecAdapter.Factory(), createStereoOpusFormat(), new MediaFormat());
@@ -380,6 +496,47 @@ public final class LibopusCodecAdapterAndroidTest {
         .setSampleRate(48_000)
         .setInitializationData(ImmutableList.of(OPUS_HEADER_NO_PRESKIP))
         .build();
+  }
+
+  /** Returns a stereo Opus format with a 10 ms pre-skip and an 80 ms seek pre-roll. */
+  private static Format createStereoOpusFormatWithPreSkipAndSeekPreRoll() {
+    byte[] preSkipNsBytes =
+        ByteBuffer.allocate(8).order(ByteOrder.nativeOrder()).putLong(10_000_000L).array();
+    byte[] seekPreRollNsBytes =
+        ByteBuffer.allocate(8).order(ByteOrder.nativeOrder()).putLong(80_000_000L).array();
+    return new Format.Builder()
+        .setSampleMimeType(MimeTypes.AUDIO_OPUS)
+        .setChannelCount(CHANNELS)
+        .setSampleRate(48_000)
+        .setInitializationData(
+            ImmutableList.of(OPUS_HEADER_NO_PRESKIP, preSkipNsBytes, seekPreRollNsBytes))
+        .build();
+  }
+
+  /**
+   * Queues five consecutive 20 ms packets starting at {@code firstPacketTimeUs}, with the first
+   * marked with {@link C#BUFFER_FLAG_FIRST_SAMPLE} as {@code MediaCodecRenderer} does at the start
+   * of a stream.
+   */
+  private static void queuePackets(
+      MediaCodecAdapter adapter, AdapterBufferWaiter waiter, long firstPacketTimeUs)
+      throws Exception {
+    for (int i = 0; i < 5; i++) {
+      int inputIndex = waiter.awaitDequeueInput();
+      if (i == 0) {
+        ((ExtensionCodecAdapter) adapter)
+            .getDequeuedInputBuffer()
+            .addFlag(C.BUFFER_FLAG_FIRST_SAMPLE);
+      }
+      ByteBuffer inputBuffer = checkNotNull(adapter.getInputBuffer(inputIndex));
+      inputBuffer.put(VALID_OPUS_PACKET);
+      adapter.queueInputBuffer(
+          inputIndex,
+          /* offset= */ 0,
+          VALID_OPUS_PACKET.length,
+          /* presentationTimeUs= */ firstPacketTimeUs + i * 20_000L,
+          /* flags= */ 0);
+    }
   }
 
   private static void queueImmediateValidPacket(

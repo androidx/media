@@ -23,6 +23,7 @@ import static androidx.media3.container.ObuParser.OBU_TEMPORAL_DELIMITER;
 import static androidx.media3.container.ObuParser.split;
 import static java.lang.Math.min;
 
+import androidx.media3.common.ParserException;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.container.ObuParser;
 import androidx.media3.container.ObuParser.FrameHeader;
@@ -90,10 +91,21 @@ public final class Av1SampleDependencyParser {
   public int sampleLimitAfterSkippingNonReferenceFrame(
       ByteBuffer sample, boolean skipFrameHeaders) {
     if (delayedKeyFrameTruncatedSample.hasRemaining()) {
-      updateSequenceHeaders(split(delayedKeyFrameTruncatedSample));
+      try {
+        updateSequenceHeaders(split(delayedKeyFrameTruncatedSample));
+      } catch (ParserException e) {
+        // Clear any previous sequence header so subsequent frames are not parsed with stale fields.
+        sequenceHeader = null;
+      }
       emptyDelayedKeyFrameTruncatedSample();
     }
-    List<ObuParser.Obu> obuList = split(sample);
+    List<ObuParser.Obu> obuList;
+    try {
+      obuList = split(sample);
+    } catch (ParserException e) {
+      // Malformed sample; do not skip any bytes so the decoder can handle the error.
+      return sample.limit();
+    }
     updateSequenceHeaders(obuList);
     int skippedFramesCount = 0;
     int last = obuList.size() - 1;

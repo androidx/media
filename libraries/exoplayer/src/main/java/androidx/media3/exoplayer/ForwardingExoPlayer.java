@@ -55,8 +55,6 @@ import androidx.media3.exoplayer.source.MediaLoadData;
 import androidx.media3.exoplayer.source.MediaSource;
 import androidx.media3.exoplayer.source.MediaSource.MediaPeriodId;
 import androidx.media3.exoplayer.source.ShuffleOrder;
-import androidx.media3.exoplayer.source.TrackGroupArray;
-import androidx.media3.exoplayer.trackselection.TrackSelectionArray;
 import androidx.media3.exoplayer.trackselection.TrackSelector;
 import androidx.media3.exoplayer.video.VideoFrameMetadataListener;
 import androidx.media3.exoplayer.video.spherical.CameraMotionListener;
@@ -191,30 +189,6 @@ public class ForwardingExoPlayer extends ForwardingPlayer implements ExoPlayer {
   @Override
   public @Nullable TrackSelector getTrackSelector() {
     return player.getTrackSelector();
-  }
-
-  /**
-   * Calls {@link ExoPlayer#getCurrentTrackGroups()} on the delegate and returns the result.
-   *
-   * @deprecated Use {@link #getCurrentTracks()} instead.
-   */
-  @SuppressWarnings("deprecation") // Forwarding to deprecated method.
-  @Deprecated
-  @Override
-  public TrackGroupArray getCurrentTrackGroups() {
-    return player.getCurrentTrackGroups();
-  }
-
-  /**
-   * Calls {@link ExoPlayer#getCurrentTrackSelections()} on the delegate and returns the result.
-   *
-   * @deprecated Use {@link #getCurrentTracks()} instead.
-   */
-  @SuppressWarnings("deprecation") // Forwarding to deprecated method.
-  @Deprecated
-  @Override
-  public TrackSelectionArray getCurrentTrackSelections() {
-    return player.getCurrentTrackSelections();
   }
 
   /** Calls {@link ExoPlayer#getPlaybackLooper()} on the delegate and returns the result. */
@@ -916,13 +890,6 @@ public class ForwardingExoPlayer extends ForwardingPlayer implements ExoPlayer {
     @Override
     public void onMetadata(EventTime eventTime, Metadata metadata) {
       listener.onMetadata(eventTime, metadata);
-    }
-
-    @SuppressWarnings("deprecation") // Forwarding to deprecated method.
-    @Deprecated
-    @Override
-    public void onCues(EventTime eventTime, List<Cue> cues) {
-      listener.onCues(eventTime, cues);
     }
 
     @Override

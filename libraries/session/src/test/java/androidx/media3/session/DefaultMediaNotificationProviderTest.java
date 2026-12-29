@@ -47,6 +47,7 @@ import androidx.media3.common.Player;
 import androidx.media3.common.Player.Commands;
 import androidx.media3.common.SimpleBasePlayer;
 import androidx.media3.common.util.BitmapLoader;
+import androidx.media3.test.utils.FakePlayer;
 import androidx.media3.test.utils.TestExoPlayerBuilder;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
@@ -1275,6 +1276,36 @@ public class DefaultMediaNotificationProviderTest {
 
     assertThat(NotificationCompat.getContentText(notification.notification)).isNull();
     assertThat(NotificationCompat.getContentTitle(notification.notification)).isNull();
+  }
+
+  @Test
+  public void createNotification_withoutGetCurrentMediaItemCommand_disablesChronometer() {
+    FakePlayer player =
+        new FakePlayer.Builder()
+            .setPlaybackState(Player.STATE_READY)
+            .setPlayWhenReady(true)
+            .setPlaylist(
+                ImmutableList.of(new SimpleBasePlayer.MediaItemData.Builder("uid").build()))
+            .setThrowWhenCommandUnavailable(true)
+            .build();
+    player.removeCommands(Player.COMMAND_GET_CURRENT_MEDIA_ITEM);
+    DefaultActionFactory defaultActionFactory =
+        new DefaultActionFactory(Robolectric.setupService(TestService.class));
+    MediaSession mediaSession = new MediaSession.Builder(context, player).build();
+    DefaultMediaNotificationProvider defaultMediaNotificationProvider =
+        new DefaultMediaNotificationProvider.Builder(context).build();
+
+    MediaNotification mediaNotification =
+        defaultMediaNotificationProvider.createNotification(
+            mediaSession,
+            /* mediaButtonPreferences= */ ImmutableList.of(),
+            defaultActionFactory,
+            notification -> {});
+    mediaSession.release();
+
+    assertThat(mediaNotification.notification.when).isEqualTo(0L);
+    assertThat(NotificationCompat.getShowWhen(mediaNotification.notification)).isFalse();
+    assertThat(NotificationCompat.getUsesChronometer(mediaNotification.notification)).isFalse();
   }
 
   /**

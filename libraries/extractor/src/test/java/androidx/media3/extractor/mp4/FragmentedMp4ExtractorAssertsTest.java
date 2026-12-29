@@ -36,10 +36,10 @@ import org.robolectric.ParameterizedRobolectricTestRunner.Parameters;
 
 /**
  * Tests for {@link FragmentedMp4Extractor} that test behaviours where sniffing must be tested using
- * parameterization and {@link ExtractorAsserts}.
+ * {@link ExtractorAsserts}.
  */
 @RunWith(ParameterizedRobolectricTestRunner.class)
-public final class FragmentedMp4ExtractorParameterizedTest {
+public final class FragmentedMp4ExtractorAssertsTest {
 
   @Parameters(name = "{0},subtitlesParsedDuringExtraction={1}")
   public static List<Object[]> params() {

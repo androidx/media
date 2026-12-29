@@ -161,8 +161,10 @@ public final class TrackSampleTable {
       return C.INDEX_UNSET;
     }
     if (hasOnlySyncSamples) {
-      return Util.binarySearchCeil(
-          timestampsUs, timeUs, /* inclusive= */ true, /* stayInBounds= */ false);
+      int index =
+          Util.binarySearchCeil(
+              timestampsUs, timeUs, /* inclusive= */ true, /* stayInBounds= */ false);
+      return index < timestampsUs.length ? index : C.INDEX_UNSET;
     }
 
     int low = 0;

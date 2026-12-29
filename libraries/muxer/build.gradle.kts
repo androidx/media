@@ -31,7 +31,6 @@ dependencies {
   testImplementation(project(":lib-inspector"))
   testImplementation(libs.test.parameter.injector)
   testImplementation(project(":test-utils"))
-  testImplementation(project(":test-data"))
   testImplementation(libs.robolectric)
   testImplementation(libs.truth)
 

@@ -116,6 +116,7 @@ public class BoxesTest {
         Boxes.edts(
             /* firstInputPtsUs= */ 0L,
             /* minInputPtsUs= */ 0L,
+            /* presentationTrackDurationUs= */ 1_000_000L,
             /* trackDurationUs= */ 1_000_000L,
             /* mvhdTimescale= */ 10_000L,
             /* trackTimescale= */ 90_000L);
@@ -124,11 +125,37 @@ public class BoxesTest {
   }
 
   @Test
+  public void createEdtsBox_forEndTrimmedZeroStartTimeTrack_writesElstEntry() {
+    ByteBuffer edtsBox =
+        Boxes.edts(
+            /* firstInputPtsUs= */ 0L,
+            /* minInputPtsUs= */ 0L,
+            /* presentationTrackDurationUs= */ 500_000L,
+            /* trackDurationUs= */ 1_000_000L,
+            /* mvhdTimescale= */ 10_000L,
+            /* trackTimescale= */ 90_000L);
+
+    // edts header (8) + elst header (8) + version/flags (4) + entry_count (4) + 1 entry (20) = 44.
+    assertThat(edtsBox.remaining()).isEqualTo(44);
+    assertThat(edtsBox.getInt()).isEqualTo(44);
+    assertThat(edtsBox.getInt()).isEqualTo(Util.getIntegerCodeForString("edts"));
+    assertThat(edtsBox.getInt()).isEqualTo(36);
+    assertThat(edtsBox.getInt()).isEqualTo(Util.getIntegerCodeForString("elst"));
+    assertThat(edtsBox.getInt()).isEqualTo(0x01000000);
+    assertThat(edtsBox.getInt()).isEqualTo(1);
+    assertThat(edtsBox.getLong()).isEqualTo(5_000L);
+    assertThat(edtsBox.getLong()).isEqualTo(0L);
+    assertThat(edtsBox.getShort()).isEqualTo((short) 1);
+    assertThat(edtsBox.getShort()).isEqualTo((short) 0);
+  }
+
+  @Test
   public void createEdtsBox_forPositiveStartTimeTrack_matchesExpected() throws IOException {
     ByteBuffer edtsBox =
         Boxes.edts(
             /* firstInputPtsUs= */ 10_000L,
             /* minInputPtsUs= */ 0L,
+            /* presentationTrackDurationUs= */ 1_000_000L,
             /* trackDurationUs= */ 1_000_000L,
             /* mvhdTimescale= */ 10_000L,
             /* trackTimescale= */ 90_000L);
@@ -146,6 +173,7 @@ public class BoxesTest {
         Boxes.edts(
             /* firstInputPtsUs= */ -10_000L,
             /* minInputPtsUs= */ -20_000L,
+            /* presentationTrackDurationUs= */ 1_000_000L,
             /* trackDurationUs= */ 1_000_000L,
             /* mvhdTimescale= */ 10_000L,
             /* trackTimescale= */ 90_000L);
@@ -830,6 +858,22 @@ public class BoxesTest {
             /* endOfStreamTimestampUs= */ 10_000);
 
     assertThat(durationsVu).containsExactly(100, 100, 100, 100, 600);
+  }
+
+  // When EOS is before the last sample PTS, the last sample duplicates the previous duration.
+  @Test
+  public void convertPresentationTimestampsToDurationsVu_eosBeforeLast_usesPrevious() {
+    List<BufferInfo> sampleBufferInfos =
+        createBufferInfoListWithSamplePresentationTimestamps(0L, 1_000L, 2_000L, 3_000L);
+
+    List<Integer> durationsVu =
+        Boxes.convertPresentationTimestampsToDurationsVu(
+            sampleBufferInfos,
+            VU_TIMEBASE,
+            LAST_SAMPLE_DURATION_BEHAVIOR_SET_FROM_END_OF_STREAM_BUFFER_OR_DUPLICATE_PREVIOUS,
+            /* endOfStreamTimestampUs= */ 2_500);
+
+    assertThat(durationsVu).containsExactly(100, 100, 100, 100).inOrder();
   }
 
   @Test

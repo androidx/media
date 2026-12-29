@@ -164,6 +164,7 @@ public class MediaMetadataTest {
     MediaMetadata populatedMediaMetadata =
         originalMediaMetadata.buildUpon().populate(mediaMetadata).build();
 
+    assertThat(populatedMediaMetadata.artworkData).isSameInstanceAs(mediaMetadata.artworkData);
     assertThat(populatedMediaMetadata.artworkData).isEqualTo(artworkData);
     assertThat(populatedMediaMetadata.artworkUri).isNull();
   }
@@ -195,6 +196,7 @@ public class MediaMetadataTest {
             MediaLibraryInfo.INTERFACE_VERSION);
 
     assertThat(mediaMetadataFromBundle).isEqualTo(mediaMetadata);
+    assertThat(mediaMetadataFromBundle.artworkData).isSameInstanceAs(mediaMetadata.artworkData);
     // Extras is not implemented in MediaMetadata.equals(Object o).
     assertThat(mediaMetadataFromBundle.extras.getString(EXTRAS_KEY)).isEqualTo(EXTRAS_VALUE);
   }
@@ -229,6 +231,7 @@ public class MediaMetadataTest {
             mediaMetadata.toBundle(/* interfaceVersion= */ 8), /* interfaceVersion= */ 8);
 
     assertThat(restoredMetadata).isEqualTo(mediaMetadata);
+    assertThat(restoredMetadata.artworkData).isSameInstanceAs(mediaMetadata.artworkData);
   }
 
   @Test
@@ -245,6 +248,7 @@ public class MediaMetadataTest {
             MediaLibraryInfo.INTERFACE_VERSION);
 
     assertThat(restoredMetadata).isEqualTo(mediaMetadata);
+    assertThat(restoredMetadata.artworkData).isSameInstanceAs(mediaMetadata.artworkData);
   }
 
   @Test

@@ -69,6 +69,12 @@ public class ForwardingAudioOutputProvider implements AudioOutputProvider {
     return audioOutputProvider.hasPendingReleases();
   }
 
+  @UnstableApi
+  @Override
+  public boolean hasAudibleOutput() {
+    return audioOutputProvider.hasAudibleOutput();
+  }
+
   @Override
   public void release() {
     audioOutputProvider.release();

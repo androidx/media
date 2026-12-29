@@ -19,6 +19,7 @@ import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkState;
 
 import androidx.media3.common.C;
+import androidx.media3.common.Player;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import org.jspecify.annotations.Nullable;
 
@@ -32,17 +33,23 @@ import org.jspecify.annotations.Nullable;
     private CastTimeline timeline;
     private int currentWindowIndex;
     private long maskedPositionMs;
+    private boolean playWhenReady;
+    private @Player.RepeatMode int repeatMode;
 
     public Builder() {
       this.timeline = CastTimeline.EMPTY_CAST_TIMELINE;
       this.currentWindowIndex = 0;
       this.maskedPositionMs = C.TIME_UNSET;
+      this.playWhenReady = false;
+      this.repeatMode = Player.REPEAT_MODE_OFF;
     }
 
     private Builder(CastPlayerStateSnapshot snapshot) {
       this.timeline = snapshot.timeline;
       this.currentWindowIndex = snapshot.currentWindowIndex;
       this.maskedPositionMs = snapshot.maskedPositionMs;
+      this.playWhenReady = snapshot.playWhenReady;
+      this.repeatMode = snapshot.repeatMode;
     }
 
     @CanIgnoreReturnValue
@@ -66,6 +73,18 @@ import org.jspecify.annotations.Nullable;
     @CanIgnoreReturnValue
     public Builder setMaskedPositionMs(long maskedPositionMs) {
       this.maskedPositionMs = maskedPositionMs;
+      return this;
+    }
+
+    @CanIgnoreReturnValue
+    public Builder setPlayWhenReady(boolean playWhenReady) {
+      this.playWhenReady = playWhenReady;
+      return this;
+    }
+
+    @CanIgnoreReturnValue
+    public Builder setRepeatMode(@Player.RepeatMode int repeatMode) {
+      this.repeatMode = repeatMode;
       return this;
     }
 
@@ -95,6 +114,9 @@ import org.jspecify.annotations.Nullable;
    */
   public final long maskedPositionMs;
 
+  public final boolean playWhenReady;
+  public final @Player.RepeatMode int repeatMode;
+
   private CastPlayerStateSnapshot(Builder builder) {
     checkState(
         builder.timeline.isEmpty()
@@ -103,6 +125,8 @@ import org.jspecify.annotations.Nullable;
     this.timeline = builder.timeline;
     this.currentWindowIndex = builder.currentWindowIndex;
     this.maskedPositionMs = builder.maskedPositionMs;
+    this.playWhenReady = builder.playWhenReady;
+    this.repeatMode = builder.repeatMode;
   }
 
   /** Returns a {@link Builder} pre-populated with the fields of this snapshot. */
@@ -121,7 +145,9 @@ import org.jspecify.annotations.Nullable;
     CastPlayerStateSnapshot other = (CastPlayerStateSnapshot) obj;
     return timeline.equals(other.timeline)
         && currentWindowIndex == other.currentWindowIndex
-        && maskedPositionMs == other.maskedPositionMs;
+        && maskedPositionMs == other.maskedPositionMs
+        && playWhenReady == other.playWhenReady
+        && repeatMode == other.repeatMode;
   }
 
   @Override
@@ -129,6 +155,8 @@ import org.jspecify.annotations.Nullable;
     int result = timeline.hashCode();
     result = 31 * result + currentWindowIndex;
     result = 31 * result + Long.hashCode(maskedPositionMs);
+    result = 31 * result + Boolean.hashCode(playWhenReady);
+    result = 31 * result + repeatMode;
     return result;
   }
 }

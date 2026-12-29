@@ -18,14 +18,19 @@ package androidx.media3.test.proguard.minimal;
 import android.content.Context;
 import android.net.Uri;
 import androidx.media3.common.MediaItem;
+import androidx.media3.common.util.Clock;
 import androidx.media3.datasource.DefaultDataSource;
+import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.Renderer;
 import androidx.media3.exoplayer.RenderersFactory;
+import androidx.media3.exoplayer.analytics.DefaultAnalyticsCollector;
 import androidx.media3.exoplayer.audio.MediaCodecAudioRenderer;
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.exoplayer.source.MediaSource;
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
+import androidx.media3.exoplayer.upstream.BandwidthMeter;
 import androidx.media3.exoplayer.video.MediaCodecVideoRenderer;
 import androidx.media3.extractor.mp4.Mp4Extractor;
 import androidx.media3.extractor.text.SubtitleParser;
@@ -56,7 +61,16 @@ public final class ExoPlayerMinimalModuleProguard {
             new DefaultDataSource.Factory(context),
             Mp4Extractor.newFactory(SubtitleParser.Factory.UNSUPPORTED),
             SubtitleParser.Factory.UNSUPPORTED);
-    ExoPlayer player = new ExoPlayer.Builder(context, renderersFactory, mediaSourceFactory).build();
+    ExoPlayer player =
+        new ExoPlayer.Builder(
+                context,
+                renderersFactory,
+                mediaSourceFactory,
+                new DefaultTrackSelector(context),
+                new DefaultLoadControl(),
+                BandwidthMeter.NO_OP,
+                new DefaultAnalyticsCollector(Clock.DEFAULT))
+            .build();
     player.setMediaItem(MediaItem.fromUri(Uri.EMPTY));
     player.prepare();
     player.release();

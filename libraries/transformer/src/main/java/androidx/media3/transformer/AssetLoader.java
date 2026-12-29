@@ -144,21 +144,38 @@ public interface AssetLoader {
    * {@linkplain AssetLoader loading} each of the {@linkplain EditedMediaItem individual assets} in
    * the {@link Composition}.
    */
-  /* package */ class CompositionSettings {
+  class CompositionSettings {
+
+    /** The default {@link CompositionSettings}. */
+    public static final CompositionSettings DEFAULT =
+        new CompositionSettings(
+            Composition.HDR_MODE_KEEP_HDR,
+            /* retainHdrFromUltraHdrImage= */ false,
+            /* videoDecoderOutputPixelFormat= */ Format.NO_VALUE);
 
     public final @HdrMode int hdrMode;
     public final boolean retainHdrFromUltraHdrImage;
-    /* package */ final boolean decodeVideoToYuv420;
+    /* package */ final int videoDecoderOutputPixelFormat;
 
+    /**
+     * @deprecated {@link CompositionSettings} instances are created by {@link Transformer} and
+     *     passed to {@link AssetLoader.Factory}. For testing, use {@link #DEFAULT}.
+     */
+    @Deprecated
     public CompositionSettings(@HdrMode int hdrMode, boolean retainHdrFromUltraHdrImage) {
-      this(hdrMode, retainHdrFromUltraHdrImage, /* decodeVideoToYuv420= */ false);
+      this(
+          hdrMode,
+          retainHdrFromUltraHdrImage,
+          /* videoDecoderOutputPixelFormat= */ Format.NO_VALUE);
     }
 
     /* package */ CompositionSettings(
-        @HdrMode int hdrMode, boolean retainHdrFromUltraHdrImage, boolean decodeVideoToYuv420) {
+        @HdrMode int hdrMode,
+        boolean retainHdrFromUltraHdrImage,
+        int videoDecoderOutputPixelFormat) {
       this.hdrMode = hdrMode;
       this.retainHdrFromUltraHdrImage = retainHdrFromUltraHdrImage;
-      this.decodeVideoToYuv420 = decodeVideoToYuv420;
+      this.videoDecoderOutputPixelFormat = videoDecoderOutputPixelFormat;
     }
   }
 

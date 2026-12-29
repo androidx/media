@@ -428,10 +428,10 @@ class MotionPhotoStatePlaybackRangeTest {
   fun config_whenEndBoundaryUpdatedDuringPhotoCrossfade_defersRewind() = runComposeUiTest {
     val player = createSeekableFakePlayer(durationMs = 1_000L)
     val state = setContentWithPlayingMotionPhotoState(player)
+    val overlay = state.registerNonOpaqueOverlay()
     mainClock.autoAdvance = false
     player.setPosition(300L)
     state.showStillPhoto()
-    mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 4)
     val seekPositionsMs = recordSeekPositionsMs(player)
 
     state.config = state.config.copy(rangeEnd = Boundary.START_OF_VIDEO.plusMs(600L))
@@ -439,7 +439,7 @@ class MotionPhotoStatePlaybackRangeTest {
     assertThat(player.currentMediaItem?.clippingConfiguration?.endPositionMs).isEqualTo(600L)
     assertThat(seekPositionsMs).isEmpty()
 
-    mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS * 3 / 4)
+    completePhotoCrossfade(overlay)
 
     assertThat(seekPositionsMs).containsExactly(0L)
   }
@@ -448,10 +448,10 @@ class MotionPhotoStatePlaybackRangeTest {
   fun config_whenStartBoundaryUpdatedDuringPhotoCrossfade_defersRewind() = runComposeUiTest {
     val player = createSeekableFakePlayer(durationMs = 1_000L)
     val state = setContentWithPlayingMotionPhotoState(player)
+    val overlay = state.registerNonOpaqueOverlay()
     mainClock.autoAdvance = false
     player.setPosition(300L)
     state.showStillPhoto()
-    mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 4)
     val seekPositionsMs = recordSeekPositionsMs(player)
 
     state.config = state.config.copy(rangeStart = Boundary.START_OF_VIDEO.plusMs(100L))
@@ -459,7 +459,7 @@ class MotionPhotoStatePlaybackRangeTest {
     assertThat(player.currentMediaItem?.clippingConfiguration?.startPositionMs).isEqualTo(100L)
     assertThat(seekPositionsMs).isEmpty()
 
-    mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS * 3 / 4)
+    completePhotoCrossfade(overlay)
 
     assertThat(seekPositionsMs).containsExactly(0L)
   }
@@ -469,10 +469,10 @@ class MotionPhotoStatePlaybackRangeTest {
     runComposeUiTest {
       val player = createSeekableFakePlayer(durationMs = 1_000L)
       val state = setContentWithPlayingMotionPhotoState(player)
+      val overlay = state.registerNonOpaqueOverlay()
       mainClock.autoAdvance = false
       player.setPosition(300L)
       state.showStillPhoto()
-      mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 4)
       val seekPositionsMs = recordSeekPositionsMs(player)
 
       state.config = state.config.copy(rangeEnd = Boundary.START_OF_VIDEO.plusMs(200L))
@@ -480,7 +480,7 @@ class MotionPhotoStatePlaybackRangeTest {
       assertThat(player.currentMediaItem?.clippingConfiguration?.endPositionMs).isEqualTo(200L)
       assertThat(seekPositionsMs).isEmpty()
 
-      mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS * 3 / 4)
+      completePhotoCrossfade(overlay)
 
       assertThat(seekPositionsMs).containsExactly(0L)
     }
@@ -490,10 +490,10 @@ class MotionPhotoStatePlaybackRangeTest {
     runComposeUiTest {
       val player = createSeekableFakePlayer(durationMs = 1_000L)
       val state = setContentWithPlayingMotionPhotoState(player)
+      val overlay = state.registerNonOpaqueOverlay()
       mainClock.autoAdvance = false
       player.setPosition(300L)
       state.showStillPhoto()
-      mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 4)
       val seekPositionsMs = recordSeekPositionsMs(player)
 
       state.config = state.config.copy(rangeStart = Boundary.START_OF_VIDEO.plusMs(100L))
@@ -501,7 +501,7 @@ class MotionPhotoStatePlaybackRangeTest {
 
       assertThat(seekPositionsMs).isEmpty()
 
-      mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS * 3 / 4)
+      completePhotoCrossfade(overlay)
 
       assertThat(seekPositionsMs).containsExactly(0L)
     }
@@ -511,10 +511,10 @@ class MotionPhotoStatePlaybackRangeTest {
     runComposeUiTest {
       val player = createSeekableFakePlayer(durationMs = 1_000L)
       val state = setContentWithPlayingMotionPhotoState(player)
+      val overlay = state.registerNonOpaqueOverlay()
       mainClock.autoAdvance = false
       player.setPosition(300L)
       state.showStillPhoto()
-      mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 4)
       val seekPositionsMs = recordSeekPositionsMs(player)
 
       state.config =
@@ -525,7 +525,7 @@ class MotionPhotoStatePlaybackRangeTest {
 
       assertThat(seekPositionsMs).isEmpty()
 
-      mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS * 3 / 4)
+      completePhotoCrossfade(overlay)
 
       assertThat(seekPositionsMs).containsExactly(0L)
     }
@@ -535,10 +535,10 @@ class MotionPhotoStatePlaybackRangeTest {
     runComposeUiTest {
       val player = createSeekableFakePlayer(durationMs = 1_000L)
       val state = setContentWithPlayingMotionPhotoState(player)
+      val overlay = state.registerNonOpaqueOverlay()
       mainClock.autoAdvance = false
       player.setPosition(300L)
       state.showStillPhoto()
-      mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 4)
       val listener = mock(Player.Listener::class.java)
       player.addListener(listener)
 
@@ -551,7 +551,7 @@ class MotionPhotoStatePlaybackRangeTest {
       verify(listener, never())
         .onPositionDiscontinuity(any(), any(), eq(Player.DISCONTINUITY_REASON_SEEK))
 
-      mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS * 3 / 4)
+      completePhotoCrossfade(overlay)
 
       verify(listener, never())
         .onPositionDiscontinuity(any(), any(), eq(Player.DISCONTINUITY_REASON_SEEK))
@@ -562,10 +562,10 @@ class MotionPhotoStatePlaybackRangeTest {
     runComposeUiTest {
       val player = createSeekableFakePlayer(durationMs = 1_000L)
       val state = setContentWithPlayingMotionPhotoState(player)
+      val overlay = state.registerNonOpaqueOverlay()
       mainClock.autoAdvance = false
       player.setPosition(300L)
       state.showStillPhoto()
-      mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 4)
       val seekPositionsMs = recordSeekPositionsMs(player)
 
       state.config =
@@ -576,7 +576,7 @@ class MotionPhotoStatePlaybackRangeTest {
 
       assertThat(seekPositionsMs).isEmpty()
 
-      mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS * 3 / 4)
+      completePhotoCrossfade(overlay)
 
       assertThat(seekPositionsMs).containsExactly(0L)
     }
@@ -589,16 +589,16 @@ class MotionPhotoStatePlaybackRangeTest {
         player,
         initialConfig = MotionPhotoConfig(resumeVideoFromPreviousPosition = true),
       )
+    val overlay = state.registerNonOpaqueOverlay()
     player.setPosition(300L)
     state.showStillPhoto()
-    mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 4)
     val seekPositionsMs = recordSeekPositionsMs(player)
 
     state.config = state.config.copy(rangeStart = Boundary.START_OF_VIDEO.plusMs(100L))
 
     assertThat(seekPositionsMs).isEmpty()
 
-    mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS * 3 / 4)
+    completePhotoCrossfade(overlay)
 
     assertThat(seekPositionsMs).containsExactly(0L)
   }
@@ -612,16 +612,16 @@ class MotionPhotoStatePlaybackRangeTest {
           player,
           initialConfig = MotionPhotoConfig(resumeVideoFromPreviousPosition = true),
         )
+      val overlay = state.registerNonOpaqueOverlay()
       player.setPosition(300L)
       state.showStillPhoto()
-      mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 4)
       val seekPositionsMs = recordSeekPositionsMs(player)
 
       state.config = state.config.copy(rangeEnd = Boundary.START_OF_VIDEO.plusMs(200L))
 
       assertThat(seekPositionsMs).isEmpty()
 
-      mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS * 3 / 4)
+      completePhotoCrossfade(overlay)
 
       assertThat(seekPositionsMs).containsExactly(0L)
     }
@@ -634,9 +634,9 @@ class MotionPhotoStatePlaybackRangeTest {
         player,
         initialConfig = MotionPhotoConfig(resumeVideoFromPreviousPosition = true),
       )
+    val overlay = state.registerNonOpaqueOverlay()
     player.setPosition(300L)
     state.showStillPhoto()
-    mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 4)
     val seekPositionsMs = recordSeekPositionsMs(player)
     state.config = state.config.copy(rangeStart = Boundary.START_OF_VIDEO.plusMs(100L))
 
@@ -644,7 +644,7 @@ class MotionPhotoStatePlaybackRangeTest {
 
     assertThat(seekPositionsMs).containsExactly(0L)
 
-    mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS)
+    completePhotoCrossfade(overlay)
 
     assertThat(seekPositionsMs).containsExactly(0L)
   }
@@ -1700,9 +1700,9 @@ class MotionPhotoStatePlaybackRangeTest {
             ),
         )
       renderFirstFrameAndCompleteTransition(player)
+      val overlay = state.registerNonOpaqueOverlay()
       mainClock.autoAdvance = false
       state.showStillPhoto()
-      mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 2)
       player.setOriginalDuration(MOTION_PHOTO_WINDOW_UID, C.TIME_UNSET)
       player.setPlaybackState(Player.STATE_ENDED)
       val seekPositionsMs = runOnIdle { recordSeekPositionsMs(player) }
@@ -1711,7 +1711,7 @@ class MotionPhotoStatePlaybackRangeTest {
 
       runOnIdle { assertThat(seekPositionsMs).isEmpty() }
 
-      mainClock.advanceTimeBy(MotionPhotoConfig.DEFAULT_TRANSITION_DURATION_MS / 2)
+      completePhotoCrossfade(overlay)
 
       assertThat(seekPositionsMs).containsExactly(0L)
     }

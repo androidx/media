@@ -52,9 +52,10 @@ import org.jspecify.annotations.Nullable;
      * Creates a builder for a managed {@link SharedStateReferenceCounter}.
      *
      * @param releaseExecutor The {@link Executor} on which {@code releaseCallback} is called.
-     * @param releaseCallback The callback invoked when the frame is fully released.
+     * @param releaseCallback The callback invoked after all references are released and any release
+     *     fences have been awaited and closed.
      */
-    /* package */ Builder(Executor releaseExecutor, ReleaseCallback releaseCallback) {
+    /* package */ Builder(Executor releaseExecutor, Runnable releaseCallback) {
       this.sharedState =
           new FrameSharedState(checkNotNull(releaseCallback), checkNotNull(releaseExecutor));
     }

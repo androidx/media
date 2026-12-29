@@ -23,12 +23,10 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -42,8 +40,6 @@ import androidx.media3.ui.compose.ContentFrame
 import androidx.media3.ui.compose.ImageSource
 import androidx.media3.ui.compose.SURFACE_TYPE_SURFACE_VIEW
 import androidx.media3.ui.compose.SurfaceType
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 
 /**
  * Composable for displaying a Motion Photo using a hoisted [MotionPhotoState] and a built-in or
@@ -127,10 +123,15 @@ fun MotionPhoto(
         ),
       label = "photoAlpha",
     )
-  val isPhotoOpaque by remember(photoAlphaState) { derivedStateOf { photoAlphaState.value >= 1f } }
-  var retainContentFrameForClear by remember { mutableStateOf(false) }
+  val isVideoExposed by remember { derivedStateOf { photoAlphaState.value < 1f } }
+  if (isVideoExposed) {
+    DisposableEffect(state) {
+      val overlay = state.registerNonOpaqueOverlay()
+      onDispose { overlay.complete(Unit) }
+    }
+  }
   Box(modifier = modifier) {
-    if (state.player != null || retainContentFrameForClear || !isPhotoOpaque) {
+    if (state.player != null || isVideoExposed) {
       ContentFrame(
         player = state.player,
         surfaceType = surfaceType,
@@ -143,16 +144,6 @@ fun MotionPhoto(
       contentAlignment = Alignment.Center,
     ) {
       photo()
-    }
-  }
-  LaunchedEffect(state.player != null) {
-    if (state.player != null) {
-      retainContentFrameForClear = true
-    } else if (retainContentFrameForClear) {
-      // Keep ContentFrame mounted until PlayerSurface's LaunchedEffect finishes clearing the
-      // detached view from the previous player on Dispatchers.Main.
-      withContext(Dispatchers.Main) {}
-      retainContentFrameForClear = false
     }
   }
 }

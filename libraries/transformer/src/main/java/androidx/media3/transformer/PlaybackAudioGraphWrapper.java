@@ -268,5 +268,11 @@ import org.jspecify.annotations.Nullable;
       }
       return true;
     }
+
+    @Override
+    public boolean hasAudibleOutput() {
+      checkThread();
+      return finalAudioSink.hasAudibleOutput();
+    }
   }
 }

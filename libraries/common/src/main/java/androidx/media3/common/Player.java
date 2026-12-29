@@ -908,7 +908,11 @@ public interface Player {
         @Nullable MediaItem mediaItem, @MediaItemTransitionReason int reason) {}
 
     /**
-     * Called when the value of {@link Player#getCurrentTracks()} changes.
+     * Called when the tracks change.
+     *
+     * <p>This is called whenever the value of {@link Player#getCurrentTracks()} changes, and will
+     * also re-trigger when a new {@link Timeline.Period}, ad, or repeated item has known tracks,
+     * even if they are the same as the previous ones.
      *
      * <p>{@link #onEvents(Player, Events)} will also be called to report this event along with
      * other events that happen in the same {@link Looper} message queue iteration.
@@ -1640,7 +1644,10 @@ public interface Player {
   /** {@link #getCurrentMediaItem()} changed or the player started repeating the current item. */
   int EVENT_MEDIA_ITEM_TRANSITION = 1;
 
-  /** {@link #getCurrentTracks()} changed. */
+  /**
+   * {@link #getCurrentTracks()} changed, or a new {@link Timeline.Period}, ad, or repeated item has
+   * known tracks.
+   */
   int EVENT_TRACKS_CHANGED = 2;
 
   /** {@link #isLoading()} ()} changed. */

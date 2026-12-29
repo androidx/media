@@ -23,9 +23,9 @@ import android.graphics.Bitmap.Config;
 import android.hardware.HardwareBuffer;
 import androidx.annotation.RequiresApi;
 import androidx.media3.common.Format;
+import androidx.media3.common.MimeTypes;
 import androidx.media3.common.video.DefaultHardwareBufferFrame;
 import androidx.media3.common.video.Frame;
-import androidx.media3.common.video.ReleaseCallback;
 import androidx.media3.effect.HardwareBufferJniWrapper;
 import java.util.Map;
 import java.util.concurrent.Executor;
@@ -94,12 +94,7 @@ import org.jspecify.annotations.Nullable;
       return new DefaultHardwareBufferFrame.Builder(
               buffer,
               /* releaseExecutor= */ directExecutor(),
-              // FrameSharedState awaits and closes all release fences before invoking
-              // ReleaseCallback, so fence is always null here. Close defensively if non-null.
-              /* releaseCallback= */ fence -> {
-                if (fence != null) {
-                  fence.close();
-                }
+              /* releaseCallback= */ () -> {
                 if (shouldCloseBuffer) {
                   currentBuffer.close();
                 }
@@ -123,15 +118,15 @@ import org.jspecify.annotations.Nullable;
       Format format,
       Map<String, Object> metadata,
       Executor releaseExecutor,
-      ReleaseCallback onFrameReleased) {
+      Runnable onFrameReleased) {
     DefaultHardwareBufferFrame retainedHandle =
         cachedFrame.buildUpon().shouldIncrementReferenceCount().build();
     return new DefaultHardwareBufferFrame.Builder(
             retainedHandle.getHardwareBuffer(),
             releaseExecutor,
-            /* releaseCallback= */ releaseFence -> {
-              retainedHandle.release(releaseFence);
-              onFrameReleased.release(/* releaseFence= */ null);
+            /* releaseCallback= */ () -> {
+              retainedHandle.release(/* releaseFence= */ null);
+              onFrameReleased.run();
             })
         .setContentTimeUs(contentTimeUs)
         .setFormat(format)
@@ -143,6 +138,14 @@ import org.jspecify.annotations.Nullable;
   @Override
   protected void releaseCachedValue(DefaultHardwareBufferFrame cachedFrame) {
     cachedFrame.release(/* releaseFence= */ null);
+  }
+
+  @Override
+  protected Format amendFormatFromBitmap(Bitmap bitmap, Format format) {
+    if (SDK_INT >= 34 && Api34.hasGainmap(bitmap)) {
+      return format.buildUpon().setSampleMimeType(MimeTypes.IMAGE_JPEG_R).build();
+    }
+    return format;
   }
 
   /**
@@ -191,5 +194,12 @@ import org.jspecify.annotations.Nullable;
       }
     }
     return HardwareBuffer.RGBA_8888;
+  }
+
+  @RequiresApi(34)
+  private static final class Api34 {
+    private static boolean hasGainmap(Bitmap bitmap) {
+      return bitmap.hasGainmap();
+    }
   }
 }

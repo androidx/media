@@ -43,7 +43,6 @@ import java.util.concurrent.Executor;
 import org.jspecify.annotations.Nullable;
 import org.junit.After;
 import org.junit.Before;
-import org.junit.Ignore;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.annotation.Config;
@@ -72,7 +71,6 @@ public final class MediaSessionManagerUnitTest {
     platformSession.release();
   }
 
-  @Ignore("TODO(b/576970537): Enable with Robolectric package name fix.")
   @Test
   public void getActiveSessions_withMediaContentControlPermission_returnsSessions()
       throws Exception {
@@ -114,7 +112,6 @@ public final class MediaSessionManagerUnitTest {
                 context, OTHER_PACKAGE_NAME, /* notificationListener= */ null));
   }
 
-  @Ignore("TODO(b/576970537): Enable with Robolectric package name fix.")
   @Test
   public void
       addOnActiveSessionsChangedListener_withMediaContentControlPermission_notifiesListener()
@@ -168,7 +165,6 @@ public final class MediaSessionManagerUnitTest {
                 context, OTHER_PACKAGE_NAME, listener, executor, /* notificationListener= */ null));
   }
 
-  @Ignore("TODO(b/576970537): Enable with Robolectric package name fix.")
   @Test
   public void
       addOnActiveSessionsChangedListener_afterPlatformRegistrationFails_allowsRetryWithSameListener()

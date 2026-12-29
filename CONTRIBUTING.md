@@ -72,6 +72,11 @@ individual-owned fork. If this isn't possible we can still merge the PR, but it
 will result in an 'evil' merge because the changes and fixes we make during
 internal review will be part of the merge commit.
 
+### Release notes
+
+Do not edit `RELEASENOTES.md` in pull requests. Maintainers compile release
+notes when cutting a release based on the PR description and merged changes.
+
 ## Contributor license agreement
 
 Contributions to any Google project must be accompanied by a Contributor

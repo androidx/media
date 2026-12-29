@@ -2241,7 +2241,6 @@ public abstract class SimpleBasePlayer extends BasePlayer {
 
   private @MonotonicNonNull State state;
   private boolean released;
-  private boolean throwWhenCommandUnavailable;
 
   /**
    * Creates the base class.
@@ -2346,13 +2345,8 @@ public abstract class SimpleBasePlayer extends BasePlayer {
     checkArgument(startIndex == C.INDEX_UNSET || startIndex >= 0);
     // Use a local copy to ensure the lambda below uses the current state value.
     State state = this.state;
-    @Player.Command
-    int command =
-        mediaItems.size() == 1
-                && !state.availableCommands.contains(Player.COMMAND_CHANGE_MEDIA_ITEMS)
-            ? Player.COMMAND_SET_MEDIA_ITEM
-            : Player.COMMAND_CHANGE_MEDIA_ITEMS;
-    if (!shouldHandleCommand(command)) {
+    if (!shouldHandleCommand(Player.COMMAND_CHANGE_MEDIA_ITEMS)
+        && (mediaItems.size() != 1 || !shouldHandleCommand(Player.COMMAND_SET_MEDIA_ITEM))) {
       return;
     }
     updateStateForPendingOperation(
@@ -3657,8 +3651,8 @@ public abstract class SimpleBasePlayer extends BasePlayer {
   }
 
   /**
-   * Throws an {@link IllegalStateException} if the the thread calling this method does not match
-   * the {@link Looper} thread that was specified upon construction of this instance.
+   * Throws an {@link IllegalStateException} if the thread calling this method does not match the
+   * {@link Looper} thread that was specified upon construction of this instance.
    *
    * <p>Subclasses can use this method to verify that their own defined methods are also accessed by
    * the correct thread.
@@ -3675,31 +3669,9 @@ public abstract class SimpleBasePlayer extends BasePlayer {
     }
   }
 
-  /**
-   * Sets whether calling a state-modifying player method when its corresponding {@link
-   * Player.Command} is not present in {@link State#availableCommands} throws an {@link
-   * IllegalStateException} instead of being ignored.
-   *
-   * @param throwWhenCommandUnavailable Whether to throw an {@link IllegalStateException} when a
-   *     required command is unavailable.
-   */
-  protected final void setThrowWhenCommandUnavailable(boolean throwWhenCommandUnavailable) {
-    this.throwWhenCommandUnavailable = throwWhenCommandUnavailable;
-  }
-
   @RequiresNonNull("state")
   private boolean shouldHandleCommand(@Player.Command int commandCode) {
-    if (released) {
-      return false;
-    }
-    if (!state.availableCommands.contains(commandCode)) {
-      if (throwWhenCommandUnavailable) {
-        throw new IllegalStateException(
-            "Command " + commandCode + " is not available in availableCommands");
-      }
-      return false;
-    }
-    return true;
+    return !released && state.availableCommands.contains(commandCode);
   }
 
   @SuppressWarnings("deprecation") // Calling deprecated listener methods.
@@ -3781,7 +3753,10 @@ public abstract class SimpleBasePlayer extends BasePlayer {
           listener ->
               listener.onTrackSelectionParametersChanged(newState.trackSelectionParameters));
     }
-    if (!previousState.currentTracks.equals(newState.currentTracks)) {
+    if (!previousState.currentTracks.equals(newState.currentTracks)
+        || (!newState.currentTracks.isEmpty()
+            && hasPeriodChanged(
+                previousState, newState, mediaItemTransitionReason, window, period))) {
       listeners.queueEvent(
           Player.EVENT_TRACKS_CHANGED,
           listener -> listener.onTracksChanged(newState.currentTracks));
@@ -4225,6 +4200,32 @@ public abstract class SimpleBasePlayer extends BasePlayer {
       return MEDIA_ITEM_TRANSITION_REASON_SEEK;
     }
     return C.INDEX_UNSET;
+  }
+
+  private static boolean hasPeriodChanged(
+      State previousState,
+      State newState,
+      int mediaItemTransitionReason,
+      Timeline.Window window,
+      Timeline.Period period) {
+    if (mediaItemTransitionReason == MEDIA_ITEM_TRANSITION_REASON_REPEAT) {
+      return true;
+    }
+    if (previousState.timeline.isEmpty() || newState.timeline.isEmpty()) {
+      return false;
+    }
+    Object previousPeriodUid =
+        previousState.timeline.getUidOfPeriod(
+            getCurrentPeriodIndexInternal(previousState, window, period));
+    Object newPeriodUid =
+        newState.timeline.getUidOfPeriod(getCurrentPeriodIndexInternal(newState, window, period));
+    if (previousPeriodUid instanceof PlaceholderUid && !(newPeriodUid instanceof PlaceholderUid)) {
+      // An auto-generated placeholder was resolved to a real item.
+      return false;
+    }
+    return !newPeriodUid.equals(previousPeriodUid)
+        || previousState.currentAdGroupIndex != newState.currentAdGroupIndex
+        || previousState.currentAdIndexInAdGroup != newState.currentAdIndexInAdGroup;
   }
 
   private static Size getSurfaceHolderSize(SurfaceHolder surfaceHolder) {

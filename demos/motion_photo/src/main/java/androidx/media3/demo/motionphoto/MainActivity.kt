@@ -32,11 +32,14 @@ import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.demo.motionphoto.layout.MotionPhotoGridScreen
 import androidx.media3.demo.motionphoto.layout.MotionPhotoScreen
+import androidx.media3.demo.motionphoto.viewmodel.MotionPhotoPlayerViewModel
 import androidx.media3.demo.motionphoto.viewmodel.MotionPhotoViewModel
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -87,11 +90,16 @@ private fun MotionPhotoDemo(viewModel: MotionPhotoViewModel, modifier: Modifier 
           },
         )
       }
-      composable(ROUTE_MOTION_PHOTO_PLAYER) {
+      composable(ROUTE_MOTION_PHOTO_PLAYER) { backStackEntry ->
         val selectedItem = viewModel.selectedMediaItem.collectAsStateWithLifecycle().value
         if (selectedItem != null) {
+          val playerViewModel =
+            remember(backStackEntry) {
+              ViewModelProvider(backStackEntry)[MotionPhotoPlayerViewModel::class.java]
+            }
           MotionPhotoScreen(
             mediaItem = selectedItem,
+            playerViewModel = playerViewModel,
             onBackClick = {
               navController.popBackStack(ROUTE_MOTION_PHOTO_PLAYER, inclusive = true)
             },

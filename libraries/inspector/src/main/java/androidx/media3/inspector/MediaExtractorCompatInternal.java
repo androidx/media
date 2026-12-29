@@ -15,6 +15,7 @@
  */
 package androidx.media3.inspector;
 
+import static android.os.Build.VERSION.SDK_INT;
 import static androidx.media3.exoplayer.source.SampleStream.FLAG_OMIT_SAMPLE_DATA;
 import static androidx.media3.exoplayer.source.SampleStream.FLAG_PEEK;
 import static androidx.media3.exoplayer.source.SampleStream.FLAG_REQUIRE_FORMAT;
@@ -30,14 +31,14 @@ import android.content.ContentResolver;
 import android.content.Context;
 import android.content.res.AssetFileDescriptor;
 import android.media.MediaCodec;
+import android.media.MediaCodecInfo.CodecProfileLevel;
 import android.media.MediaDataSource;
 import android.media.MediaExtractor;
 import android.media.MediaFormat;
 import android.media.metrics.LogSessionId;
 import android.net.Uri;
+import android.os.ParcelFileDescriptor;
 import android.os.PersistableBundle;
-import android.system.ErrnoException;
-import android.system.Os;
 import android.util.Pair;
 import android.util.SparseArray;
 import androidx.annotation.RequiresApi;
@@ -49,6 +50,7 @@ import androidx.media3.common.ParserException;
 import androidx.media3.common.util.CodecSpecificDataUtil;
 import androidx.media3.common.util.Log;
 import androidx.media3.common.util.MediaFormatUtil;
+import androidx.media3.common.util.ParsableBitArray;
 import androidx.media3.common.util.UriUtil;
 import androidx.media3.common.util.Util;
 import androidx.media3.container.NalUnitUtil;
@@ -81,6 +83,7 @@ import androidx.media3.extractor.SeekPoint;
 import androidx.media3.extractor.TrackAwareSeekMap;
 import androidx.media3.extractor.TrackOutput;
 import androidx.media3.extractor.mp4.PsshAtomUtil;
+import com.google.common.collect.ImmutableList;
 import java.io.File;
 import java.io.FileDescriptor;
 import java.io.FileNotFoundException;
@@ -92,8 +95,12 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.checkerframework.checker.nullness.qual.EnsuresNonNullIf;
 import org.jspecify.annotations.Nullable;
 
@@ -110,6 +117,10 @@ import org.jspecify.annotations.Nullable;
 
   private static final String TAG = "MediaExtractorCompatInt";
 
+  /** Matches the {@code avc1.PPCCLL} form of an AVC codecs string, capturing {@code CC}. */
+  private static final Pattern AVC_CODECS_PATTERN =
+      Pattern.compile("^avc[12]\\.[0-9a-fA-F]{2}([0-9a-fA-F]{2})[0-9a-fA-F]{2}$");
+
   private final ProgressiveMediaExtractor progressiveMediaExtractor;
   private final DataSource.Factory dataSourceFactory;
   private final PositionHolder positionHolder;
@@ -121,6 +132,7 @@ import org.jspecify.annotations.Nullable;
   private final DecoderInputBuffer sampleHolderWithBufferReplacementDisabled;
   private final Set<Integer> selectedTrackIndices;
   private final TransferListener transferListener;
+  private final AtomicReference<@Nullable ParcelFileDescriptor> duplicatedFileDescriptor;
 
   private boolean hasBeenPrepared;
   private long offsetInCurrentFile;
@@ -129,7 +141,6 @@ import org.jspecify.annotations.Nullable;
   private boolean isCurrentDataSourceNetwork;
   private @Nullable Uri currentUri;
   private @Nullable MediaDataSource currentMediaDataSource;
-  private @Nullable FileDescriptor duplicatedFileDescriptor;
   private @Nullable SeekPoint pendingSeek;
   private boolean hasReachedEndOfInput;
 
@@ -186,6 +197,7 @@ import org.jspecify.annotations.Nullable;
           @Override
           public void onTransferEnd(DataSource source, DataSpec dataSpec, boolean isNetwork) {}
         };
+    duplicatedFileDescriptor = new AtomicReference<>();
   }
 
   /**
@@ -265,15 +277,24 @@ import org.jspecify.annotations.Nullable;
    */
   /* package */ void setDataSource(FileDescriptor fileDescriptor, long offset, long length)
       throws IOException {
+    // Use checkArgument to throw IllegalArgumentException, matching platform MediaExtractor.
+    checkArgument(fileDescriptor != null);
     checkDataSourceNotSet();
+    // Use ParcelFileDescriptor.dup() instead of Os.dup() so unclosed duplicates are closed during
+    // finalization and marked close-on-exec on API 29+ (for apps targeting API 29+).
+    ParcelFileDescriptor parcelFileDescriptor = ParcelFileDescriptor.dup(fileDescriptor);
+    boolean prepared = false;
     try {
-      duplicatedFileDescriptor = Os.dup(fileDescriptor);
-    } catch (ErrnoException e) {
-      throw new IOException("Failed to duplicate FileDescriptor.", e);
+      duplicatedFileDescriptor.set(parcelFileDescriptor);
+      FileDescriptorDataSource fileDescriptorDataSource =
+          new FileDescriptorDataSource(parcelFileDescriptor.getFileDescriptor(), offset, length);
+      prepareDataSource(fileDescriptorDataSource, buildDataSpec(Uri.EMPTY, /* position= */ 0));
+      prepared = true;
+    } finally {
+      if (!prepared) {
+        Util.closeQuietly(duplicatedFileDescriptor.getAndSet(null));
+      }
     }
-    FileDescriptorDataSource fileDescriptorDataSource =
-        new FileDescriptorDataSource(duplicatedFileDescriptor, offset, length);
-    prepareDataSource(fileDescriptorDataSource, buildDataSpec(Uri.EMPTY, /* position= */ 0));
   }
 
   /**
@@ -358,6 +379,8 @@ import org.jspecify.annotations.Nullable;
    *     sniffs the input.
    */
   /* package */ void setDataSource(MediaDataSource mediaDataSource) throws IOException {
+    // Use checkArgument to throw IllegalArgumentException, matching platform MediaExtractor.
+    checkArgument(mediaDataSource != null);
     try {
       checkDataSourceNotSet();
     } catch (IOException e) {
@@ -365,7 +388,6 @@ import org.jspecify.annotations.Nullable;
       Util.closeQuietly(mediaDataSource);
       throw e;
     }
-    checkNotNull(mediaDataSource);
     currentMediaDataSource = mediaDataSource;
     // Platform MediaExtractor treats MediaDataSource as uncached (getCachedDuration returns -1),
     // so mark the adapter as non-network.
@@ -440,34 +462,37 @@ import org.jspecify.annotations.Nullable;
    * on the garbage collector to do this for you at some point in the future.
    */
   /* package */ void release() {
-    for (int i = 0; i < sampleQueues.size(); i++) {
-      sampleQueues.valueAt(i).release();
-    }
-    sampleQueues.clear();
-    tracks.clear();
-    sampleMetadataQueue.release();
-    selectedTrackIndices.clear();
-    formatHolder.clear();
-    sampleHolderWithBufferReplacementDisabled.clear();
-    sampleHolderWithBufferReplacementDisabled.data = null;
-    sampleHolderWithBufferReplacementDisabled.supplementalData = null;
-    progressiveMediaExtractor.release();
-    seekMap = null;
-    pendingSeek = null;
-    httpRequestHeaders = null;
-    closeCurrentDataSourceQuietly();
-    currentDataSource = null;
-    isCurrentDataSourceNetwork = false;
-    currentUri = null;
-    Util.closeQuietly(currentMediaDataSource);
-    currentMediaDataSource = null;
-    if (duplicatedFileDescriptor != null) {
-      try {
-        Os.close(duplicatedFileDescriptor);
-      } catch (ErrnoException e) {
-        Log.e(TAG, "Failed to close duplicated file descriptor.", e);
+    try {
+      for (int i = 0; i < sampleQueues.size(); i++) {
+        sampleQueues.valueAt(i).release();
       }
-      duplicatedFileDescriptor = null;
+      sampleQueues.clear();
+      tracks.clear();
+      sampleMetadataQueue.release();
+      selectedTrackIndices.clear();
+      formatHolder.clear();
+      sampleHolderWithBufferReplacementDisabled.clear();
+      sampleHolderWithBufferReplacementDisabled.data = null;
+      sampleHolderWithBufferReplacementDisabled.supplementalData = null;
+      seekMap = null;
+      pendingSeek = null;
+      httpRequestHeaders = null;
+      progressiveMediaExtractor.release();
+    } finally {
+      try {
+        closeCurrentDataSourceQuietly();
+      } finally {
+        currentDataSource = null;
+        isCurrentDataSourceNetwork = false;
+        currentUri = null;
+        try {
+          @Nullable MediaDataSource mediaDataSource = currentMediaDataSource;
+          currentMediaDataSource = null;
+          Util.closeQuietly(mediaDataSource);
+        } finally {
+          Util.closeQuietly(duplicatedFileDescriptor.getAndSet(null));
+        }
+      }
     }
   }
 
@@ -1129,7 +1154,8 @@ import org.jspecify.annotations.Nullable;
         // MediaFormat.removeKey requires API 29, so prevent the key from being set instead.
         format = format.buildUpon().setFrameRate(Format.NO_VALUE).build();
       }
-      MediaFormat mediaFormatResult = MediaFormatUtil.createMediaFormatFromFormat(format);
+      MediaFormat mediaFormatResult =
+          MediaFormatUtil.createMediaFormatFromFormat(stripMpeghNonCsdInitializationData(format));
       if (frameRate > 0) {
         mediaFormatResult.setInteger(MediaFormat.KEY_FRAME_RATE, frameRate);
       }
@@ -1141,8 +1167,18 @@ import org.jspecify.annotations.Nullable;
       }
       Pair<Integer, Integer> profileAndLevel =
           CodecSpecificDataUtil.getCodecProfileAndLevel(format);
+      if (profileAndLevel == null && Objects.equals(format.sampleMimeType, MimeTypes.VIDEO_MP4V)) {
+        profileAndLevel = getMpeg4VideoProfileAndLevel(format);
+      }
       if (profileAndLevel != null) {
-        mediaFormatResult.setInteger(MediaFormat.KEY_PROFILE, profileAndLevel.first);
+        int profile = profileAndLevel.first;
+        // Platform MediaExtractor reports the constrained AVC profiles from API 27.
+        if (SDK_INT >= 27
+            && Objects.equals(format.sampleMimeType, MimeTypes.VIDEO_H264)
+            && format.codecs != null) {
+          profile = getConstrainedAvcProfile(format.codecs, profile);
+        }
+        mediaFormatResult.setInteger(MediaFormat.KEY_PROFILE, profile);
         if (profileAndLevel.second > 0) {
           mediaFormatResult.setInteger(MediaFormat.KEY_LEVEL, profileAndLevel.second);
         }
@@ -1150,6 +1186,7 @@ import org.jspecify.annotations.Nullable;
           mediaFormatResult.setInteger(MediaFormat.KEY_AAC_PROFILE, profileAndLevel.first);
         }
       }
+      maybePopulateMpeghKeys(format, mediaFormatResult);
       return mediaFormatResult;
     }
 
@@ -1186,6 +1223,273 @@ import org.jspecify.annotations.Nullable;
         default:
           return null;
       }
+    }
+
+    /**
+     * Returns the profile and level that platform {@code MediaExtractor} reports for an MPEG-4
+     * video track, or {@code null} if they are unknown.
+     */
+    private static @Nullable Pair<Integer, Integer> getMpeg4VideoProfileAndLevel(Format format) {
+      if (format.initializationData.isEmpty()) {
+        return null;
+      }
+      byte[] config = format.initializationData.get(0);
+      // The visual object sequence start code is followed by profile_and_level_indication.
+      for (int i = 0; i <= config.length - 5; i++) {
+        if (config[i] == 0
+            && config[i + 1] == 0
+            && config[i + 2] == 1
+            && config[i + 3] == (byte) 0xB0) {
+          return getMpeg4VideoProfileAndLevel(config[i + 4] & 0xFF);
+        }
+      }
+      return null;
+    }
+
+    private static @Nullable Pair<Integer, Integer> getMpeg4VideoProfileAndLevel(
+        int profileAndLevelIndication) {
+      switch (profileAndLevelIndication) {
+        case 0x01:
+          return Pair.create(CodecProfileLevel.MPEG4ProfileSimple, CodecProfileLevel.MPEG4Level1);
+        case 0x02:
+          return Pair.create(CodecProfileLevel.MPEG4ProfileSimple, CodecProfileLevel.MPEG4Level2);
+        case 0x03:
+          return Pair.create(CodecProfileLevel.MPEG4ProfileSimple, CodecProfileLevel.MPEG4Level3);
+        case 0x04:
+          return Pair.create(CodecProfileLevel.MPEG4ProfileSimple, CodecProfileLevel.MPEG4Level4a);
+        case 0x05:
+          return Pair.create(CodecProfileLevel.MPEG4ProfileSimple, CodecProfileLevel.MPEG4Level5);
+        case 0x06:
+          return Pair.create(CodecProfileLevel.MPEG4ProfileSimple, CodecProfileLevel.MPEG4Level6);
+        case 0x08:
+          return Pair.create(CodecProfileLevel.MPEG4ProfileSimple, CodecProfileLevel.MPEG4Level0);
+        case 0x09:
+          return Pair.create(CodecProfileLevel.MPEG4ProfileSimple, CodecProfileLevel.MPEG4Level0b);
+        case 0x10:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileSimpleScalable, CodecProfileLevel.MPEG4Level0);
+        case 0x11:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileSimpleScalable, CodecProfileLevel.MPEG4Level1);
+        case 0x12:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileSimpleScalable, CodecProfileLevel.MPEG4Level2);
+        case 0x21:
+          return Pair.create(CodecProfileLevel.MPEG4ProfileCore, CodecProfileLevel.MPEG4Level1);
+        case 0x22:
+          return Pair.create(CodecProfileLevel.MPEG4ProfileCore, CodecProfileLevel.MPEG4Level2);
+        case 0x32:
+          return Pair.create(CodecProfileLevel.MPEG4ProfileMain, CodecProfileLevel.MPEG4Level2);
+        case 0x33:
+          return Pair.create(CodecProfileLevel.MPEG4ProfileMain, CodecProfileLevel.MPEG4Level3);
+        case 0x34:
+          return Pair.create(CodecProfileLevel.MPEG4ProfileMain, CodecProfileLevel.MPEG4Level4);
+        case 0x51:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileScalableTexture, CodecProfileLevel.MPEG4Level1);
+        case 0x61:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileSimpleFace, CodecProfileLevel.MPEG4Level1);
+        case 0x62:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileSimpleFace, CodecProfileLevel.MPEG4Level2);
+        case 0x63:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileSimpleFBA, CodecProfileLevel.MPEG4Level1);
+        case 0x64:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileSimpleFBA, CodecProfileLevel.MPEG4Level2);
+        case 0x71:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileBasicAnimated, CodecProfileLevel.MPEG4Level1);
+        case 0x72:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileBasicAnimated, CodecProfileLevel.MPEG4Level2);
+        case 0x81:
+          return Pair.create(CodecProfileLevel.MPEG4ProfileHybrid, CodecProfileLevel.MPEG4Level1);
+        case 0x82:
+          return Pair.create(CodecProfileLevel.MPEG4ProfileHybrid, CodecProfileLevel.MPEG4Level2);
+        case 0x91:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileAdvancedRealTime, CodecProfileLevel.MPEG4Level1);
+        case 0x92:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileAdvancedRealTime, CodecProfileLevel.MPEG4Level2);
+        case 0x93:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileAdvancedRealTime, CodecProfileLevel.MPEG4Level3);
+        case 0x94:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileAdvancedRealTime, CodecProfileLevel.MPEG4Level4);
+        case 0xA1:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileCoreScalable, CodecProfileLevel.MPEG4Level1);
+        case 0xA2:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileCoreScalable, CodecProfileLevel.MPEG4Level2);
+        case 0xA3:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileCoreScalable, CodecProfileLevel.MPEG4Level3);
+        case 0xB1:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileAdvancedCoding, CodecProfileLevel.MPEG4Level1);
+        case 0xB2:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileAdvancedCoding, CodecProfileLevel.MPEG4Level2);
+        case 0xB3:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileAdvancedCoding, CodecProfileLevel.MPEG4Level3);
+        case 0xB4:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileAdvancedCoding, CodecProfileLevel.MPEG4Level4);
+        case 0xC1:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileAdvancedCore, CodecProfileLevel.MPEG4Level1);
+        case 0xC2:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileAdvancedCore, CodecProfileLevel.MPEG4Level2);
+        case 0xD1:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileAdvancedScalable, CodecProfileLevel.MPEG4Level1);
+        case 0xD2:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileAdvancedScalable, CodecProfileLevel.MPEG4Level2);
+        case 0xD3:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileAdvancedScalable, CodecProfileLevel.MPEG4Level3);
+        case 0xF0:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileAdvancedSimple, CodecProfileLevel.MPEG4Level0);
+        case 0xF1:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileAdvancedSimple, CodecProfileLevel.MPEG4Level1);
+        case 0xF2:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileAdvancedSimple, CodecProfileLevel.MPEG4Level2);
+        case 0xF3:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileAdvancedSimple, CodecProfileLevel.MPEG4Level3);
+        case 0xF4:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileAdvancedSimple, CodecProfileLevel.MPEG4Level4);
+        case 0xF5:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileAdvancedSimple, CodecProfileLevel.MPEG4Level5);
+        case 0xF7:
+          return Pair.create(
+              CodecProfileLevel.MPEG4ProfileAdvancedSimple, CodecProfileLevel.MPEG4Level3b);
+        default:
+          return null;
+      }
+    }
+
+    private static boolean isMpeghFormat(Format format) {
+      return Objects.equals(format.sampleMimeType, MimeTypes.AUDIO_MPEGH_MHA1)
+          || Objects.equals(format.sampleMimeType, MimeTypes.AUDIO_MPEGH_MHM1);
+    }
+
+    private static Format stripMpeghNonCsdInitializationData(Format format) {
+      if (!isMpeghFormat(format) || format.initializationData.isEmpty()) {
+        return format;
+      }
+      // Keep non-empty mpegh3daConfig (index 0) as csd-0; compatible sets (index 1) aren't CSD.
+      byte[] mpeghConfig = format.initializationData.get(0);
+      if (format.initializationData.size() == 1 && mpeghConfig.length > 0) {
+        return format;
+      }
+      return format
+          .buildUpon()
+          .setInitializationData(
+              mpeghConfig.length > 0 ? ImmutableList.of(mpeghConfig) : ImmutableList.of())
+          .build();
+    }
+
+    @SuppressWarnings("InlinedApi") // For MediaFormat.KEY_MPEGH_*
+    private static void maybePopulateMpeghKeys(Format format, MediaFormat mediaFormatResult) {
+      if (!isMpeghFormat(format)) {
+        return;
+      }
+      int profileLevelIndication = parseMpeghProfileLevelFromCodecs(format.codecs);
+      MediaFormatUtil.maybeSetInteger(
+          mediaFormatResult,
+          MediaFormat.KEY_MPEGH_PROFILE_LEVEL_INDICATION,
+          profileLevelIndication);
+      if (format.initializationData.size() > 1) {
+        byte[] compatibleSets = format.initializationData.get(1);
+        if (compatibleSets.length > 0) {
+          mediaFormatResult.setByteBuffer(
+              MediaFormat.KEY_MPEGH_COMPATIBLE_SETS, ByteBuffer.wrap(compatibleSets));
+        }
+      }
+      if (format.initializationData.isEmpty()) {
+        return;
+      }
+      ParsableBitArray bitArray = new ParsableBitArray(format.initializationData.get(0));
+      // See ISO/IEC 23008-3, Table 15 (mpegh3daConfig) and Table 18 (SpeakerConfig3d).
+      if (bitArray.bitsLeft() < 13) {
+        return;
+      }
+      int configProfileLevelIndication = bitArray.readBits(8);
+      int samplingFrequencyIndex = bitArray.readBits(5);
+      int remainingHeaderBits = (samplingFrequencyIndex == 0x1F ? 24 : 0) + 5;
+      if (bitArray.bitsLeft() < remainingHeaderBits + 2) {
+        return;
+      }
+      // Skip usacSamplingFrequency (if present), coreSbrFrameLengthIndex (3), cfg_reserved (1),
+      // and receiverDelayCompensation (1).
+      bitArray.skipBits(remainingHeaderBits);
+      int speakerLayoutType = bitArray.readBits(2);
+      // Ignore truncated configs rather than emitting partial keys.
+      if (speakerLayoutType == 0 && bitArray.bitsLeft() < 6) {
+        return;
+      }
+      if (profileLevelIndication == Format.NO_VALUE) {
+        mediaFormatResult.setInteger(
+            MediaFormat.KEY_MPEGH_PROFILE_LEVEL_INDICATION, configProfileLevelIndication);
+      }
+      // Only CICP layouts (speakerLayoutType == 0) carry the layout index in mpegh3daConfig
+      // (unlike platform MediaExtractor, which reads mhaC's referenceChannelLayout byte directly).
+      if (speakerLayoutType == 0) {
+        mediaFormatResult.setInteger(
+            MediaFormat.KEY_MPEGH_REFERENCE_CHANNEL_LAYOUT, bitArray.readBits(6));
+      }
+    }
+
+    private static int parseMpeghProfileLevelFromCodecs(@Nullable String codecs) {
+      // Expected format: "mha1.XX" or "mhm1.XX" (two hex digits for profile-level indication).
+      if (codecs == null
+          || codecs.length() != 7
+          || (!codecs.startsWith("mha1.") && !codecs.startsWith("mhm1."))) {
+        return Format.NO_VALUE;
+      }
+      int highNibble = Character.digit(codecs.charAt(5), /* radix= */ 16);
+      int lowNibble = Character.digit(codecs.charAt(6), /* radix= */ 16);
+      if (highNibble < 0 || lowNibble < 0) {
+        return Format.NO_VALUE;
+      }
+      return (highNibble << 4) | lowNibble;
+    }
+
+    /**
+     * Returns the constrained AVC profile if signaled by the constraint flags in {@code codecs}, or
+     * {@code profile} otherwise.
+     */
+    @RequiresApi(27)
+    private static int getConstrainedAvcProfile(String codecs, int profile) {
+      Matcher matcher = AVC_CODECS_PATTERN.matcher(codecs);
+      if (!matcher.matches()) {
+        return profile;
+      }
+      int constraintFlags = Integer.parseInt(checkNotNull(matcher.group(1)), 16);
+      // Constrained Baseline sets constraint_set1_flag, and Constrained High sets
+      // constraint_set4_flag and constraint_set5_flag.
+      if (profile == CodecProfileLevel.AVCProfileBaseline && (constraintFlags & 0x40) != 0) {
+        return CodecProfileLevel.AVCProfileConstrainedBaseline;
+      }
+      if (profile == CodecProfileLevel.AVCProfileHigh && (constraintFlags & 0x0C) == 0x0C) {
+        return CodecProfileLevel.AVCProfileConstrainedHigh;
+      }
+      return profile;
     }
 
     private Format getFormat(

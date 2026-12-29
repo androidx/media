@@ -1046,6 +1046,13 @@ import org.jspecify.annotations.Nullable;
       if (inputSurface != null) {
         inputSurface.release();
       }
+      if (DefaultDecoderFactory.shouldDisableExynosSbwc(codecInfo.name)) {
+        // Disable SBWC (Samsung Bandwidth Compression) so Exynos C2 decoders output uncompressed
+        // NV12/P010 HardwareBuffers that the GPU can sample directly without blocking on format
+        // conversion.
+        configuration.mediaFormat.setInteger(
+            DefaultDecoderFactory.KEY_EXYNOS_COMPRESSED_COLOR_FORMAT, 0);
+      }
       inputSurface = checkNotNull(sequenceFrameReader).createInputSurface();
       return MediaCodecAdapter.Configuration.createForVideoDecoding(
           codecInfo, configuration.mediaFormat, format, inputSurface.getSurface(), crypto);

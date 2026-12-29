@@ -71,6 +71,7 @@ import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.util.Objects;
 import java.util.concurrent.Executor;
+import java.util.function.Consumer;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 import org.jspecify.annotations.Nullable;
 
@@ -101,6 +102,9 @@ import org.jspecify.annotations.Nullable;
  *       underlying audio track.
  *   <li>Message with type {@link #MSG_SET_AUDIO_OUTPUT_PROVIDER} to set the audio output provider.
  *       The message payload must be an {@link AudioOutputProvider} instance.
+ *   <li>Message with type {@link #MSG_QUERY_HAS_AUDIBLE_AUDIO_OUTPUT} to query whether this
+ *       renderer outputs audible local audio. The message payload must be a {@code
+ *       Consumer<Boolean>}.
  * </ul>
  */
 @SuppressWarnings("nullness") // TODO: b/78934030 - Add missing nullness checks to this class.
@@ -160,6 +164,7 @@ public abstract class DecoderAudioRenderer<
   private int encoderPadding;
 
   private boolean firstStreamSampleRead;
+  private boolean hasQueuedBufferSinceStreamChangeOrReset;
 
   private @Nullable T decoder;
 
@@ -621,6 +626,7 @@ public abstract class DecoderAudioRenderer<
         inputBuffer.format = inputFormat;
         decoder.queueInputBuffer(inputBuffer);
         decoderReceivedBuffers = true;
+        hasQueuedBufferSinceStreamChangeOrReset = true;
         decoderCounters.queuedInputBufferCount++;
         inputBuffer = null;
         return true;
@@ -735,6 +741,7 @@ public abstract class DecoderAudioRenderer<
     allowPositionDiscontinuity = true;
     inputStreamEnded = false;
     outputStreamEnded = false;
+    hasQueuedBufferSinceStreamChangeOrReset = false;
     if (decoder != null) {
       flushDecoder();
     }
@@ -773,6 +780,32 @@ public abstract class DecoderAudioRenderer<
     }
   }
 
+  /** Returns the current decoder, or null if no decoder is currently initialized. */
+  protected final @Nullable T getDecoder() {
+    return decoder;
+  }
+
+  /**
+   * Returns whether any non-end-of-stream input buffers have been queued to the current decoder
+   * since it was created or last flushed.
+   */
+  protected final boolean hasDecoderReceivedBuffers() {
+    return decoderReceivedBuffers;
+  }
+
+  /**
+   * Returns whether any non-end-of-stream input buffer has been queued to a decoder since the last
+   * {@link #onStreamChanged} or {@link #onPositionReset}.
+   *
+   * <p>Unlike {@link #hasDecoderReceivedBuffers()}, this is not reset when the decoder is released
+   * for an in-stream format change. Both {@link #onStreamChanged} and {@link #onPositionReset}
+   * reset it to {@code false}, so subclasses that need the value for the previous stream must read
+   * it before calling {@code super.onStreamChanged}.
+   */
+  protected final boolean hasQueuedBufferSinceStreamChangeOrReset() {
+    return hasQueuedBufferSinceStreamChangeOrReset;
+  }
+
   @Override
   protected void onStreamChanged(
       Format[] formats,
@@ -782,6 +815,7 @@ public abstract class DecoderAudioRenderer<
       throws ExoPlaybackException {
     super.onStreamChanged(formats, startPositionUs, offsetUs, mediaPeriodId);
     firstStreamSampleRead = false;
+    hasQueuedBufferSinceStreamChangeOrReset = false;
     if (outputStreamOffsetUs == C.TIME_UNSET) {
       setOutputStreamOffsetUs(offsetUs);
     } else {
@@ -826,6 +860,11 @@ public abstract class DecoderAudioRenderer<
         break;
       case MSG_SET_AUDIO_OUTPUT_PROVIDER:
         audioSink.setAudioOutputProvider((AudioOutputProvider) checkNotNull(message));
+        break;
+      case MSG_QUERY_HAS_AUDIBLE_AUDIO_OUTPUT:
+        @SuppressWarnings("unchecked") // Payload is always a Consumer<Boolean>.
+        Consumer<Boolean> hasAudibleOutputConsumer = (Consumer<Boolean>) checkNotNull(message);
+        hasAudibleOutputConsumer.accept(audioSink.hasAudibleOutput());
         break;
       case MSG_SET_WAKEUP_LISTENER:
         wakeupListener = (Renderer.WakeupListener) message;

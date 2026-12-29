@@ -423,18 +423,12 @@ public final class SubtitleView extends FrameLayout {
     }
     List<Cue> strippedCues = new ArrayList<>(cues.size());
     for (int i = 0; i < cues.size(); i++) {
-      strippedCues.add(removeEmbeddedStyling(cues.get(i)));
+      Cue cue = cues.get(i);
+      strippedCues.add(
+          applyEmbeddedStyles
+              ? CueUtil.removeEmbeddedFontSizes(cue)
+              : CueUtil.removeEmbeddedStyling(cue));
     }
     return strippedCues;
-  }
-
-  private Cue removeEmbeddedStyling(Cue cue) {
-    Cue.Builder strippedCue = cue.buildUpon();
-    if (!applyEmbeddedStyles) {
-      SubtitleViewUtils.removeAllEmbeddedStyling(strippedCue);
-    } else if (!applyEmbeddedFontSizes) {
-      SubtitleViewUtils.removeEmbeddedFontSizes(strippedCue);
-    }
-    return strippedCue.build();
   }
 }

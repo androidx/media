@@ -25,6 +25,7 @@ import com.google.common.io.BaseEncoding;
 import com.google.common.primitives.Bytes;
 import com.google.common.primitives.UnsignedBytes;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
+import com.google.errorprone.annotations.Immutable;
 import java.util.Arrays;
 import java.util.Collection;
 import org.jspecify.annotations.Nullable;
@@ -35,6 +36,7 @@ import org.jspecify.annotations.Nullable;
  * <p>This avoids the boxing/un-boxing costs of {@code ImmutableList<Byte>} and offers more
  * ergonomic integration with APIs that expect a {@code byte[]}.
  */
+@Immutable
 @UnstableApi
 public final class ImmutableByteArray {
 
@@ -156,7 +158,10 @@ public final class ImmutableByteArray {
 
   private static final ImmutableByteArray EMPTY = new ImmutableByteArray(Util.EMPTY_BYTE_ARRAY);
 
+  // Backing array is defensively copied and never mutated or exposed.
+  @SuppressWarnings("Immutable")
   private final byte[] array;
+
   private final int start;
   private final int end;
 

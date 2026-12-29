@@ -447,6 +447,34 @@ public final class HlsContentSteeringTrackerTest {
   }
 
   @Test
+  public void start_unsetBitrateEstimate_omitsThroughputQueryParam() {
+    String steeringManifest =
+        "{\"VERSION\": 1, \"PATHWAY-PRIORITY\": [\"CDN-C\", \"CDN-B\", \"CDN-A\"]}";
+    FakeDataSource fakeDataSource =
+        new FakeDataSource(
+            new FakeDataSet()
+                .newDefaultData()
+                .appendReadData(getBytes(steeringManifest))
+                .endData());
+    when(mockBandwidthMeter.getBitrateEstimate()).thenReturn((long) C.RATE_UNSET_INT);
+    AtomicReference<TimeoutException> timeoutExceptionRef = new AtomicReference<>();
+
+    contentSteeringTracker =
+        runContentSteeringTracker(
+            fakeDataSource,
+            /* initialPathwayId= */ "CDN-A",
+            mockContentSteeringTrackerCallback,
+            SystemClock.DEFAULT,
+            /* awaitedCurrentPathwayUpdateCount= */ 2,
+            timeoutExceptionRef);
+
+    assertThat(timeoutExceptionRef.get()).isNull();
+    DataSpec[] openedDataSpecs = fakeDataSource.getAndClearOpenedDataSpecs();
+    assertThat(openedDataSpecs).hasLength(1);
+    assertThat(openedDataSpecs[0].uri).isEqualTo(Uri.parse("https://steering?_HLS_pathway=CDN-A"));
+  }
+
+  @Test
   public void start_steeringManifestLoadCanceledWhenNoPriorityListAvailable_stopsTracker() {
     FakeDataSet fakeDataSet =
         new FakeDataSet()

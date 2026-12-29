@@ -77,6 +77,7 @@ import androidx.media3.exoplayer.source.TrackGroupArray;
 import androidx.media3.exoplayer.source.preload.DefaultPreloadManager.SimpleRankingDataComparator;
 import androidx.media3.exoplayer.trackselection.ExoTrackSelection;
 import androidx.media3.exoplayer.upstream.Allocator;
+import androidx.media3.exoplayer.upstream.BandwidthMeter;
 import androidx.media3.exoplayer.upstream.DefaultAllocator;
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter;
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy;
@@ -215,6 +216,14 @@ public class DefaultPreloadManagerTest {
       shadowOf(preloadThread.getLooper()).idle();
       preloadThread.quit();
     }
+  }
+
+  @Test
+  public void builder_setBandwidthMeterNoOp_builds() {
+    preloadManager =
+        new DefaultPreloadManager.Builder(context, mockTargetPreloadStatusControl)
+            .setBandwidthMeter(BandwidthMeter.NO_OP)
+            .build();
   }
 
   @Test
@@ -1317,6 +1326,100 @@ public class DefaultPreloadManagerTest {
     // sources got cleared are the ones for mediaItem1 and mediaItem0 due to their decreased
     // priorities.
     assertThat(releasedPreloadingPeriodMediaIds).containsExactly("mediaId1", "mediaId0");
+  }
+
+  @Test
+  public void invalidate_downgradeToTracksSelected_clearsLoadedPeriodWhenFlagEnabled(
+      @TestParameter boolean clearPreloadPeriodOnDowngradeEnabled) throws Exception {
+    if (clearPreloadPeriodOnDowngradeEnabled) {
+      Flags.enableFlag(Flags.FLAG_CLEAR_PRELOAD_PERIOD_ON_DOWNGRADE);
+    } else {
+      Flags.disableFlag(Flags.FLAG_CLEAR_PRELOAD_PERIOD_ON_DOWNGRADE);
+    }
+    AtomicReference<DefaultPreloadManager.PreloadStatus> targetStatus =
+        new AtomicReference<>(
+            DefaultPreloadManager.PreloadStatus.specifiedRangeLoaded(/* durationMs= */ 100L));
+    AtomicInteger releasedPeriodCount = new AtomicInteger();
+    MediaItem mediaItem =
+        new MediaItem.Builder()
+            .setMediaId("mediaId0")
+            .setUri("http://exoplayer.dev/video0")
+            .build();
+    FakeTimeline.TimelineWindowDefinition timelineWindowDefinition =
+        new FakeTimeline.TimelineWindowDefinition.Builder().setMediaItem(mediaItem).build();
+    FakeMediaSource mediaSource =
+        new FakeMediaSource(new FakeTimeline(timelineWindowDefinition)) {
+          @Override
+          public void releasePeriod(MediaPeriod mediaPeriod) {
+            super.releasePeriod(mediaPeriod);
+            releasedPeriodCount.incrementAndGet();
+          }
+        };
+    preloadManager =
+        new DefaultPreloadManager.Builder(context, rankingData -> targetStatus.get())
+            .setRenderersFactory(renderersFactory)
+            .setPreloadLooper(preloadThread.getLooper())
+            .build();
+    TestPreloadManagerListener preloadManagerListener = new TestPreloadManagerListener();
+    preloadManager.addListener(preloadManagerListener);
+    preloadManager.add(mediaSource, /* rankingData= */ 0);
+    preloadManager.invalidate();
+    shadowOf(preloadThread.getLooper()).idle();
+    runMainLooperUntil(() -> preloadManagerListener.onCompletedMediaItemRecords.size() == 1);
+    preloadManagerListener.onCompletedMediaItemRecords.clear();
+
+    targetStatus.set(DefaultPreloadManager.PreloadStatus.PRELOAD_STATUS_TRACKS_SELECTED);
+    preloadManager.invalidate();
+    shadowOf(preloadThread.getLooper()).idle();
+    runMainLooperUntil(() -> preloadManagerListener.onCompletedMediaItemRecords.size() == 1);
+
+    assertThat(releasedPeriodCount.get()).isEqualTo(clearPreloadPeriodOnDowngradeEnabled ? 1 : 0);
+    assertThat(mediaSource.getCreatedMediaPeriods())
+        .hasSize(clearPreloadPeriodOnDowngradeEnabled ? 2 : 1);
+    assertThat(preloadManagerListener.onCompletedMediaItemRecords).containsExactly(mediaItem);
+  }
+
+  @Test
+  public void invalidate_alreadyAtTracksSelected_preservesPreparedPeriod() throws Exception {
+    Flags.enableFlag(Flags.FLAG_CLEAR_PRELOAD_PERIOD_ON_DOWNGRADE);
+    AtomicInteger releasedPeriodCount = new AtomicInteger();
+    MediaItem mediaItem =
+        new MediaItem.Builder()
+            .setMediaId("mediaId0")
+            .setUri("http://exoplayer.dev/video0")
+            .build();
+    FakeTimeline.TimelineWindowDefinition timelineWindowDefinition =
+        new FakeTimeline.TimelineWindowDefinition.Builder().setMediaItem(mediaItem).build();
+    FakeMediaSource mediaSource =
+        new FakeMediaSource(new FakeTimeline(timelineWindowDefinition)) {
+          @Override
+          public void releasePeriod(MediaPeriod mediaPeriod) {
+            super.releasePeriod(mediaPeriod);
+            releasedPeriodCount.incrementAndGet();
+          }
+        };
+    preloadManager =
+        new DefaultPreloadManager.Builder(
+                context,
+                rankingData -> DefaultPreloadManager.PreloadStatus.PRELOAD_STATUS_TRACKS_SELECTED)
+            .setRenderersFactory(renderersFactory)
+            .setPreloadLooper(preloadThread.getLooper())
+            .build();
+    TestPreloadManagerListener preloadManagerListener = new TestPreloadManagerListener();
+    preloadManager.addListener(preloadManagerListener);
+    preloadManager.add(mediaSource, /* rankingData= */ 0);
+    preloadManager.invalidate();
+    shadowOf(preloadThread.getLooper()).idle();
+    runMainLooperUntil(() -> preloadManagerListener.onCompletedMediaItemRecords.size() == 1);
+    preloadManagerListener.onCompletedMediaItemRecords.clear();
+
+    preloadManager.invalidate();
+    shadowOf(preloadThread.getLooper()).idle();
+    runMainLooperUntil(() -> preloadManagerListener.onCompletedMediaItemRecords.size() == 1);
+
+    assertThat(releasedPeriodCount.get()).isEqualTo(0);
+    assertThat(mediaSource.getCreatedMediaPeriods()).hasSize(1);
+    assertThat(preloadManagerListener.onCompletedMediaItemRecords).containsExactly(mediaItem);
   }
 
   @Test

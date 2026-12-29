@@ -195,6 +195,76 @@ public final class Av1ObuUtilTest {
   }
 
   @Test
+  public void stripNonHdr10PlusT35Metadata_invalidLeb128Type_skipsAndRewritesNextObu() {
+    // Metadata OBU (0x2A) with size 9 and unterminated 8-byte LEB128 metadata_type, followed by
+    // a valid HAGC metadata OBU.
+    ImmutableByteArray invalidMetadata =
+        ImmutableByteArray.ofUnsigned(
+            0x2a, 0x09, 0x84, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00);
+    ImmutableByteArray input = ImmutableByteArray.concat(invalidMetadata, HAGC_METADATA_OBU);
+    ByteBuffer buffer = ByteBuffer.wrap(input.toArray());
+    int originalPosition = buffer.position();
+    int originalLimit = buffer.limit();
+
+    Av1ObuUtil.stripNonHdr10PlusT35Metadata(buffer);
+
+    assertThat(buffer.position()).isEqualTo(originalPosition);
+    assertThat(buffer.limit()).isEqualTo(originalLimit);
+    ByteBuffer expectedBuffer = ByteBuffer.wrap(input.toArray());
+    expectedBuffer.put(invalidMetadata.length() + 2, (byte) 0x1F);
+    assertThat(buffer).isEqualTo(expectedBuffer);
+  }
+
+  @Test
+  public void extractHagcMetadataAndStripAllT35Metadata_invalidLeb128Type_skipsAndExtractsNext() {
+    // Metadata OBU (0x2A) with size 5 and metadata_type exceeding uint32 ((1L << 32) + 4),
+    // followed by a valid HAGC metadata OBU.
+    ImmutableByteArray invalidMetadata =
+        ImmutableByteArray.ofUnsigned(0x2a, 0x05, 0x84, 0x80, 0x80, 0x80, 0x10);
+    ImmutableByteArray input = ImmutableByteArray.concat(invalidMetadata, HAGC_METADATA_OBU);
+    ByteBuffer buffer = ByteBuffer.wrap(input.toArray());
+    int originalPosition = buffer.position();
+    int originalLimit = buffer.limit();
+
+    byte[] hagcData = Av1ObuUtil.extractHagcMetadataAndStripAllT35Metadata(buffer);
+
+    assertThat(buffer.position()).isEqualTo(originalPosition);
+    assertThat(buffer.limit()).isEqualTo(originalLimit);
+    ByteBuffer expectedBuffer = ByteBuffer.wrap(input.toArray());
+    expectedBuffer.put(invalidMetadata.length() + 2, (byte) 0x1F);
+    assertThat(buffer).isEqualTo(expectedBuffer);
+    assertThat(hagcData)
+        .isEqualTo(HAGC_METADATA_OBU.subArray(8, HAGC_METADATA_OBU.length() - 1).toArray());
+  }
+
+  @Test
+  public void stripNonHdr10PlusT35Metadata_malformedLeb128ObuSize_leavesBufferUnchanged() {
+    ImmutableByteArray malformedSample =
+        ImmutableByteArray.ofUnsigned(0x12, 0x80, 0x80, 0x80, 0x80, 0x10);
+    ByteBuffer buffer = ByteBuffer.wrap(malformedSample.toArray());
+    int originalPosition = buffer.position();
+    int originalLimit = buffer.limit();
+
+    Av1ObuUtil.stripNonHdr10PlusT35Metadata(buffer);
+
+    assertThat(buffer.position()).isEqualTo(originalPosition);
+    assertThat(buffer.limit()).isEqualTo(originalLimit);
+    assertThat(buffer).isEqualTo(ByteBuffer.wrap(malformedSample.toArray()));
+  }
+
+  @Test
+  public void extractHagcMetadataAndStripAllT35Metadata_malformedLeb128ObuSize_returnsNull() {
+    ImmutableByteArray malformedSample =
+        ImmutableByteArray.ofUnsigned(0x12, 0x80, 0x80, 0x80, 0x80, 0x10);
+    ByteBuffer buffer = ByteBuffer.wrap(malformedSample.toArray());
+
+    byte[] hagcData = Av1ObuUtil.extractHagcMetadataAndStripAllT35Metadata(buffer);
+
+    assertThat(hagcData).isNull();
+    assertThat(buffer).isEqualTo(ByteBuffer.wrap(malformedSample.toArray()));
+  }
+
+  @Test
   public void
       extractHagcMetadataAndStripAllT35Metadata_extractsPayloadWithoutHeaderAndTrailingBits() {
     ByteBuffer buffer =

@@ -15,6 +15,7 @@
  */
 package androidx.media3.extractor.mp4;
 
+import static java.lang.Math.min;
 import static java.lang.annotation.ElementType.TYPE_USE;
 
 import androidx.annotation.IntDef;
@@ -70,11 +71,20 @@ public final class SmtaAtomUtil {
 
   /** Parses metadata from a Samsung smta atom. */
   public static @Nullable Metadata parseSmta(ParsableByteArray smta, int limit) {
+    int endPosition = min(limit, smta.limit());
+    if (endPosition < smta.getPosition()
+        || endPosition - smta.getPosition() < Mp4Box.FULL_HEADER_SIZE) {
+      return null;
+    }
     smta.skipBytes(Mp4Box.FULL_HEADER_SIZE);
-    while (smta.getPosition() < limit) {
+    while (endPosition - smta.getPosition() >= Mp4Box.HEADER_SIZE) {
       int atomPosition = smta.getPosition();
       int atomSize = smta.readInt();
       int atomType = smta.readInt();
+      if (atomSize < Mp4Box.HEADER_SIZE
+          || atomSize - Mp4Box.HEADER_SIZE > endPosition - smta.getPosition()) {
+        break;
+      }
       if (atomType == Mp4Box.TYPE_saut) {
         // Size (4), Type (4), Author (4), Recording mode (2), SVC layer count (2).
         if (atomSize < 16) {
@@ -96,7 +106,7 @@ public final class SmtaAtomUtil {
           }
         }
 
-        int captureFrameRate = getCaptureFrameRate(recordingMode, smta, limit);
+        int captureFrameRate = getCaptureFrameRate(recordingMode, smta, endPosition);
         if (captureFrameRate == C.RATE_UNSET_INT) {
           return null;
         }
@@ -126,13 +136,15 @@ public final class SmtaAtomUtil {
       return C.RATE_UNSET_INT;
     }
 
-    if (smta.bytesLeft() < Mp4Box.HEADER_SIZE || smta.getPosition() + Mp4Box.HEADER_SIZE > limit) {
+    if (limit - smta.getPosition() < Mp4Box.HEADER_SIZE) {
       return C.RATE_UNSET_INT;
     }
 
     int atomSize = smta.readInt();
     int atomType = smta.readInt();
-    if (atomSize < 12 || atomType != Mp4Box.TYPE_srfr) {
+    if (atomSize < 12
+        || atomType != Mp4Box.TYPE_srfr
+        || atomSize - Mp4Box.HEADER_SIZE > limit - smta.getPosition()) {
       return C.RATE_UNSET_INT;
     }
     // Capture frame rate is in Q16 format.

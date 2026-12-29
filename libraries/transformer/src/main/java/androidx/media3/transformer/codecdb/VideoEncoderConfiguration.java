@@ -95,6 +95,7 @@ public final class VideoEncoderConfiguration {
         .add("height", format.height)
         .add("frameRate", format.frameRate)
         .add("bitrate", format.averageBitrate)
+        .add("colorInfo", format.colorInfo)
         .add("isFallback", isFallback)
         .toString();
   }

@@ -69,7 +69,10 @@ public final class DefaultImagePlanesFrameTest {
         IllegalArgumentException.class,
         () ->
             new DefaultImagePlanesFrame.Builder(
-                createSamplePlanes(), formatWithoutPixelFormat, directExecutor(), fence -> {}));
+                createSamplePlanes(),
+                formatWithoutPixelFormat,
+                directExecutor(),
+                /* releaseCallback= */ () -> {}));
   }
 
   @Test
@@ -135,7 +138,7 @@ public final class DefaultImagePlanesFrameTest {
                 createSamplePlanes(),
                 SAMPLE_FORMAT,
                 directExecutor(),
-                fence -> callbackCount.incrementAndGet())
+                /* releaseCallback= */ callbackCount::incrementAndGet)
             .build();
     DefaultImagePlanesFrame unusedFrame2 =
         frame1.buildUpon().shouldIncrementReferenceCount().build();
@@ -153,7 +156,7 @@ public final class DefaultImagePlanesFrameTest {
                 createSamplePlanes(),
                 SAMPLE_FORMAT,
                 directExecutor(),
-                fence -> callbackCount.incrementAndGet())
+                /* releaseCallback= */ callbackCount::incrementAndGet)
             .build();
     DefaultImagePlanesFrame frame2 = frame1.buildUpon().shouldIncrementReferenceCount().build();
 
@@ -200,7 +203,7 @@ public final class DefaultImagePlanesFrameTest {
                 createSamplePlanes(),
                 SAMPLE_FORMAT,
                 directExecutor(),
-                fence -> callbackCount.incrementAndGet())
+                /* releaseCallback= */ callbackCount::incrementAndGet)
             .build();
     frame.release(/* releaseFence= */ null);
 

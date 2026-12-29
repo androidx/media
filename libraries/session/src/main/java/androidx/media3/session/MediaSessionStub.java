@@ -1657,8 +1657,13 @@ import org.jspecify.annotations.Nullable;
     if (caller == null) {
       return;
     }
-    dispatchAndQueueSessionTaskWithPlayerCommand(
-        caller,
+    dispatchPlayerCommand(caller, sequenceNumber, this::seekToPreviousMediaItemForControllerInfo);
+  }
+
+  public void seekToPreviousMediaItemForControllerInfo(
+      ControllerInfo controllerInfo, int sequenceNumber) {
+    queueSessionTaskWithPlayerCommand(
+        controllerInfo,
         sequenceNumber,
         COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
         sendSessionResultSuccess(Player::seekToPreviousMediaItem));
@@ -1669,8 +1674,13 @@ import org.jspecify.annotations.Nullable;
     if (caller == null) {
       return;
     }
-    dispatchAndQueueSessionTaskWithPlayerCommand(
-        caller,
+    dispatchPlayerCommand(caller, sequenceNumber, this::seekToNextMediaItemForControllerInfo);
+  }
+
+  public void seekToNextMediaItemForControllerInfo(
+      ControllerInfo controllerInfo, int sequenceNumber) {
+    queueSessionTaskWithPlayerCommand(
+        controllerInfo,
         sequenceNumber,
         COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
         sendSessionResultSuccess(Player::seekToNextMediaItem));

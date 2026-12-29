@@ -119,7 +119,6 @@ public final class Dav1dCodecAdapterTest {
   }
 
   @Test
-  @SuppressWarnings({"ApiWithNumericTimeUnit", "GoodTime-ApiWithNumericTimeUnit"}) // Frame count.
   public void setMaxFrameDelay_withValidDelay_returnsSameFactory(
       @TestParameter({"0", "1", "256"}) int maxFrameDelay) {
     Dav1dCodecAdapter.Factory factory = new Dav1dCodecAdapter.Factory();
@@ -130,7 +129,6 @@ public final class Dav1dCodecAdapterTest {
   }
 
   @Test
-  @SuppressWarnings({"ApiWithNumericTimeUnit", "GoodTime-ApiWithNumericTimeUnit"}) // Frame count.
   public void setMaxFrameDelay_withInvalidDelay_throwsIllegalArgumentException(
       @TestParameter({"-1", "257"}) int maxFrameDelay) {
     Dav1dCodecAdapter.Factory factory = new Dav1dCodecAdapter.Factory();

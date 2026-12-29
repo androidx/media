@@ -327,6 +327,22 @@ public final class SurfaceHolderFrameWriterTest {
 
   @Test
   @Config(sdk = 33)
+  public void getInfo_rgbaFp16PixelFormatOnApi33_returnsFalse() {
+    Format format = DEFAULT_FORMAT.buildUpon().setPixelFormat(HardwareBuffer.RGBA_FP16).build();
+
+    assertThat(frameWriter.getInfo().isSupported(format, /* usage= */ 0L)).isFalse();
+  }
+
+  @Test
+  @Config(sdk = 34)
+  public void getInfo_rgbaFp16PixelFormatOnApi34_returnsTrue() {
+    Format format = DEFAULT_FORMAT.buildUpon().setPixelFormat(HardwareBuffer.RGBA_FP16).build();
+
+    assertThat(frameWriter.getInfo().isSupported(format, /* usage= */ 0L)).isTrue();
+  }
+
+  @Test
+  @Config(sdk = 33)
   public void configure_hdrFormatOnApi33_throwsIllegalArgumentException() {
     Format pqFormat =
         new Format.Builder().setWidth(WIDTH).setHeight(HEIGHT).setColorInfo(PQ_COLOR_INFO).build();
@@ -426,5 +442,66 @@ public final class SurfaceHolderFrameWriterTest {
         SurfaceHolderFrameWriter.create(surfaceHolder, executor, listener, executor)) {
       assertThat(writer).isNotNull();
     }
+  }
+
+  @Test
+  @Config(maxSdk = 32)
+  public void getInfo_p010PixelFormatBelowApi33_returnsFalse() {
+    Format format =
+        new Format.Builder()
+            .setWidth(WIDTH)
+            .setHeight(HEIGHT)
+            .setPixelFormat(HardwareBuffer.YCBCR_P010)
+            .setColorInfo(ColorInfo.SDR_BT709_LIMITED)
+            .build();
+
+    assertThat(frameWriter.getInfo().isSupported(format, /* usage= */ 0L)).isFalse();
+  }
+
+  @Test
+  @Config(minSdk = 33)
+  public void getInfo_p010PixelFormatOnApi33AndAbove_returnsTrue() {
+    Format format =
+        new Format.Builder()
+            .setWidth(WIDTH)
+            .setHeight(HEIGHT)
+            .setPixelFormat(HardwareBuffer.YCBCR_P010)
+            .setColorInfo(ColorInfo.SDR_BT709_LIMITED)
+            .build();
+
+    assertThat(frameWriter.getInfo().isSupported(format, /* usage= */ 0L)).isTrue();
+  }
+
+  @Test
+  @Config(sdk = 33)
+  public void configure_hlgP010OnApi33_throwsIllegalArgumentException() {
+    Format format =
+        new Format.Builder()
+            .setWidth(WIDTH)
+            .setHeight(HEIGHT)
+            .setPixelFormat(HardwareBuffer.YCBCR_P010)
+            .setColorInfo(HLG_COLOR_INFO)
+            .build();
+
+    assertThrows(
+        IllegalArgumentException.class, () -> frameWriter.configure(format, /* usage= */ 0));
+  }
+
+  @Test
+  @Config(minSdk = 33)
+  public void configure_p010PixelFormatOnApi33AndAbove_propagatesPixelFormat() {
+    Format format =
+        new Format.Builder()
+            .setWidth(WIDTH)
+            .setHeight(HEIGHT)
+            .setPixelFormat(HardwareBuffer.YCBCR_P010)
+            .setColorInfo(PQ_COLOR_INFO)
+            .build();
+
+    frameWriter.configure(format, /* usage= */ Frame.USAGE_CPU_WRITE_OFTEN);
+    shadowOf(callbackThread.getLooper()).idle();
+
+    assertThat(surfaceHolder.imageReader).isNotNull();
+    assertThat(surfaceHolder.imageReader.getImageFormat()).isEqualTo(HardwareBuffer.YCBCR_P010);
   }
 }

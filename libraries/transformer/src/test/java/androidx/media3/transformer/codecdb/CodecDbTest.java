@@ -18,6 +18,8 @@ package androidx.media3.transformer.codecdb;
 import static com.google.common.truth.Truth.assertThat;
 
 import android.content.Context;
+import androidx.media3.common.C;
+import androidx.media3.common.ColorInfo;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.transformer.VideoEncoderSettings;
@@ -106,6 +108,49 @@ public class CodecDbTest {
     }
 
     assertThat(databaseForkTime).isEqualTo(CodecDb.DATABASE_FORK_TIME);
+  }
+
+  @Test
+  public void findOptimalConfiguration_hdrOnBundledDatabase_returnsNull() throws Exception {
+    // Set a chipset present in the bundled DB so SDR models load and only HDR matching fails.
+    ShadowBuild.setProduct(CodecDbTestCase.QTI_SM8550.product);
+    ShadowBuild.setSystemOnChipManufacturer(CodecDbTestCase.QTI_SM8550.socManufacturer);
+    ShadowBuild.setSystemOnChipModel(CodecDbTestCase.QTI_SM8550.socModel);
+    CodecDbEncoderDataset dataset =
+        CodecDb.onDevice(ApplicationProvider.getApplicationContext())
+            .forEncoding(constraints -> null);
+    ColorInfo hlg = new ColorInfo.Builder().setColorTransfer(C.COLOR_TRANSFER_HLG).build();
+
+    VideoEncoderConfiguration result =
+        dataset.findOptimalConfiguration(
+            VideoEncoderConstraintsPresets.forEditing(
+                    /* width= */ 1920, /* height= */ 1080, /* frameRate= */ 30.0)
+                .buildUpon()
+                .setColorInfo(hlg)
+                .build());
+
+    assertThat(result).isNull();
+  }
+
+  @Test
+  public void predictQualityFor_hdrOnBundledDatabase_returnsNaN() throws Exception {
+    // Set a chipset present in the bundled DB so SDR models load and only HDR matching fails.
+    ShadowBuild.setProduct(CodecDbTestCase.QTI_SM8550.product);
+    ShadowBuild.setSystemOnChipManufacturer(CodecDbTestCase.QTI_SM8550.socManufacturer);
+    ShadowBuild.setSystemOnChipModel(CodecDbTestCase.QTI_SM8550.socModel);
+    CodecDbEncoderDataset dataset =
+        CodecDb.onDevice(ApplicationProvider.getApplicationContext())
+            .forEncoding(constraints -> null);
+    ColorInfo pq = new ColorInfo.Builder().setColorTransfer(C.COLOR_TRANSFER_ST2084).build();
+    VideoEncoderConfiguration hdrConfig =
+        new VideoEncoderConfiguration(
+            CodecDbTestCase.QTI_SM8550.config.videoEncoderSettings,
+            CodecDbTestCase.QTI_SM8550.config.format.buildUpon().setColorInfo(pq).build(),
+            /* isFallback= */ false);
+
+    double quality = dataset.predictQualityFor(hdrConfig);
+
+    assertThat(quality).isNaN();
   }
 
   enum CodecDbTestCase {

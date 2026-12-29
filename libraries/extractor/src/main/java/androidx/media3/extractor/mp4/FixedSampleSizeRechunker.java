@@ -19,6 +19,7 @@ import static java.lang.Math.max;
 import static java.lang.Math.min;
 
 import androidx.media3.common.C;
+import androidx.media3.common.ParserException;
 import androidx.media3.common.util.Util;
 
 /**
@@ -70,16 +71,13 @@ import androidx.media3.common.util.Util;
       int fixedSampleSize,
       long[] chunkOffsets,
       int[] chunkSampleCounts,
-      long timestampDeltaInTimeUnits) {
+      long timestampDeltaInTimeUnits)
+      throws ParserException {
     // Ensure maxSampleCount is at least 1 when fixedSampleSize exceeds MAX_SAMPLE_SIZE to prevent
     // division by zero in rechunking.
     int maxSampleCount = max(1, MAX_SAMPLE_SIZE / fixedSampleSize);
 
-    // Count the number of new, rechunked buffers.
-    int rechunkedSampleCount = 0;
-    for (int chunkSampleCount : chunkSampleCounts) {
-      rechunkedSampleCount += Util.ceilDivide(chunkSampleCount, maxSampleCount);
-    }
+    int rechunkedSampleCount = getRechunkedSampleCount(chunkSampleCounts, maxSampleCount);
 
     long[] offsets = new long[rechunkedSampleCount];
     int[] sizes = new int[rechunkedSampleCount];
@@ -114,6 +112,20 @@ import androidx.media3.common.util.Util;
     long duration = timestampDeltaInTimeUnits * originalSampleIndex;
 
     return new Results(offsets, sizes, maximumSize, timestamps, flags, duration, totalSize);
+  }
+
+  private static int getRechunkedSampleCount(int[] chunkSampleCounts, int maxSampleCount)
+      throws ParserException {
+    long rechunkedSampleCount = 0;
+    for (int chunkSampleCount : chunkSampleCounts) {
+      rechunkedSampleCount += Util.ceilDivide(chunkSampleCount, maxSampleCount);
+    }
+    if (rechunkedSampleCount > Integer.MAX_VALUE) {
+      throw ParserException.createForMalformedContainer(
+          "Rechunked sample count exceeds Integer.MAX_VALUE: " + rechunkedSampleCount,
+          /* cause= */ null);
+    }
+    return (int) rechunkedSampleCount;
   }
 
   private FixedSampleSizeRechunker() {

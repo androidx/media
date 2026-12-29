@@ -17,11 +17,18 @@ package androidx.media3.datasource;
 
 import androidx.media3.test.utils.HttpDataSourceContractTest;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
+import org.junit.Ignore;
+import org.junit.Test;
 import org.junit.runner.RunWith;
 
 /** {@link HttpDataSource} contract tests for {@link DefaultHttpDataSource}. */
 @RunWith(AndroidJUnit4.class)
 public class DefaultHttpDataSourceContractTest extends HttpDataSourceContractTest {
+
+  @Test
+  @Ignore("DefaultHttpDataSource only supports HTTP/1.1.")
+  @Override
+  public void open_https_negotiatesHttp2() {}
 
   @Override
   protected HttpDataSource.Factory createHttpDataSourceFactory() {

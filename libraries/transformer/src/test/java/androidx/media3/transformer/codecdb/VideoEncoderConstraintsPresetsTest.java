@@ -41,7 +41,6 @@ public class VideoEncoderConstraintsPresetsTest {
             .setKeyFrameIntervalSeconds(1f)
             .setBFramesAllowed(true)
             .setBitrateMode(BITRATE_MODE_VBR)
-            .setBitDepth(8)
             .build();
 
     assertThat(
@@ -60,7 +59,6 @@ public class VideoEncoderConstraintsPresetsTest {
             .setKeyFrameIntervalSeconds(1f)
             .setBFramesAllowed(true)
             .setBitrateMode(BITRATE_MODE_VBR)
-            .setBitDepth(8)
             .build();
 
     assertThat(
@@ -79,7 +77,6 @@ public class VideoEncoderConstraintsPresetsTest {
             .setKeyFrameIntervalSeconds(1f)
             .setBFramesAllowed(true)
             .setBitrateMode(BITRATE_MODE_VBR)
-            .setBitDepth(8)
             .build();
 
     assertThat(
@@ -98,7 +95,6 @@ public class VideoEncoderConstraintsPresetsTest {
             .setKeyFrameIntervalSeconds(1f)
             .setBFramesAllowed(true)
             .setBitrateMode(BITRATE_MODE_VBR)
-            .setBitDepth(8)
             .build();
 
     assertThat(
@@ -117,7 +113,6 @@ public class VideoEncoderConstraintsPresetsTest {
             .setKeyFrameIntervalSeconds(1f)
             .setBFramesAllowed(true)
             .setBitrateMode(BITRATE_MODE_VBR)
-            .setBitDepth(8)
             .build();
 
     assertThat(
@@ -139,7 +134,6 @@ public class VideoEncoderConstraintsPresetsTest {
             .setKeyFrameIntervalSeconds(1f)
             .setBFramesAllowed(false)
             .setBitrateMode(BITRATE_MODE_CBR)
-            .setBitDepth(8)
             .build();
 
     assertThat(
@@ -161,7 +155,6 @@ public class VideoEncoderConstraintsPresetsTest {
             .setKeyFrameIntervalSeconds(1f)
             .setBFramesAllowed(true)
             .setBitrateMode(BITRATE_MODE_CBR)
-            .setBitDepth(8)
             .build();
 
     assertThat(

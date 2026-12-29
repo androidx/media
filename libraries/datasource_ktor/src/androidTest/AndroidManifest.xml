@@ -18,5 +18,5 @@
   <uses-permission android:name="android.permission.INTERNET"/>
 
   <application
-    android:usesCleartextTraffic="true" />
+    android:networkSecurityConfig="@xml/media3_test_network_security_config" />
 </manifest>

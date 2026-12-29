@@ -15,6 +15,7 @@
  */
 package androidx.media3.muxer;
 
+import static androidx.media3.muxer.MuxerUtil.isEmptySample;
 import static androidx.media3.muxer.WebmConstants.MAX_META_SEEK_SIZE;
 import static androidx.media3.muxer.WebmConstants.MKV_UNKNOWN_LENGTH;
 import static androidx.media3.muxer.WebmElements.createCuePointElement;
@@ -105,6 +106,7 @@ import java.util.PriorityQueue;
   // nanoseconds.
   private static final int TIMESTAMP_SCALE = 1_000_000;
   private static final int MAX_CLUSTER_DURATION_US = 2_000_000;
+  private static final int SIMPLE_BLOCK_FLAG_INVISIBLE = 0x08;
 
   private final SeekableMuxerOutput muxerOutput;
   private final boolean sampleCopyEnabled;
@@ -113,6 +115,9 @@ import java.util.PriorityQueue;
   // Store the previous sample presentation time of each track to calculate the duration of the last
   // sample.
   private final SparseArray<Long> prevPresentationTimeOfTrack;
+  private final SparseArray<Long> estimatedTrackEndTimestampUs;
+  // SimpleBlocks written before the end of stream timestamp of their track was known.
+  private final List<DecodeOnlyCandidate> decodeOnlyCandidates;
 
   private boolean isClosed;
   private boolean writtenSegmentHeader;
@@ -120,7 +125,6 @@ import java.util.PriorityQueue;
   private long infoElementStart;
   private long segmentDataStart;
   private long firstSampleTimestampUs;
-  private long lastSampleEndsAtTimestampUs;
 
   /**
    * Creates a new WebmWriter.
@@ -134,8 +138,9 @@ import java.util.PriorityQueue;
     addedTracks = new ArrayList<>();
     cuePoints = new ArrayList<>();
     prevPresentationTimeOfTrack = new SparseArray<>();
+    estimatedTrackEndTimestampUs = new SparseArray<>();
+    decodeOnlyCandidates = new ArrayList<>();
     firstSampleTimestampUs = C.TIME_UNSET;
-    lastSampleEndsAtTimestampUs = C.TIME_UNSET;
   }
 
   /**
@@ -168,6 +173,10 @@ import java.util.PriorityQueue;
   public void writeSampleData(Track track, ByteBuffer byteBuffer, BufferInfo bufferInfo)
       throws IOException {
     checkState(!isClosed, "WebmWriter is closed.");
+    if (isEmptySample(byteBuffer, bufferInfo)) {
+      track.writeSampleData(byteBuffer, bufferInfo);
+      return;
+    }
     if (!writtenSegmentHeader) {
       writeSegmentHeader();
       writtenSegmentHeader = true;
@@ -186,11 +195,12 @@ import java.util.PriorityQueue;
     long previousPresentationTimeUs =
         prevPresentationTimeOfTrack.get(track.id, bufferInfo.presentationTimeUs);
     // Duration of the last sample is assumed to be same as the previous sample duration.
-    lastSampleEndsAtTimestampUs =
-        max(
-            lastSampleEndsAtTimestampUs,
-            bufferInfo.presentationTimeUs
-                + (bufferInfo.presentationTimeUs - previousPresentationTimeUs));
+    long trackEndTimestampUs =
+        bufferInfo.presentationTimeUs
+            + (bufferInfo.presentationTimeUs - previousPresentationTimeUs);
+    estimatedTrackEndTimestampUs.put(
+        track.id,
+        max(estimatedTrackEndTimestampUs.get(track.id, trackEndTimestampUs), trackEndTimestampUs));
     prevPresentationTimeOfTrack.put(track.id, bufferInfo.presentationTimeUs);
   }
 
@@ -253,7 +263,8 @@ import java.util.PriorityQueue;
                 isAudioFrame ? TrackNumber.AUDIO : TrackNumber.VIDEO,
                 polledTrack.pendingSamplesByteBuffer.removeFirst(),
                 polledTrack.pendingSamplesBufferInfo.removeFirst(),
-                isAudioFrame);
+                isAudioFrame,
+                polledTrack);
         frames.add(frame);
         // For video tracks, need to ensure that a key frame is present in the cluster.
         if (!frame.isAudioFrame && (frame.bufferInfo.flags & C.BUFFER_FLAG_KEY_FRAME) > 0) {
@@ -274,22 +285,59 @@ import java.util.PriorityQueue;
     long clusterTimestampTicks = usToSegmentTicks(clusterTimestampUs - firstSampleTimestampUs);
     simpleBlockCluster.add(
         createUnsignedIntElement(MkvEbmlElement.TIMESTAMP, clusterTimestampTicks));
+    long clusterChildrenSize = simpleBlockCluster.get(0).remaining();
+    // Candidates whose position is relative to the start of the cluster children.
+    List<DecodeOnlyCandidate> pendingDecodeOnlyCandidates = new ArrayList<>();
 
     while (!frames.isEmpty()) {
       WebmFrame frame = checkNotNull(frames.poll());
-      simpleBlockCluster.add(
+      long trackEndOfStreamTimestampUs = frame.track.endOfStreamTimestampUs;
+      boolean isDecodeOnly =
+          frame.bufferInfo.presentationTimeUs < 0
+              || (trackEndOfStreamTimestampUs != C.TIME_UNSET
+                  && frame.bufferInfo.presentationTimeUs >= trackEndOfStreamTimestampUs);
+      int frameDataSize = frame.data.remaining();
+      ByteBuffer simpleBlock =
           createSimpleBlockElement(
               frame.trackNumber,
               // SimpleBlock timestamp is relative to the cluster timestamp.
               usToSegmentTicks(frame.bufferInfo.presentationTimeUs - clusterTimestampUs),
               (frame.bufferInfo.flags & C.BUFFER_FLAG_KEY_FRAME) > 0,
-              frame.data));
+              isDecodeOnly,
+              frame.data);
+      if (!isDecodeOnly && trackEndOfStreamTimestampUs == C.TIME_UNSET) {
+        // The end of stream timestamp of the track is not known yet, so the frame might still need
+        // to be marked as decode-only once it is known. The flags byte immediately precedes the
+        // frame data, and its absolute position is resolved once the cluster is written.
+        int flagsOffsetInSimpleBlock = simpleBlock.remaining() - frameDataSize - 1;
+        pendingDecodeOnlyCandidates.add(
+            new DecodeOnlyCandidate(
+                frame.track,
+                frame.bufferInfo.presentationTimeUs,
+                /* position= */ clusterChildrenSize + flagsOffsetInSimpleBlock,
+                simpleBlock.get(simpleBlock.position() + flagsOffsetInSimpleBlock)));
+      }
+      clusterChildrenSize += simpleBlock.remaining();
+      simpleBlockCluster.add(simpleBlock);
     }
 
     // The offset of the current cluster in the segment data. This is used to calculate the
     // cluster position in the Cues element.
-    long currentClusterOffset = muxerOutput.getPosition() - segmentDataStart;
-    muxerOutput.write(wrapIntoElement(MkvEbmlElement.CLUSTER, simpleBlockCluster));
+    long clusterStartPosition = muxerOutput.getPosition();
+    long currentClusterOffset = clusterStartPosition - segmentDataStart;
+    ByteBuffer clusterElement = wrapIntoElement(MkvEbmlElement.CLUSTER, simpleBlockCluster);
+    long clusterChildrenStartPosition =
+        clusterStartPosition + clusterElement.remaining() - clusterChildrenSize;
+    for (int i = 0; i < pendingDecodeOnlyCandidates.size(); i++) {
+      DecodeOnlyCandidate candidate = pendingDecodeOnlyCandidates.get(i);
+      decodeOnlyCandidates.add(
+          new DecodeOnlyCandidate(
+              candidate.track,
+              candidate.presentationTimeUs,
+              clusterChildrenStartPosition + candidate.position,
+              candidate.flags));
+    }
+    muxerOutput.write(clusterElement);
 
     // Prefer to use the video track number for the CuePoint element if a video key frame is
     // present in the cluster.
@@ -318,6 +366,7 @@ import java.util.PriorityQueue;
     }
     // Write the last cluster.
     createCluster();
+    markWrittenDecodeOnlySamples();
     // Write Cues master element.
     long cuesElementStart = muxerOutput.getPosition();
     ByteBuffer cuesElement = wrapIntoElement(MkvEbmlElement.CUES, cuePoints);
@@ -330,7 +379,16 @@ import java.util.PriorityQueue;
     muxerOutput.write(EbmlUtils.encodeVIntWithWidth(segmentSize, /* width= */ 8));
 
     muxerOutput.setPosition(infoElementStart);
-    long durationUs = lastSampleEndsAtTimestampUs - firstSampleTimestampUs;
+    long segmentEndTimestampUs = firstSampleTimestampUs;
+    for (int i = 0; i < addedTracks.size(); i++) {
+      Track track = addedTracks.get(i);
+      long trackEndTimestampUs =
+          track.endOfStreamTimestampUs != C.TIME_UNSET
+              ? track.endOfStreamTimestampUs
+              : estimatedTrackEndTimestampUs.get(track.id, firstSampleTimestampUs);
+      segmentEndTimestampUs = max(segmentEndTimestampUs, trackEndTimestampUs);
+    }
+    long durationUs = max(0L, segmentEndTimestampUs - firstSampleTimestampUs);
     // Info element is of fixed size and is not expected to change.
     muxerOutput.write(
         createInfoElement(/* segmentDuration= */ (float) usToSegmentTicks(durationUs)));
@@ -354,6 +412,34 @@ import java.util.PriorityQueue;
     muxerOutput.write(voidElement);
   }
 
+  /**
+   * Sets the Invisible flag on SimpleBlocks that were written before the end of stream timestamp of
+   * their track was known, and whose presentation timestamp is at or after it.
+   */
+  private void markWrittenDecodeOnlySamples() throws IOException {
+    long endPosition = muxerOutput.getPosition();
+    for (int i = 0; i < decodeOnlyCandidates.size(); i++) {
+      DecodeOnlyCandidate candidate = decodeOnlyCandidates.get(i);
+      long trackEndOfStreamTimestampUs = candidate.track.endOfStreamTimestampUs;
+      if (trackEndOfStreamTimestampUs != C.TIME_UNSET
+          && candidate.presentationTimeUs >= trackEndOfStreamTimestampUs) {
+        muxerOutput.setPosition(candidate.position);
+        muxerOutput.write(
+            ByteBuffer.wrap(new byte[] {(byte) (candidate.flags | SIMPLE_BLOCK_FLAG_INVISIBLE)}));
+      }
+    }
+    decodeOnlyCandidates.clear();
+    muxerOutput.setPosition(endPosition);
+  }
+
+  private long usToSegmentTicks(long timestampUs) {
+    // The TimestampScale is in nanoseconds. When using the default TIMESTAMP_SCALE of 1,000,000,
+    // one Segment Tick represents 1,000,000 nanoseconds. To convert a timestamp from microseconds
+    // (`timestampUs`) to Segment Ticks, first convert the microseconds to nanoseconds by
+    // multiplying by 1000, and then divide by the TIMESTAMP_SCALE.
+    return Util.scaleLargeTimestamp(timestampUs, /* multiplier= */ 1000, TIMESTAMP_SCALE);
+  }
+
   /** Represents a single frame of WebM media. */
   private static final class WebmFrame implements Comparable<WebmFrame> {
     /** The track number of the frame. */
@@ -368,21 +454,27 @@ import java.util.PriorityQueue;
     /** Whether the frame is of an audio track. */
     private final Boolean isAudioFrame;
 
+    /** The {@link Track} of the frame. */
+    private final Track track;
+
     /**
      * @param trackNumber The track number of the frame.
      * @param data The data of the frame.
      * @param bufferInfo The {@link BufferInfo} of the frame.
      * @param isAudioFrame Whether the frame is of an audio track.
+     * @param track The {@link Track} of the frame.
      */
     WebmFrame(
         @TrackNumber int trackNumber,
         ByteBuffer data,
         BufferInfo bufferInfo,
-        boolean isAudioFrame) {
+        boolean isAudioFrame,
+        Track track) {
       this.trackNumber = trackNumber;
       this.data = data;
       this.bufferInfo = bufferInfo;
       this.isAudioFrame = isAudioFrame;
+      this.track = track;
     }
 
     @Override
@@ -398,11 +490,25 @@ import java.util.PriorityQueue;
     }
   }
 
-  private long usToSegmentTicks(long timestampUs) {
-    // The TimestampScale is in nanoseconds. When using the default TIMESTAMP_SCALE of 1,000,000,
-    // one Segment Tick represents 1,000,000 nanoseconds. To convert a timestamp from microseconds
-    // (`timestampUs`) to Segment Ticks, first convert the microseconds to nanoseconds by
-    // multiplying by 1000, and then divide by the TIMESTAMP_SCALE.
-    return Util.scaleLargeTimestamp(timestampUs, /* multiplier= */ 1000, TIMESTAMP_SCALE);
+  /**
+   * A written SimpleBlock that might need to be marked as decode-only once the end of stream
+   * timestamp of its track is known.
+   */
+  private static final class DecodeOnlyCandidate {
+    private final Track track;
+    private final long presentationTimeUs;
+
+    /** The position of the SimpleBlock flags byte. */
+    private final long position;
+
+    /** The flags byte as originally written. */
+    private final byte flags;
+
+    DecodeOnlyCandidate(Track track, long presentationTimeUs, long position, byte flags) {
+      this.track = track;
+      this.presentationTimeUs = presentationTimeUs;
+      this.position = position;
+      this.flags = flags;
+    }
   }
 }

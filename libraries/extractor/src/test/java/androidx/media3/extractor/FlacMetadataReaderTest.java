@@ -16,8 +16,11 @@
 package androidx.media3.extractor;
 
 import static com.google.common.truth.Truth.assertThat;
+import static java.nio.charset.StandardCharsets.US_ASCII;
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.Assert.assertThrows;
 
+import android.util.Base64;
 import androidx.media3.common.Metadata;
 import androidx.media3.common.ParserException;
 import androidx.media3.common.util.ParsableByteArray;
@@ -26,11 +29,16 @@ import androidx.media3.extractor.flac.FlacConstants;
 import androidx.media3.extractor.metadata.flac.PictureFrame;
 import androidx.media3.extractor.metadata.vorbis.VorbisComment;
 import androidx.media3.test.utils.FakeExtractorInput;
+import androidx.media3.test.utils.FakeExtractorInput.SimulatedIOException;
 import androidx.media3.test.utils.TestUtil;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.ArrayList;
+import java.util.Arrays;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
@@ -286,6 +294,139 @@ public class FlacMetadataReaderTest {
   }
 
   @Test
+  public void readMetadataBlock_vorbisPictureAndIgnoreArtwork_skipsPicture() throws Exception {
+    byte[] blockBytes =
+        buildVorbisCommentBlock(
+            "TITLE=test title",
+            "METADATA_BLOCK_PICTURE=" + buildBase64PictureBlock(),
+            "METADATA_BLOCK_PICTURE_OTHER=value",
+            "ARTIST=Google");
+    ExtractorInput input = new FakeExtractorInput.Builder().setData(blockBytes).build();
+    FlacStreamMetadataHolder metadataHolder = new FlacStreamMetadataHolder(buildStreamMetadata());
+
+    boolean isLast =
+        FlacMetadataReader.readMetadataBlock(input, metadataHolder, /* ignoreArtwork= */ true);
+
+    assertThat(isLast).isTrue();
+    assertThat(input.getPosition()).isEqualTo(blockBytes.length);
+    assertThat(input.getPeekPosition()).isEqualTo(input.getPosition());
+    Metadata metadata =
+        metadataHolder.flacStreamMetadata.getMetadataCopyWithAppendedEntriesFrom(/* other= */ null);
+    assertThat(metadata).isNotNull();
+    assertThat(metadata.length()).isEqualTo(3);
+    assertThat(metadata.get(0)).isEqualTo(new VorbisComment("TITLE", "test title"));
+    assertThat(metadata.get(1))
+        .isEqualTo(new VorbisComment("METADATA_BLOCK_PICTURE_OTHER", "value"));
+    assertThat(metadata.get(2)).isEqualTo(new VorbisComment("ARTIST", "Google"));
+  }
+
+  @Test
+  public void readMetadataBlock_vorbisCommentWithPicture_parsesPicture() throws Exception {
+    byte[] blockBytes =
+        buildVorbisCommentBlock(
+            "TITLE=test title", "METADATA_BLOCK_PICTURE=" + buildBase64PictureBlock());
+    ExtractorInput input = new FakeExtractorInput.Builder().setData(blockBytes).build();
+    FlacStreamMetadataHolder metadataHolder = new FlacStreamMetadataHolder(buildStreamMetadata());
+
+    boolean isLast =
+        FlacMetadataReader.readMetadataBlock(input, metadataHolder, /* ignoreArtwork= */ false);
+
+    assertThat(isLast).isTrue();
+    assertThat(input.getPosition()).isEqualTo(blockBytes.length);
+    Metadata metadata =
+        metadataHolder.flacStreamMetadata.getMetadataCopyWithAppendedEntriesFrom(/* other= */ null);
+    assertThat(metadata).isNotNull();
+    assertThat(metadata.length()).isEqualTo(2);
+    assertThat(metadata.get(0)).isEqualTo(new VorbisComment("TITLE", "test title"));
+    assertThat(metadata.get(1))
+        .isEqualTo(
+            new PictureFrame(
+                /* pictureType= */ 3,
+                /* mimeType= */ "image/png",
+                /* description= */ "cover",
+                /* width= */ 1,
+                /* height= */ 1,
+                /* depth= */ 24,
+                /* colors= */ 0,
+                /* pictureData= */ new byte[] {1, 2, 3}));
+  }
+
+  @Test
+  public void readMetadataBlock_vorbisPictureIgnoreArtworkIoError_retries() throws Exception {
+    byte[] blockBytes =
+        buildVorbisCommentBlock(
+            "TITLE=test title",
+            "METADATA_BLOCK_PICTURE=" + buildBase64PictureBlock(),
+            "ARTIST=Google");
+    ExtractorInput input =
+        new FakeExtractorInput.Builder().setData(blockBytes).setSimulateIOErrors(true).build();
+    FlacStreamMetadataHolder metadataHolder = new FlacStreamMetadataHolder(buildStreamMetadata());
+
+    boolean isLast = false;
+    int ioErrorCount = 0;
+    while (true) {
+      try {
+        isLast =
+            FlacMetadataReader.readMetadataBlock(input, metadataHolder, /* ignoreArtwork= */ true);
+        break;
+      } catch (SimulatedIOException e) {
+        ioErrorCount++;
+        assertThat(input.getPosition()).isEqualTo(0);
+      }
+    }
+
+    assertThat(ioErrorCount).isGreaterThan(0);
+    assertThat(isLast).isTrue();
+    assertThat(input.getPosition()).isEqualTo(blockBytes.length);
+    Metadata metadata =
+        metadataHolder.flacStreamMetadata.getMetadataCopyWithAppendedEntriesFrom(/* other= */ null);
+    assertThat(metadata).isNotNull();
+    assertThat(metadata.length()).isEqualTo(2);
+    assertThat(metadata.get(0)).isEqualTo(new VorbisComment("TITLE", "test title"));
+    assertThat(metadata.get(1)).isEqualTo(new VorbisComment("ARTIST", "Google"));
+  }
+
+  @Test
+  public void readMetadataBlock_malformedVorbisIgnoreArtwork_throws() throws Exception {
+    byte[] malformedBlock = buildVorbisCommentBlock("TITLE=test title");
+    // Corrupt the comment length to exceed the block size.
+    ByteBuffer.wrap(malformedBlock, /* offset= */ 18, /* length= */ 4)
+        .order(ByteOrder.LITTLE_ENDIAN)
+        .putInt(1000);
+    ExtractorInput input = new FakeExtractorInput.Builder().setData(malformedBlock).build();
+    FlacStreamMetadataHolder metadataHolder = new FlacStreamMetadataHolder(buildStreamMetadata());
+
+    assertThrows(
+        ParserException.class,
+        () ->
+            FlacMetadataReader.readMetadataBlock(input, metadataHolder, /* ignoreArtwork= */ true));
+
+    assertThat(input.getPosition()).isEqualTo(0);
+  }
+
+  @Test
+  public void readMetadataBlock_vorbisTrailingBytesIgnoreArtwork_skipsToEnd() throws Exception {
+    byte[] blockBytes =
+        buildVorbisCommentBlockWithTrailingBytes(
+            /* trailingBytes= */ 5,
+            "TITLE=test title",
+            "METADATA_BLOCK_PICTURE=" + buildBase64PictureBlock());
+    ExtractorInput input = new FakeExtractorInput.Builder().setData(blockBytes).build();
+    FlacStreamMetadataHolder metadataHolder = new FlacStreamMetadataHolder(buildStreamMetadata());
+
+    boolean isLast =
+        FlacMetadataReader.readMetadataBlock(input, metadataHolder, /* ignoreArtwork= */ true);
+
+    assertThat(isLast).isTrue();
+    assertThat(input.getPosition()).isEqualTo(blockBytes.length);
+    Metadata metadata =
+        metadataHolder.flacStreamMetadata.getMetadataCopyWithAppendedEntriesFrom(/* other= */ null);
+    assertThat(metadata).isNotNull();
+    assertThat(metadata.length()).isEqualTo(1);
+    assertThat(metadata.get(0)).isEqualTo(new VorbisComment("TITLE", "test title"));
+  }
+
+  @Test
   public void readMetadataBlock_pictureBlock_updatesStreamMetadata() throws Exception {
     ExtractorInput input = buildExtractorInput("media/flac/bear_with_picture.flac");
     // Skip to picture block.
@@ -422,6 +563,82 @@ public class FlacMetadataReaderTest {
     assertThrows(ParserException.class, () -> FlacMetadataReader.getFrameStartMarker(input));
   }
 
+  @Test
+  public void parseStreamMarkerAndInfoBlock_validData_returnsStreamMetadata() throws Exception {
+    byte[] fileData =
+        TestUtil.getByteArray(ApplicationProvider.getApplicationContext(), "media/flac/bear.flac");
+
+    FlacStreamMetadata metadata = FlacMetadataReader.parseStreamMarkerAndInfoBlock(fileData);
+
+    assertThat(metadata).isNotNull();
+    assertThat(metadata.maxFrameSize).isEqualTo(5776);
+    assertThat(metadata.sampleRate).isEqualTo(48000);
+    assertThat(metadata.channels).isEqualTo(2);
+    assertThat(metadata.bitsPerSample).isEqualTo(16);
+  }
+
+  @Test
+  public void parseStreamMarkerAndInfoBlock_exactLength_returnsMetadata() throws Exception {
+    byte[] fileData =
+        TestUtil.getByteArray(
+            ApplicationProvider.getApplicationContext(), "media/flac/bear_one_metadata_block.flac");
+    byte[] streamMarkerAndInfoBlock =
+        Arrays.copyOf(
+            fileData, FlacConstants.STREAM_MARKER_SIZE + FlacConstants.STREAM_INFO_BLOCK_SIZE);
+
+    FlacStreamMetadata metadata =
+        FlacMetadataReader.parseStreamMarkerAndInfoBlock(streamMarkerAndInfoBlock);
+
+    assertThat(metadata).isNotNull();
+    assertThat(metadata.maxFrameSize).isEqualTo(5776);
+  }
+
+  @Test
+  public void parseStreamMarkerAndInfoBlock_truncatedData_returnsNull() throws Exception {
+    byte[] fileData =
+        TestUtil.getByteArray(ApplicationProvider.getApplicationContext(), "media/flac/bear.flac");
+    byte[] truncated =
+        Arrays.copyOf(
+            fileData, FlacConstants.STREAM_MARKER_SIZE + FlacConstants.STREAM_INFO_BLOCK_SIZE - 1);
+
+    FlacStreamMetadata metadata = FlacMetadataReader.parseStreamMarkerAndInfoBlock(truncated);
+
+    assertThat(metadata).isNull();
+  }
+
+  @Test
+  public void parseStreamMarkerAndInfoBlock_invalidStreamMarker_returnsNull() throws Exception {
+    byte[] fileData =
+        TestUtil.getByteArray(ApplicationProvider.getApplicationContext(), "media/flac/bear.flac");
+    fileData[0] = 'X';
+
+    FlacStreamMetadata metadata = FlacMetadataReader.parseStreamMarkerAndInfoBlock(fileData);
+
+    assertThat(metadata).isNull();
+  }
+
+  @Test
+  public void parseStreamMarkerAndInfoBlock_nonStreamInfoBlock_returnsNull() throws Exception {
+    byte[] fileData =
+        TestUtil.getByteArray(ApplicationProvider.getApplicationContext(), "media/flac/bear.flac");
+    fileData[4] = (byte) FlacConstants.METADATA_TYPE_SEEK_TABLE;
+
+    FlacStreamMetadata metadata = FlacMetadataReader.parseStreamMarkerAndInfoBlock(fileData);
+
+    assertThat(metadata).isNull();
+  }
+
+  @Test
+  public void parseStreamMarkerAndInfoBlock_unexpectedBlockSize_returnsNull() throws Exception {
+    byte[] fileData =
+        TestUtil.getByteArray(ApplicationProvider.getApplicationContext(), "media/flac/bear.flac");
+    fileData[7] = 33;
+
+    FlacStreamMetadata metadata = FlacMetadataReader.parseStreamMarkerAndInfoBlock(fileData);
+
+    assertThat(metadata).isNull();
+  }
+
   private static ExtractorInput buildExtractorInput(String file) throws IOException {
     byte[] fileData = TestUtil.getByteArray(ApplicationProvider.getApplicationContext(), file);
     return new FakeExtractorInput.Builder().setData(fileData).build();
@@ -439,5 +656,61 @@ public class FlacMetadataReaderTest {
         /* totalSamples= */ 1000,
         /* vorbisComments= */ new ArrayList<>(),
         /* pictureFrames= */ new ArrayList<>());
+  }
+
+  private static byte[] buildVorbisCommentBlock(String... comments) throws IOException {
+    return buildVorbisCommentBlockWithTrailingBytes(/* trailingBytes= */ 0, comments);
+  }
+
+  private static byte[] buildVorbisCommentBlockWithTrailingBytes(
+      int trailingBytes, String... comments) throws IOException {
+    ByteArrayOutputStream payload = new ByteArrayOutputStream();
+    byte[] vendorBytes = "vendor".getBytes(UTF_8);
+    payload.write(
+        ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(vendorBytes.length).array());
+    payload.write(vendorBytes);
+    payload.write(
+        ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(comments.length).array());
+    for (String comment : comments) {
+      byte[] commentBytes = comment.getBytes(UTF_8);
+      payload.write(
+          ByteBuffer.allocate(4)
+              .order(ByteOrder.LITTLE_ENDIAN)
+              .putInt(commentBytes.length)
+              .array());
+      payload.write(commentBytes);
+    }
+    if (trailingBytes > 0) {
+      payload.write(new byte[trailingBytes]);
+    }
+    byte[] payloadBytes = payload.toByteArray();
+    int header =
+        (1 << 31) | (FlacConstants.METADATA_TYPE_VORBIS_COMMENT << 24) | payloadBytes.length;
+    ByteArrayOutputStream block = new ByteArrayOutputStream();
+    block.write(ByteBuffer.allocate(4).order(ByteOrder.BIG_ENDIAN).putInt(header).array());
+    block.write(payloadBytes);
+    return block.toByteArray();
+  }
+
+  private static String buildBase64PictureBlock() {
+    byte[] mimeTypeBytes = "image/png".getBytes(US_ASCII);
+    byte[] descriptionBytes = "cover".getBytes(UTF_8);
+    byte[] pictureData = new byte[] {1, 2, 3};
+    ByteBuffer buffer =
+        ByteBuffer.allocate(
+                32 + mimeTypeBytes.length + descriptionBytes.length + pictureData.length)
+            .order(ByteOrder.BIG_ENDIAN);
+    buffer.putInt(3); // pictureType
+    buffer.putInt(mimeTypeBytes.length);
+    buffer.put(mimeTypeBytes);
+    buffer.putInt(descriptionBytes.length);
+    buffer.put(descriptionBytes);
+    buffer.putInt(1); // width
+    buffer.putInt(1); // height
+    buffer.putInt(24); // depth
+    buffer.putInt(0); // colors
+    buffer.putInt(pictureData.length);
+    buffer.put(pictureData);
+    return Base64.encodeToString(buffer.array(), Base64.NO_WRAP);
   }
 }

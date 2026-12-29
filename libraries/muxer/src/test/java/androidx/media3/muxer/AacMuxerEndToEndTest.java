@@ -22,6 +22,7 @@ import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
 
 import android.util.Pair;
+import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.container.Mp4OrientationData;
 import androidx.media3.test.utils.TestUtil;
@@ -120,5 +121,43 @@ public class AacMuxerEndToEndTest {
     assertThat(exception).hasCauseThat().hasMessageThat().isEqualTo(CLOSE_FAILURE_MESSAGE);
     muxer.close();
     assertThrows(IllegalStateException.class, () -> muxer.addTrack(AUDIO_FORMAT));
+  }
+
+  @Test
+  public void writeSampleData_withEndOfStreamSample_ignoresEmptySample() throws Exception {
+    String outputPath = temporaryFolder.newFile().getPath();
+    Pair<ByteBuffer, BufferInfo> audioSampleInfo =
+        getFakeSampleAndSampleInfo(/* presentationTimeUs= */ 0L, /* isVideo= */ false);
+
+    try (AacMuxer muxer = new AacMuxer(new FileOutputStream(outputPath))) {
+      int trackId = muxer.addTrack(AUDIO_FORMAT);
+      muxer.writeSampleData(trackId, audioSampleInfo.first, audioSampleInfo.second);
+      muxer.writeSampleData(
+          trackId,
+          ByteBuffer.allocate(0),
+          new BufferInfo(
+              /* presentationTimeUs= */ 20_000L, /* size= */ 0, C.BUFFER_FLAG_END_OF_STREAM));
+    }
+
+    byte[] outputBytes = TestUtil.getByteArrayFromFilePath(outputPath);
+    // 7-byte ADTS header + 10-byte fake audio sample.
+    assertThat(outputBytes).hasLength(17);
+  }
+
+  @Test
+  public void writeSampleData_onlyEndOfStreamSample_writesEmptyFile() throws Exception {
+    String outputPath = temporaryFolder.newFile().getPath();
+
+    try (AacMuxer muxer = new AacMuxer(new FileOutputStream(outputPath))) {
+      int trackId = muxer.addTrack(AUDIO_FORMAT);
+      muxer.writeSampleData(
+          trackId,
+          ByteBuffer.allocate(0),
+          new BufferInfo(
+              /* presentationTimeUs= */ 20_000L, /* size= */ 0, C.BUFFER_FLAG_END_OF_STREAM));
+    }
+
+    byte[] outputBytes = TestUtil.getByteArrayFromFilePath(outputPath);
+    assertThat(outputBytes).isEmpty();
   }
 }

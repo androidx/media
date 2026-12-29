@@ -19,6 +19,7 @@ import static androidx.media3.common.util.Util.postOrRun;
 import static androidx.media3.session.LegacyConversions.extractMaxCommandsForMediaItemFromRootHints;
 
 import android.os.Bundle;
+import androidx.media3.common.Flags;
 import androidx.media3.common.util.ConditionVariable;
 import androidx.media3.common.util.Log;
 import androidx.media3.session.MediaSession.ControllerInfo;
@@ -27,6 +28,8 @@ import androidx.media3.session.legacy.MediaBrowserServiceCompat;
 import androidx.media3.session.legacy.MediaSessionCompat;
 import androidx.media3.session.legacy.MediaSessionManager;
 import androidx.media3.session.legacy.MediaSessionManager.RemoteUserInfo;
+import com.google.common.collect.HashMultiset;
+import com.google.common.collect.Multiset;
 import com.google.common.util.concurrent.FutureCallback;
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
@@ -41,11 +44,40 @@ import org.jspecify.annotations.Nullable;
  */
 /* package */ class MediaSessionServiceLegacyStub extends MediaBrowserServiceCompat {
 
+  // Connection handling: All legacy browsers with an equal RemoteUserInfo (for example all browsers
+  // of a client process) share a single controller in the ConnectedControllersManager. The
+  // controller must be kept as long as at least one of these browsers is live, so the accepted
+  // connections are counted per RemoteUserInfo:
+  //
+  // - The count is incremented for each onGetRoot() call that ends accepted.
+  // - The count is decremented for each removed compat connection (see onConnectionRemoved()), and
+  //   when the connection is rejected after having been counted (see removeAcceptedConnection()).
+  // - The controller is removed, and MediaSession.Callback.onDisconnected called, when the count
+  //   reaches zero.
+  //
+  // Only a MediaBrowserCompat that registered its callback messenger reports that it disconnected
+  // or died. An accepted connection that never reports its removal is counted until release():
+  //
+  // - A platform android.media.browse.MediaBrowser never registers a callback messenger. The
+  //   controller of its RemoteUserInfo is kept, as there is no signal that it disconnected.
+  // - A MediaBrowserCompat that is accepted in onGetRoot() but goes away before it registers its
+  //   callback messenger (for example because the client disconnects or dies in between) is never
+  //   removed either. This is indistinguishable from a browser that is about to register, so the
+  //   controller is kept and onDisconnected isn't called for its RemoteUserInfo, rather than
+  //   removing the controller that a live browser may still use.
+
   private static final String TAG = "MSSLegacyStub";
 
   private final MediaSessionManager manager;
   private final MediaSessionImpl sessionImpl;
   private final ConnectedControllersManager<RemoteUserInfo> connectedControllersManager;
+
+  /**
+   * The accepted connections per {@link RemoteUserInfo} that haven't been removed yet. Uses the
+   * same key equality as the {@link ConnectedControllersManager}. Must only be accessed on the
+   * application handler.
+   */
+  private final Multiset<RemoteUserInfo> acceptedConnections;
 
   /** Creates a new instance. Caller must call {@link #initialize} to the instance. */
   public MediaSessionServiceLegacyStub(MediaSessionImpl sessionImpl) {
@@ -53,6 +85,7 @@ import org.jspecify.annotations.Nullable;
     manager = MediaSessionManager.getSessionManager(sessionImpl.getContext());
     this.sessionImpl = sessionImpl;
     connectedControllersManager = new ConnectedControllersManager<>(sessionImpl);
+    acceptedConnections = HashMultiset.create();
   }
 
   private void postOrRunOnApplicationHandler(Runnable runnable) {
@@ -113,6 +146,7 @@ import org.jspecify.annotations.Nullable;
       }
       connectedControllersManager.addController(
           info, controller, result.availableSessionCommands, result.availablePlayerCommands);
+      acceptedConnections.add(info);
     });
     // No library root, but keep browser compat connected to allow getting session.
     return MediaUtils.defaultBrowserRoot;
@@ -121,6 +155,42 @@ import org.jspecify.annotations.Nullable;
   @Override
   public void onLoadChildren(@Nullable String parentId, Result<List<MediaItem>> result) {
     result.sendResult(/* result= */ null);
+  }
+
+  @Override
+  public void onConnectionRemoved(RemoteUserInfo browserInfo) {
+    removeAcceptedConnection(browserInfo);
+  }
+
+  /**
+   * Removes a connection that was accepted in {@link #onGetRoot}, and removes the controller if
+   * this was the last accepted connection for the given {@link RemoteUserInfo}.
+   *
+   * <p>This method may be called from any thread.
+   *
+   * @param browserInfo The {@link RemoteUserInfo} of the connection.
+   */
+  /* package */ final void removeAcceptedConnection(RemoteUserInfo browserInfo) {
+    if (!Flags.isEnabled(Flags.FLAG_REMOVE_DISCONNECTED_LEGACY_BROWSER_CONTROLLERS)) {
+      // Keep the controller until the session is released.
+      return;
+    }
+    postOrRunOnApplicationHandler(() -> {
+      if (sessionImpl.isReleased()) {
+        return;
+      }
+      if (acceptedConnections.remove(browserInfo, /* occurrences= */ 1) == 1) {
+        connectedControllersManager.removeController(browserInfo);
+      }
+    });
+  }
+
+  public void release() {
+    connectedControllersManager.release();
+    for (ControllerInfo controller : connectedControllersManager.getConnectedControllers()) {
+      connectedControllersManager.removeController(controller);
+    }
+    onDestroy();
   }
 
   public ControllerInfo createControllerInfo(RemoteUserInfo info, Bundle rootHints) {

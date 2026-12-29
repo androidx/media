@@ -64,12 +64,12 @@ public final class Dav1dDecoder
   @GuardedBy("lock")
   private final VideoDecoderOutputBuffer[] availableOutputBuffers;
 
-  // The context is volatile to allow fast-path checks in renderToSurface and access by the decode
-  // thread without holding the lock during potentially long-running native calls. All writes to
-  // this variable are guarded by 'lock'.
-  private volatile long dav1dDecoderContext;
+  // All writes and external-thread reads are guarded by 'lock'. The decode thread is the sole
+  // writer, so it may read this field without holding 'lock' during native calls.
+  private long dav1dDecoderContext;
 
-  private volatile @C.VideoOutputMode int outputMode;
+  @GuardedBy("lock")
+  private @C.VideoOutputMode int outputMode;
 
   @GuardedBy("lock")
   private int availableInputBufferCount;
@@ -315,7 +315,9 @@ public final class Dav1dDecoder
    * @param outputMode The output mode.
    */
   public void setOutputMode(@C.VideoOutputMode int outputMode) {
-    this.outputMode = outputMode;
+    synchronized (lock) {
+      this.outputMode = outputMode;
+    }
   }
 
   /**
@@ -329,15 +331,8 @@ public final class Dav1dDecoder
    */
   public void renderToSurface(VideoDecoderOutputBuffer outputBuffer, Surface surface)
       throws Dav1dDecoderException {
-    // dav1dDecoderContext is volatile, so this check is thread-safe. This initial check avoids
-    // lock acquisition in the common case where the decoder has already been released.
-    if (dav1dDecoderContext == 0) {
-      throw new Dav1dDecoderException("Decoder is released.");
-    }
     synchronized (lock) {
       maybeThrowException();
-      // Re-check inside the synchronized block, as the decoder could have been released between
-      // the first check and acquiring the lock.
       if (released || dav1dDecoderContext == 0) {
         throw new Dav1dDecoderException("Decoder is released.");
       }
@@ -386,6 +381,7 @@ public final class Dav1dDecoder
     @Nullable VideoDecoderOutputBuffer outputBuffer;
     @Nullable Callback callbackToNotify = null;
     @Nullable Executor executorToUse = null;
+    @C.VideoOutputMode int currentOutputMode = C.VIDEO_OUTPUT_MODE_NONE;
     // Wait until we have an input and output buffer to decode.
     synchronized (lock) {
       while (!released && !(canDecodeInputBuffer() && canDecodeOutputBuffer()) && !flushed) {
@@ -406,6 +402,7 @@ public final class Dav1dDecoder
       } else {
         inputBuffer = queuedInputBuffers.removeFirst();
         outputBuffer = availableOutputBuffers[--availableOutputBufferCount];
+        currentOutputMode = this.outputMode;
       }
     }
     if (inputBuffer == null || outputBuffer == null) {
@@ -452,7 +449,7 @@ public final class Dav1dDecoder
                 decodeOnly,
                 flags,
                 inputBuffer.timeUs,
-                outputMode);
+                currentOutputMode);
         if (status == DAV1D_ERROR) {
           throw new Dav1dDecoderException(
               "dav1dDecode error: " + dav1dGetErrorMessage(dav1dDecoderContext));

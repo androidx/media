@@ -80,6 +80,58 @@ public final class BitmapProcessorTest {
   }
 
   @Test
+  public void scaleDownIfExceedsLimit_wideExtremeAspectRatio_clampsHeightToOne() throws Exception {
+    byte[] inputBytes = createTestBitmapBytes(1000, 1, /* hasAlpha= */ false);
+
+    byte[] outputBytes =
+        BitmapProcessor.scaleDownIfExceedsLimit(inputBytes, /* maxDimension= */ 16);
+
+    BitmapFactory.Options options = new BitmapFactory.Options();
+    options.inJustDecodeBounds = true;
+    BitmapFactory.decodeByteArray(outputBytes, 0, outputBytes.length, options);
+    assertThat(options.outWidth).isEqualTo(16);
+    assertThat(options.outHeight).isEqualTo(1);
+  }
+
+  @Test
+  public void scaleAndCompress_wideExtremeAspectRatio_clampsHeightToOne() throws Exception {
+    Bitmap source =
+        Bitmap.createBitmap(/* width= */ 1000, /* height= */ 1, Bitmap.Config.ARGB_8888);
+
+    byte[] outputBytes;
+    try {
+      outputBytes = BitmapProcessor.scaleAndCompress(source, /* maxDimension= */ 16);
+    } finally {
+      source.recycle();
+    }
+
+    BitmapFactory.Options options = new BitmapFactory.Options();
+    options.inJustDecodeBounds = true;
+    BitmapFactory.decodeByteArray(outputBytes, 0, outputBytes.length, options);
+    assertThat(options.outWidth).isEqualTo(16);
+    assertThat(options.outHeight).isEqualTo(1);
+  }
+
+  @Test
+  public void scaleAndCompress_tallExtremeAspectRatio_clampsWidthToOne() throws Exception {
+    Bitmap source =
+        Bitmap.createBitmap(/* width= */ 1, /* height= */ 1000, Bitmap.Config.ARGB_8888);
+
+    byte[] outputBytes;
+    try {
+      outputBytes = BitmapProcessor.scaleAndCompress(source, /* maxDimension= */ 16);
+    } finally {
+      source.recycle();
+    }
+
+    BitmapFactory.Options options = new BitmapFactory.Options();
+    options.inJustDecodeBounds = true;
+    BitmapFactory.decodeByteArray(outputBytes, 0, outputBytes.length, options);
+    assertThat(options.outWidth).isEqualTo(1);
+    assertThat(options.outHeight).isEqualTo(16);
+  }
+
+  @Test
   public void scaleDownIfExceedsLimit_transparentBitmap_preservesAlphaAndUsesPng()
       throws Exception {
     byte[] inputBytes = createTestBitmapBytes(1500, 1500, /* hasAlpha= */ true);

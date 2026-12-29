@@ -31,6 +31,7 @@ import androidx.media3.exoplayer.source.chunk.MediaChunkIterator;
 import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection.AdaptationCheckpoint;
 import androidx.media3.exoplayer.trackselection.ExoTrackSelection.Definition;
 import androidx.media3.exoplayer.upstream.BandwidthMeter;
+import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter;
 import androidx.media3.test.utils.FakeClock;
 import androidx.media3.test.utils.FakeMediaChunk;
 import androidx.media3.test.utils.FakeTimeline;
@@ -63,6 +64,25 @@ public final class AdaptiveTrackSelectionTest {
   public void setUp() {
     fakeClock = new FakeClock(0);
     when(mockBandwidthMeter.getTimeToFirstByteEstimateUs()).thenReturn(C.TIME_UNSET);
+  }
+
+  @Test
+  public void updateSelectedTrack_unsetBitrateEstimate_usesDefaultInitialEstimate() {
+    Format format1 = videoFormat(/* bitrate= */ 500_000, /* width= */ 320, /* height= */ 240);
+    Format format2 =
+        videoFormat(
+            /* bitrate= */ (int) DefaultBandwidthMeter.DEFAULT_INITIAL_BITRATE_ESTIMATE,
+            /* width= */ 640,
+            /* height= */ 480);
+    Format format3 = videoFormat(/* bitrate= */ 2_000_000, /* width= */ 960, /* height= */ 720);
+    TrackGroup trackGroup = new TrackGroup(format1, format2, format3);
+    when(mockBandwidthMeter.getBitrateEstimate()).thenReturn((long) C.RATE_UNSET_INT);
+
+    AdaptiveTrackSelection adaptiveTrackSelection =
+        prepareAdaptiveTrackSelectionWithBandwidthFraction(trackGroup, /* bandwidthFraction= */ 1f);
+
+    assertThat(adaptiveTrackSelection.getSelectedFormat()).isEqualTo(format2);
+    assertThat(adaptiveTrackSelection.getLatestBitrateEstimate()).isEqualTo(C.RATE_UNSET_INT);
   }
 
   @Test

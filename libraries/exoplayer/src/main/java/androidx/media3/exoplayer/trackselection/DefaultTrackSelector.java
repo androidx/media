@@ -18,9 +18,14 @@ package androidx.media3.exoplayer.trackselection;
 import static android.os.Build.VERSION.SDK_INT;
 import static androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED;
 import static androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_REQUIRED;
+import static androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.OFFLOAD_PATH_PREFERENCE_ENCODED_ONLY;
+import static androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.OFFLOAD_PATH_PREFERENCE_ENCODED_PREFERRED;
+import static androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.OFFLOAD_PATH_PREFERENCE_PCM_ONLY;
+import static androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.OFFLOAD_PATH_PREFERENCE_PCM_PREFERRED;
 import static androidx.media3.exoplayer.RendererCapabilities.AUDIO_OFFLOAD_ENCODED_GAPLESS_SUPPORTED;
 import static androidx.media3.exoplayer.RendererCapabilities.AUDIO_OFFLOAD_ENCODED_SPEED_CHANGE_SUPPORTED;
 import static androidx.media3.exoplayer.RendererCapabilities.AUDIO_OFFLOAD_ENCODED_SUPPORTED;
+import static androidx.media3.exoplayer.RendererCapabilities.AUDIO_OFFLOAD_PCM_SUPPORTED;
 import static androidx.media3.exoplayer.RendererCapabilities.isFormatSupported;
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
@@ -58,6 +63,7 @@ import androidx.media3.exoplayer.ExoPlaybackException;
 import androidx.media3.exoplayer.Renderer;
 import androidx.media3.exoplayer.RendererCapabilities;
 import androidx.media3.exoplayer.RendererCapabilities.AdaptiveSupport;
+import androidx.media3.exoplayer.RendererCapabilities.AudioOffloadSupport;
 import androidx.media3.exoplayer.RendererCapabilities.Capabilities;
 import androidx.media3.exoplayer.RendererConfiguration;
 import androidx.media3.exoplayer.audio.AudioSink;
@@ -2374,6 +2380,27 @@ public class DefaultTrackSelector extends MappingTrackSelector
   protected static final int SELECTION_ELIGIBILITY_ADAPTIVE = 2;
 
   /**
+   * The audio offload path to use for a track selection. One of {@link #AUDIO_OFFLOAD_PATH_NONE},
+   * {@link #AUDIO_OFFLOAD_PATH_ENCODED} or {@link #AUDIO_OFFLOAD_PATH_PCM}.
+   */
+  @Retention(RetentionPolicy.SOURCE)
+  @Target(TYPE_USE)
+  @IntDef({AUDIO_OFFLOAD_PATH_NONE, AUDIO_OFFLOAD_PATH_ENCODED, AUDIO_OFFLOAD_PATH_PCM})
+  private @interface AudioOffloadPath {}
+
+  /** Audio offload is not used. */
+  private static final int AUDIO_OFFLOAD_PATH_NONE = 0;
+
+  /** The encoded audio is passed to the audio sink to be played in offload mode. */
+  private static final int AUDIO_OFFLOAD_PATH_ENCODED = 1;
+
+  /**
+   * The audio is played in PCM offload mode, either directly if the input is PCM or after decoding
+   * to PCM.
+   */
+  private static final int AUDIO_OFFLOAD_PATH_PCM = 2;
+
+  /**
    * If a dimension (i.e. width or height) of a video is greater or equal to this fraction of the
    * corresponding viewport dimension, then the video is considered as filling the viewport (in that
    * dimension).
@@ -3410,6 +3437,7 @@ public class DefaultTrackSelector extends MappingTrackSelector
     // selected tracks unless the selection parameters say audio-only is not required.
     int audioRendererIndex = C.INDEX_UNSET;
     int audioRenderersSupportingOffload = 0;
+    @AudioOffloadPath int audioOffloadPath = AUDIO_OFFLOAD_PATH_NONE;
     boolean hasNonAudioRendererWithSelectedTracks = false;
     for (int i = 0; i < mappedTrackInfo.getRendererCount(); i++) {
       int rendererType = mappedTrackInfo.getRendererType(i);
@@ -3426,53 +3454,104 @@ public class DefaultTrackSelector extends MappingTrackSelector
         @Capabilities
         int trackFormatSupport =
             rendererFormatSupports[i][trackGroupIndex][trackSelection.getIndexInTrackGroup(0)];
-        if (rendererSupportsOffload(
-            parameters, trackFormatSupport, trackSelection.getSelectedFormat())) {
+        @AudioOffloadPath
+        int offloadPath =
+            getAudioOffloadPath(
+                parameters.audioOffloadPreferences,
+                trackFormatSupport,
+                trackSelection.getSelectedFormat());
+        if (offloadPath != AUDIO_OFFLOAD_PATH_NONE) {
           audioRendererIndex = i;
           audioRenderersSupportingOffload++;
+          audioOffloadPath = offloadPath;
         }
       }
     }
     if (!hasNonAudioRendererWithSelectedTracks && audioRenderersSupportingOffload == 1) {
+      @AudioSink.OffloadMode
+      int offloadMode =
+          getAudioSinkOffloadMode(audioOffloadPath, parameters.audioOffloadPreferences);
       RendererConfiguration offloadRendererConfiguration =
           new RendererConfiguration(
-              parameters.audioOffloadPreferences.isGaplessSupportRequired
-                  ? AudioSink.OFFLOAD_MODE_ENABLED_GAPLESS_REQUIRED
-                  : AudioSink.OFFLOAD_MODE_ENABLED_GAPLESS_NOT_REQUIRED,
+              offloadMode,
               /* tunneling= */ rendererConfigurations[audioRendererIndex] != null
                   && rendererConfigurations[audioRendererIndex].tunneling);
       rendererConfigurations[audioRendererIndex] = offloadRendererConfiguration;
     }
   }
 
-  /**
-   * Returns whether a renderer supports offload for a {@link ExoTrackSelection}.
-   *
-   * @param parameters The selection parameters with audio offload mode preferences.
-   * @param formatSupport The {@link Capabilities} for the selected track.
-   * @param format The format of the track selection.
-   * @return Whether the renderer supports tunneling for the {@link ExoTrackSelection}.
-   */
-  private static boolean rendererSupportsOffload(
-      Parameters parameters, @Capabilities int formatSupport, Format format) {
-    if ((RendererCapabilities.getAudioOffloadSupport(formatSupport)
-            & AUDIO_OFFLOAD_ENCODED_SUPPORTED)
-        == 0) {
-      return false;
+  private static @AudioSink.OffloadMode int getAudioSinkOffloadMode(
+      @AudioOffloadPath int audioOffloadPath, AudioOffloadPreferences audioOffloadPreferences) {
+    switch (audioOffloadPath) {
+      case AUDIO_OFFLOAD_PATH_ENCODED:
+        return audioOffloadPreferences.isGaplessSupportRequired
+            ? AudioSink.OFFLOAD_MODE_ENCODED_OFFLOAD_ENABLED_GAPLESS_REQUIRED
+            : AudioSink.OFFLOAD_MODE_ENCODED_OFFLOAD_ENABLED_GAPLESS_NOT_REQUIRED;
+      case AUDIO_OFFLOAD_PATH_PCM:
+        return AudioSink.OFFLOAD_MODE_PCM_OFFLOAD_ENABLED;
+      case AUDIO_OFFLOAD_PATH_NONE:
+      default:
+        return AudioSink.OFFLOAD_MODE_DISABLED;
     }
-    if (parameters.audioOffloadPreferences.isSpeedChangeSupportRequired
-        && (RendererCapabilities.getAudioOffloadSupport(formatSupport)
-                & AUDIO_OFFLOAD_ENCODED_SPEED_CHANGE_SUPPORTED)
-            == 0) {
+  }
+
+  /**
+   * Returns the audio offload path to use for a candidate audio track.
+   *
+   * <p>A path is only usable if {@link AudioOffloadPreferences#offloadPathPreference} permits it
+   * and the renderer supports it. When both paths are usable, the preference decides the winner.
+   *
+   * @param preferences The audio offload preferences.
+   * @param formatSupport The {@link Capabilities} for the candidate track.
+   * @param format The format of the candidate track.
+   * @return The {@link AudioOffloadPath} to use, or {@link #AUDIO_OFFLOAD_PATH_NONE} if audio
+   *     offload should not be used for the track.
+   */
+  private static @AudioOffloadPath int getAudioOffloadPath(
+      AudioOffloadPreferences preferences, @Capabilities int formatSupport, Format format) {
+    @AudioOffloadSupport int support = RendererCapabilities.getAudioOffloadSupport(formatSupport);
+    boolean pcmSupported = (support & AUDIO_OFFLOAD_PCM_SUPPORTED) != 0;
+    boolean encodedSupported =
+        (support & AUDIO_OFFLOAD_ENCODED_SUPPORTED) != 0
+            && isEncodedOffloadWithinConstraints(preferences, support, format);
+
+    switch (preferences.offloadPathPreference) {
+      case OFFLOAD_PATH_PREFERENCE_ENCODED_PREFERRED:
+        return encodedSupported
+            ? AUDIO_OFFLOAD_PATH_ENCODED
+            : pcmSupported ? AUDIO_OFFLOAD_PATH_PCM : AUDIO_OFFLOAD_PATH_NONE;
+      case OFFLOAD_PATH_PREFERENCE_PCM_PREFERRED:
+        return pcmSupported
+            ? AUDIO_OFFLOAD_PATH_PCM
+            : encodedSupported ? AUDIO_OFFLOAD_PATH_ENCODED : AUDIO_OFFLOAD_PATH_NONE;
+      case OFFLOAD_PATH_PREFERENCE_PCM_ONLY:
+        return pcmSupported ? AUDIO_OFFLOAD_PATH_PCM : AUDIO_OFFLOAD_PATH_NONE;
+      case OFFLOAD_PATH_PREFERENCE_ENCODED_ONLY:
+      default:
+        return encodedSupported ? AUDIO_OFFLOAD_PATH_ENCODED : AUDIO_OFFLOAD_PATH_NONE;
+    }
+  }
+
+  /**
+   * Returns whether encoded audio offload satisfies the gapless and speed change constraints in
+   * {@code audioOffloadPreferences}.
+   *
+   * @param audioOffloadPreferences The audio offload preferences.
+   * @param offloadSupport The {@link AudioOffloadSupport} for the candidate track.
+   * @param format The format of the candidate track.
+   */
+  private static boolean isEncodedOffloadWithinConstraints(
+      AudioOffloadPreferences audioOffloadPreferences,
+      @AudioOffloadSupport int offloadSupport,
+      Format format) {
+    if (audioOffloadPreferences.isSpeedChangeSupportRequired
+        && (offloadSupport & AUDIO_OFFLOAD_ENCODED_SPEED_CHANGE_SUPPORTED) == 0) {
       return false;
     }
     // TODO(b/235883373): Add check for OPUS where gapless info is in initialization data
-    if (parameters.audioOffloadPreferences.isGaplessSupportRequired) {
+    if (audioOffloadPreferences.isGaplessSupportRequired) {
       boolean isGapless = format.encoderDelay != 0 || format.encoderPadding != 0;
-      boolean isGaplessSupported =
-          (RendererCapabilities.getAudioOffloadSupport(formatSupport)
-                  & AUDIO_OFFLOAD_ENCODED_GAPLESS_SUPPORTED)
-              != 0;
+      boolean isGaplessSupported = (offloadSupport & AUDIO_OFFLOAD_ENCODED_GAPLESS_SUPPORTED) != 0;
       return !isGapless || isGaplessSupported;
     }
     return true;
@@ -4208,7 +4287,8 @@ public class DefaultTrackSelector extends MappingTrackSelector
         return SELECTION_ELIGIBILITY_NO;
       }
       if (parameters.audioOffloadPreferences.audioOffloadMode == AUDIO_OFFLOAD_MODE_REQUIRED
-          && !rendererSupportsOffload(parameters, rendererSupport, format)) {
+          && getAudioOffloadPath(parameters.audioOffloadPreferences, rendererSupport, format)
+              == AUDIO_OFFLOAD_PATH_NONE) {
         return SELECTION_ELIGIBILITY_NO;
       }
       return isFormatSupported(rendererSupport, /* allowExceedsCapabilities= */ false)

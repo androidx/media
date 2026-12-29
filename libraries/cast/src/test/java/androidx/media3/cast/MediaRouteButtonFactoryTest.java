@@ -20,8 +20,6 @@ import static com.google.common.truth.Truth.assertThat;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.junit.Assert.assertThrows;
 import static org.mockito.Mockito.lenient;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
 
 import android.content.Context;
 import android.view.Menu;
@@ -36,25 +34,22 @@ import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.android.gms.cast.framework.CastContext;
 import com.google.android.gms.cast.framework.SessionManager;
-import com.google.android.gms.tasks.OnCompleteListener;
-import com.google.android.gms.tasks.Task;
+import com.google.android.gms.tasks.TaskCompletionSource;
 import com.google.common.util.concurrent.ListenableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.After;
 import org.junit.Before;
-import org.junit.Ignore;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
-import org.mockito.ArgumentCaptor;
-import org.mockito.Captor;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 import org.mockito.quality.Strictness;
 import org.robolectric.fakes.RoboMenu;
+import org.robolectric.shadows.ShadowLooper;
 
 /** Tests for {@link MediaRouteButtonFactory}. */
 @RunWith(AndroidJUnit4.class)
@@ -66,10 +61,6 @@ public final class MediaRouteButtonFactoryTest {
 
   @Mock private CastContext mockCastContext;
   @Mock private SessionManager mockSessionManager;
-  @Mock private Cast.CastContextInitializer mockCastContextInitializer;
-  @Mock private Task<CastContext> mockCastContextTask;
-
-  @Captor private ArgumentCaptor<OnCompleteListener<CastContext>> completionListenerCaptor;
 
   private Context context;
   private MediaRouteSelector mediaRouteSelector;
@@ -84,7 +75,6 @@ public final class MediaRouteButtonFactoryTest {
     cast = Cast.getSingletonInstance(context);
     // Shared defaults are stubbed leniently so STRICT_STUBS won't fail tests that don't use them,
     // while still catching unused stubbings in individual tests.
-    lenient().when(mockCastContextInitializer.init()).thenReturn(mockCastContextTask);
     lenient().when(mockCastContext.getSessionManager()).thenReturn(mockSessionManager);
     lenient().when(mockCastContext.getMergedSelector()).thenReturn(mediaRouteSelector);
   }
@@ -170,19 +160,17 @@ public final class MediaRouteButtonFactoryTest {
     assertThat(thrown).isInstanceOf(IllegalStateException.class);
   }
 
-  @Ignore("Flaky: b/596707401")
   @Test
   public void setUpMediaRouteButton_withFailedInit_throwsExceptionWithListenableFuture() {
-    cast.initialize(mockCastContextInitializer);
-    verify(mockCastContextTask).addOnCompleteListener(completionListenerCaptor.capture());
-    OnCompleteListener<CastContext> listener = completionListenerCaptor.getValue();
+    TaskCompletionSource<CastContext> castContextTaskCompletionSource =
+        new TaskCompletionSource<>();
+    cast.initialize(castContextTaskCompletionSource::getTask);
     Exception exception = new RuntimeException("Failed to load");
-    when(mockCastContextTask.isSuccessful()).thenReturn(false);
-    when(mockCastContextTask.getException()).thenReturn(exception);
-    listener.onComplete(mockCastContextTask);
+    castContextTaskCompletionSource.setException(exception);
+    ShadowLooper.idleMainLooper();
     assertThat(cast.getCastContextLoadFailure()).isEqualTo(exception);
 
-    MediaRouteButton mediaRouteButton = new MediaRouteButton(context);
+    MediaRouteButton mediaRouteButton = createUnstyledMediaRouteButton();
     ListenableFuture<Void> future =
         MediaRouteButtonFactory.setUpMediaRouteButton(context, mediaRouteButton);
 
@@ -209,7 +197,7 @@ public final class MediaRouteButtonFactoryTest {
   public void setUpMediaRouteButton_withSuccessfulInit_setsSelector() throws Exception {
     cast = Cast.getSingletonInstance(mockCastContext);
 
-    MediaRouteButton mediaRouteButton = new MediaRouteButton(context);
+    MediaRouteButton mediaRouteButton = createUnstyledMediaRouteButton();
     ListenableFuture<Void> future =
         MediaRouteButtonFactory.setUpMediaRouteButton(context, mediaRouteButton);
 
@@ -217,11 +205,10 @@ public final class MediaRouteButtonFactoryTest {
     assertThat(mediaRouteButton.getRouteSelector()).isEqualTo(mediaRouteSelector);
   }
 
-  @Ignore("Flaky: b/596707401")
   @Test
   public void setUpMediaRouteButton_onBackgroundThread_throwsException() throws Exception {
     cast = Cast.getSingletonInstance(mockCastContext);
-    MediaRouteButton mediaRouteButton = new MediaRouteButton(context);
+    MediaRouteButton mediaRouteButton = createUnstyledMediaRouteButton();
     AtomicReference<Throwable> exceptionRef = new AtomicReference<>();
     CountDownLatch latch = new CountDownLatch(1);
 
@@ -239,5 +226,13 @@ public final class MediaRouteButtonFactoryTest {
 
     Throwable thrown = exceptionRef.get();
     assertThat(thrown).isInstanceOf(IllegalStateException.class);
+  }
+
+  private MediaRouteButton createUnstyledMediaRouteButton() {
+    // Pass defStyleAttr = 0 to omit the default icon style so MediaRouteButton's constructor does
+    // not launch an unawaited AsyncTask that can outlive teardown.
+    // TODO: b/597041757 - Use new MediaRouteButton(context) once icon loading is deferred or
+    // controllable via an Executor.
+    return new MediaRouteButton(context, /* attrs= */ null, /* defStyleAttr= */ 0);
   }
 }

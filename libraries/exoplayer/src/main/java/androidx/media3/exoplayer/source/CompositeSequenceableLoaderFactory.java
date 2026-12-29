@@ -27,13 +27,6 @@ public interface CompositeSequenceableLoaderFactory {
   SequenceableLoader empty();
 
   /**
-   * @deprecated Use {@link #empty()} for an empty composite loader, or {@link #create(List, List)}
-   *     for a non-empty one.
-   */
-  @Deprecated
-  SequenceableLoader createCompositeSequenceableLoader(SequenceableLoader... loaders);
-
-  /**
    * Creates a composite {@link SequenceableLoader}.
    *
    * @param loaders The sub-loaders that make up the {@link SequenceableLoader} to be built.

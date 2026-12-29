@@ -21,7 +21,6 @@ import androidx.media3.common.Metadata.Entry;
 import androidx.media3.common.util.Log;
 import androidx.media3.common.util.ParsableByteArray;
 import androidx.media3.common.util.UnstableApi;
-import androidx.media3.common.util.Util;
 import androidx.media3.extractor.metadata.flac.PictureFrame;
 import androidx.media3.extractor.metadata.vorbis.VorbisComment;
 import com.google.common.collect.ImmutableList;
@@ -35,6 +34,7 @@ import org.jspecify.annotations.Nullable;
 public final class VorbisUtil {
 
   private static final String TAG = "VorbisUtil";
+  private static final String METADATA_BLOCK_PICTURE_KEY = "METADATA_BLOCK_PICTURE";
 
   private static final ImmutableIntArray VORBIS_MAPPING_3 = ImmutableIntArray.of(0, 2, 1);
   private static final ImmutableIntArray VORBIS_MAPPING_5 = ImmutableIntArray.of(0, 2, 1, 3, 4);
@@ -132,24 +132,27 @@ public final class VorbisUtil {
     List<Entry> metadataEntries = new ArrayList<>();
     for (int i = 0; i < vorbisComments.size(); i++) {
       String vorbisComment = vorbisComments.get(i);
-      String[] keyAndValue = Util.splitAtFirst(vorbisComment, "=");
-      if (keyAndValue.length != 2) {
+      int equalsIndex = vorbisComment.indexOf('=');
+      if (equalsIndex == -1) {
         Log.w(TAG, "Failed to parse Vorbis comment: " + vorbisComment);
         continue;
       }
 
-      if (keyAndValue[0].equals("METADATA_BLOCK_PICTURE")) {
+      if (equalsIndex == METADATA_BLOCK_PICTURE_KEY.length()
+          && vorbisComment.startsWith(METADATA_BLOCK_PICTURE_KEY)) {
         // This tag is a special cover art tag, outlined by
         // https://wiki.xiph.org/index.php/VorbisComment#Cover_art.
         // Decode it from Base64 and transform it into a PictureFrame.
         try {
-          byte[] decoded = Base64.decode(keyAndValue[1], Base64.DEFAULT);
+          byte[] decoded = Base64.decode(vorbisComment.substring(equalsIndex + 1), Base64.DEFAULT);
           metadataEntries.add(PictureFrame.fromPictureBlock(new ParsableByteArray(decoded)));
         } catch (RuntimeException e) {
           Log.w(TAG, "Failed to parse vorbis picture", e);
         }
       } else {
-        VorbisComment entry = new VorbisComment(keyAndValue[0], keyAndValue[1]);
+        VorbisComment entry =
+            new VorbisComment(
+                vorbisComment.substring(0, equalsIndex), vorbisComment.substring(equalsIndex + 1));
         metadataEntries.add(entry);
       }
     }

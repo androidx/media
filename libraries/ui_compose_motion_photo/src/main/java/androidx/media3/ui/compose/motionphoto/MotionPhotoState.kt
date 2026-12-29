@@ -26,6 +26,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,10 +42,12 @@ import androidx.media3.common.util.Log
 import androidx.media3.common.util.Util
 import androidx.media3.extractor.metadata.MotionPhotoMetadata
 import com.google.errorprone.annotations.CanIgnoreReturnValue
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 
 /**
@@ -98,19 +101,19 @@ fun rememberMotionPhotoState(
   mediaItem: MediaItem,
   initialShowMotion: Boolean = false,
   initialConfig: MotionPhotoConfig = MotionPhotoConfig.DEFAULT,
-): MotionPhotoState {
-  val coroutineScope = rememberCoroutineScope()
-  val state =
-    remember(mediaItem) {
+): MotionPhotoState =
+  key(mediaItem) {
+    val coroutineScope = rememberCoroutineScope()
+    val state = remember {
       MotionPhotoState(mediaItem, initialShowMotion, initialConfig, coroutineScope)
     }
-  state.player = player
-  LaunchedEffect(state, player) {
-    state.bindAndInitialize()
-    state.observe()
+    state.player = player
+    LaunchedEffect(state, player) {
+      state.bindAndInitialize()
+      state.observe()
+    }
+    state
   }
-  return state
-}
 
 /**
  * State holder for coordinating Motion Photo presentation between video and photo.
@@ -140,8 +143,8 @@ fun rememberMotionPhotoState(
  * @param initialShowMotion Whether motion playback is initially requested instead of showing the
  *   still photo; see [playMotion], [showStillPhoto], and [toggle].
  * @param initialConfig The initial [MotionPhotoConfig] governing motion playback behavior.
- * @param coroutineScope Scope used to launch deferred playback and rewind coroutines during photo
- *   transitions.
+ * @param coroutineScope Scope used to launch deferred playback and crossfade coroutines during
+ *   photo transitions.
  */
 @Stable
 @RestrictTo(LIBRARY_GROUP)
@@ -187,9 +190,11 @@ internal constructor(
   }
 
   private var _player by mutableStateOf<Player?>(null)
+  private val nonOpaqueOverlays = mutableSetOf<CompletableDeferred<Unit>>()
   /**
-   * Runs until the crossfade to the still photo completes. Nothing seeks while it is set; when it
-   * completes, it reconciles so any owed rewind or updated start position runs.
+   * Runs until the crossfade to the still photo completes across all attached [MotionPhoto]
+   * overlays. Nothing seeks while it is set; when it completes, it reconciles so any owed rewind or
+   * updated start position runs.
    */
   private var photoCrossfadeJob: Job? = null
   private var deferredPlayJob: Job? = null
@@ -710,7 +715,10 @@ internal constructor(
     }
     cancelPhotoCrossfade()
     if (shouldWaitForPhotoCrossfade()) {
-      photoCrossfadeJob = launchAfterTransition {
+      photoCrossfadeJob = coroutineScope.launch {
+        while (nonOpaqueOverlays.isNotEmpty()) {
+          nonOpaqueOverlays.toList().joinAll()
+        }
         photoCrossfadeJob = null
         reconcile(currentPlayer)
       }
@@ -759,6 +767,15 @@ internal constructor(
               targetOffsetMs = targetOffsetMs,
               fallbackToDefaultPosition = true,
             )
+            if (
+              (positionState as? PositionState.Stale)?.rewindPolicy ==
+                RewindPolicy.UNLESS_RESUMING && !visualState.isPhotoVisible
+            ) {
+              // Motion is now visible without having been able to rewind, so keep playing from the
+              // current position instead of jumping back to the start if seeking becomes available
+              // later.
+              positionState = PositionState.InProgress
+            }
           }
           is PositionState.AtStart -> {
             if (
@@ -842,18 +859,28 @@ internal constructor(
       return
     }
     if (_config.transitionDurationMs > 0L) {
-      deferredPlayJob = launchAfterTransition {
+      // The duration is captured on purpose: the crossfade keeps it even if the config changes
+      // while it is running, so playback must wait for the same amount of time.
+      val transitionDurationMs = _config.transitionDurationMs
+      deferredPlayJob = coroutineScope.launch {
+        delay(transitionDurationMs)
         if (currentPlayer.isCommandAvailable(Player.COMMAND_PLAY_PAUSE)) {
           transitionToInProgressIfAtStart()
           currentPlayer.playWhenReady = true
         }
       }
     } else {
-      cancelDeferredPlay()
       transitionToInProgressIfAtStart()
       currentPlayer.playWhenReady = true
     }
   }
+
+  @CanIgnoreReturnValue
+  internal fun registerNonOpaqueOverlay(): CompletableDeferred<Unit> =
+    CompletableDeferred<Unit>().also { overlay ->
+      nonOpaqueOverlays.add(overlay)
+      overlay.invokeOnCompletion { nonOpaqueOverlays.remove(overlay) }
+    }
 
   private fun cancelPhotoCrossfade() {
     photoCrossfadeJob?.cancel()
@@ -870,21 +897,8 @@ internal constructor(
       hasRenderedFirstFrame &&
       !isMotionUnavailable &&
       resolvedRange is ResolvedPlaybackRange.NonEmpty &&
-      _config.transitionDurationMs > 0L
-
-  /**
-   * Launches [action] to run once the crossfade that starts now has completed.
-   *
-   * The duration is captured on purpose: the crossfade keeps it even if the config changes while it
-   * is running, so [action] must wait for the same amount of time.
-   */
-  private fun launchAfterTransition(action: () -> Unit): Job {
-    val transitionDurationMs = _config.transitionDurationMs
-    return coroutineScope.launch {
-      delay(transitionDurationMs)
-      action()
-    }
-  }
+      _config.transitionDurationMs > 0L &&
+      nonOpaqueOverlays.isNotEmpty()
 
   /**
    * Seeks [currentPlayer] to [targetOffsetMs] (`0L` for the start of the playback range, or a
@@ -1419,8 +1433,9 @@ private fun resolveStartSeekPositionMs(
  *   looping.
  * @property resumeVideoFromPreviousPosition Whether resuming motion playback should continue from
  *   the paused position rather than rewinding to where motion starts from scratch (see [loopMode])
- *   when returning to the still photo. When `false`, the rewind is deferred until the crossfade to
- *   the still photo has completed, so that it happens underneath the opaque photo.
+ *   when returning to the still photo. When `false` and displayed by [MotionPhoto], the rewind is
+ *   deferred until the crossfade to the still photo has completed, so that it happens underneath
+ *   the opaque photo.
  * @property transitionDurationMs The duration of the alpha crossfade transition between the still
  *   photo and video in milliseconds. Must be non-negative. Motion playback starts once the first
  *   frame has rendered underneath the still photo and the crossfade has completed, so that the

@@ -182,25 +182,26 @@ public final class Av1Config {
 
       boolean monochrome = (obuSeqHeaderSeqProfile != 1) && bitArray.readBit(); // mono_chrome
 
-      if (!bitArray.readBit()) { // color_description_present_flag
-        return new Av1Config(bitdepth, codecs);
+      @ColorSpace int colorSpace = Format.NO_VALUE;
+      @ColorTransfer int colorTransfer = Format.NO_VALUE;
+      boolean isSrgb = false;
+      if (bitArray.readBit()) { // color_description_present_flag
+        int colorPrimaries = bitArray.readBits(8); // color_primaries
+        int transferCharacteristics = bitArray.readBits(8); // transfer_characteristics
+        int matrixCoefficients = bitArray.readBits(8); // matrix_coefficients
+        colorSpace = ColorInfo.isoColorPrimariesToColorSpace(colorPrimaries);
+        colorTransfer =
+            ColorInfo.isoTransferCharacteristicsToColorTransfer(transferCharacteristics);
+        isSrgb =
+            colorPrimaries == 1 // CP_BT_709
+                && transferCharacteristics == 13 // TC_SRGB
+                && matrixCoefficients == 0; // MC_IDENTITY
       }
-      int colorPrimaries = bitArray.readBits(8); // color_primaries
-      int transferCharacteristics = bitArray.readBits(8); // transfer_characteristics
-      int matrixCoefficients = bitArray.readBits(8); // matrix_coefficients
-      int colorRangeValue =
-          (!monochrome
-                  && colorPrimaries == 1 // CP_BT_709
-                  && transferCharacteristics == 13 // TC_SRGB
-                  && matrixCoefficients == 0) // MC_IDENTITY
-              ? 1
-              : bitArray.readBits(1); // color_range;
-      @ColorSpace int colorSpace = ColorInfo.isoColorPrimariesToColorSpace(colorPrimaries);
       @ColorRange
-      int colorRange = (colorRangeValue == 1) ? C.COLOR_RANGE_FULL : C.COLOR_RANGE_LIMITED;
-      @ColorTransfer
-      int colorTransfer =
-          ColorInfo.isoTransferCharacteristicsToColorTransfer(transferCharacteristics);
+      int colorRange =
+          (!monochrome && isSrgb) || bitArray.readBit() // color_range
+              ? C.COLOR_RANGE_FULL
+              : C.COLOR_RANGE_LIMITED;
       return new Av1Config(bitdepth, codecs, colorSpace, colorRange, colorTransfer);
 
     } catch (RuntimeException e) {

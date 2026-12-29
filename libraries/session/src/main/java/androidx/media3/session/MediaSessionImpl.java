@@ -341,8 +341,7 @@ import org.jspecify.annotations.Nullable;
             playerWrapper.removeListener(playerListener);
           }
           if (stubsReleased.compareAndSet(false, true)) {
-            sessionLegacyStub.release();
-            sessionStub.release();
+            releaseStubs();
           }
           latch.countDown();
         });
@@ -360,12 +359,20 @@ import org.jspecify.annotations.Nullable;
           // Regular release on the looper thread timed out. We attempt to release stub resources
           // on the main thread instead as an emergency path, ignoring any wrong-thread errors that
           // might throw in unlucky scenarios.
-          sessionLegacyStub.release();
-          sessionStub.release();
+          releaseStubs();
         } catch (RuntimeException e) {
           Log.w(TAG, "Exception thrown during emergency main thread release fallback", e);
         }
       }
+    }
+  }
+
+  private void releaseStubs() {
+    sessionLegacyStub.release();
+    sessionStub.release();
+    @Nullable MediaSessionServiceLegacyStub legacyBrowserService = getLegacyBrowserService();
+    if (legacyBrowserService != null) {
+      legacyBrowserService.release();
     }
   }
 
@@ -436,7 +443,7 @@ import org.jspecify.annotations.Nullable;
   }
 
   /**
-   * Returns whether the given {@link ControllerInfo} belongs to the the System UI controller.
+   * Returns whether the given {@link ControllerInfo} belongs to the System UI controller.
    *
    * @param controllerInfo The controller info.
    * @return Whether the controller info belongs to the System UI controller.
@@ -1212,6 +1219,9 @@ import org.jspecify.annotations.Nullable;
   protected @Nullable IBinder getLegacyBrowserServiceBinder() {
     MediaSessionServiceLegacyStub legacyStub;
     synchronized (lock) {
+      if (closed) {
+        return null;
+      }
       if (browserServiceLegacyStub == null) {
         browserServiceLegacyStub =
             createLegacyBrowserService(sessionLegacyStub.getSessionCompat().getSessionToken());
@@ -1656,11 +1666,11 @@ import org.jspecify.annotations.Nullable;
         case KEYCODE_MEDIA_PLAY:
         case KEYCODE_MEDIA_PAUSE:
         case KEYCODE_MEDIA_NEXT:
-        case KEYCODE_MEDIA_SKIP_FORWARD:
         case KEYCODE_MEDIA_PREVIOUS:
-        case KEYCODE_MEDIA_SKIP_BACKWARD:
         case KEYCODE_MEDIA_FAST_FORWARD:
+        case KEYCODE_MEDIA_SKIP_FORWARD:
         case KEYCODE_MEDIA_REWIND:
+        case KEYCODE_MEDIA_SKIP_BACKWARD:
         case KEYCODE_MEDIA_STOP:
           // The default implementation is handling action down of these key codes. Signal to handle
           // corresponding non-down actions as well.
@@ -1707,7 +1717,29 @@ import org.jspecify.annotations.Nullable;
         sessionLegacyStub.onSkipToNext();
         return true;
       } else if (callerInfo.getControllerVersion() != ControllerInfo.LEGACY_CONTROLLER_VERSION) {
-        sessionLegacyStub.getSessionCompat().getController().dispatchMediaButtonEvent(keyEvent);
+        if (keyCode == KEYCODE_MEDIA_SKIP_FORWARD) {
+          // Platform MediaController.dispatchMediaButtonEvent filters out SKIP_FORWARD via
+          // KeyEvent.isMediaSessionKey, so dispatch via TransportControls directly.
+          sessionLegacyStub.getSessionCompat().getController().getTransportControls().fastForward();
+        } else if (keyCode == KEYCODE_MEDIA_SKIP_BACKWARD) {
+          // Platform MediaController.dispatchMediaButtonEvent filters out SKIP_BACKWARD via
+          // KeyEvent.isMediaSessionKey, so dispatch via TransportControls directly.
+          sessionLegacyStub.getSessionCompat().getController().getTransportControls().rewind();
+        } else {
+          sessionLegacyStub.getSessionCompat().getController().dispatchMediaButtonEvent(keyEvent);
+        }
+        return true;
+      } else if (keyCode == KEYCODE_MEDIA_SKIP_FORWARD) {
+        // Platform MediaSession.Callback.onMediaButtonEvent does not handle SKIP_FORWARD.
+        sessionLegacyStub.onFastForward(
+            /* isPackageNameEnforcedByPlatform= */ Build.VERSION.SDK_INT >= 33
+                && KeyEvent.isMediaSessionKey(keyCode));
+        return true;
+      } else if (keyCode == KEYCODE_MEDIA_SKIP_BACKWARD) {
+        // Platform MediaSession.Callback.onMediaButtonEvent does not handle SKIP_BACKWARD.
+        sessionLegacyStub.onRewind(
+            /* isPackageNameEnforcedByPlatform= */ Build.VERSION.SDK_INT >= 33
+                && KeyEvent.isMediaSessionKey(keyCode));
         return true;
       }
       // This is an unhandled framework event. Return false to let the framework resolve by calling
@@ -1750,22 +1782,18 @@ import org.jspecify.annotations.Nullable;
         command = () -> sessionStub.pauseForControllerInfo(controllerInfo, UNKNOWN_SEQUENCE_NUMBER);
         break;
       case KEYCODE_MEDIA_NEXT:
-      case KEYCODE_MEDIA_SKIP_FORWARD:
-        command =
-            () -> sessionStub.seekToNextForControllerInfo(controllerInfo, UNKNOWN_SEQUENCE_NUMBER);
+        command = () -> applyNextOrPreviousMediaButtonKeyEvent(controllerInfo, /* isNext= */ true);
         break;
       case KEYCODE_MEDIA_PREVIOUS:
-      case KEYCODE_MEDIA_SKIP_BACKWARD:
-        command =
-            () ->
-                sessionStub.seekToPreviousForControllerInfo(
-                    controllerInfo, UNKNOWN_SEQUENCE_NUMBER);
+        command = () -> applyNextOrPreviousMediaButtonKeyEvent(controllerInfo, /* isNext= */ false);
         break;
       case KEYCODE_MEDIA_FAST_FORWARD:
+      case KEYCODE_MEDIA_SKIP_FORWARD:
         command =
             () -> sessionStub.seekForwardForControllerInfo(controllerInfo, UNKNOWN_SEQUENCE_NUMBER);
         break;
       case KEYCODE_MEDIA_REWIND:
+      case KEYCODE_MEDIA_SKIP_BACKWARD:
         command =
             () -> sessionStub.seekBackForControllerInfo(controllerInfo, UNKNOWN_SEQUENCE_NUMBER);
         break;
@@ -1786,6 +1814,31 @@ import org.jspecify.annotations.Nullable;
     command.run();
     sessionStub.getConnectedControllersManager().flushCommandQueue(controllerInfo);
     return true;
+  }
+
+  private void applyNextOrPreviousMediaButtonKeyEvent(
+      ControllerInfo controllerInfo, boolean isNext) {
+    ConnectedControllersManager<IBinder> controllersManager =
+        sessionStub.getConnectedControllersManager();
+    if (isNext) {
+      if (!controllersManager.isPlayerCommandAvailable(controllerInfo, Player.COMMAND_SEEK_TO_NEXT)
+          && controllersManager.isPlayerCommandAvailable(
+              controllerInfo, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)) {
+        sessionStub.seekToNextMediaItemForControllerInfo(controllerInfo, UNKNOWN_SEQUENCE_NUMBER);
+      } else {
+        sessionStub.seekToNextForControllerInfo(controllerInfo, UNKNOWN_SEQUENCE_NUMBER);
+      }
+    } else {
+      if (!controllersManager.isPlayerCommandAvailable(
+              controllerInfo, Player.COMMAND_SEEK_TO_PREVIOUS)
+          && controllersManager.isPlayerCommandAvailable(
+              controllerInfo, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)) {
+        sessionStub.seekToPreviousMediaItemForControllerInfo(
+            controllerInfo, UNKNOWN_SEQUENCE_NUMBER);
+      } else {
+        sessionStub.seekToPreviousForControllerInfo(controllerInfo, UNKNOWN_SEQUENCE_NUMBER);
+      }
+    }
   }
 
   private void postOrRunOnApplicationHandler(Runnable runnable) {

@@ -22,7 +22,6 @@ import static java.lang.annotation.ElementType.TYPE_USE;
 import androidx.annotation.IntDef;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
-import androidx.media3.common.MimeTypes;
 import androidx.media3.common.ParserException;
 import androidx.media3.common.util.ParsableByteArray;
 import androidx.media3.common.util.UnstableApi;
@@ -115,16 +114,9 @@ public class SubtitleExtractor implements Extractor {
     cueEncoder = new CueEncoder();
     subtitleData = Util.EMPTY_BYTE_ARRAY;
     scratchSampleArray = new ParsableByteArray();
-    // TODO: b/376693592 - Simplify this by taking the post-transformation Format as a parameter
-    //  instead.
     this.format =
         format != null
-            ? format
-                .buildUpon()
-                .setSampleMimeType(MimeTypes.APPLICATION_MEDIA3_CUES)
-                .setCodecs(format.sampleMimeType)
-                .setCueReplacementBehavior(subtitleParser.getCueReplacementBehavior())
-                .build()
+            ? SubtitleFormatUtil.getOutputFormat(format, subtitleParser.getCueReplacementBehavior())
             : null;
     samples = new ArrayList<>();
     state = STATE_CREATED;

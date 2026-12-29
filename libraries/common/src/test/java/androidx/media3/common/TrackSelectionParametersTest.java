@@ -17,6 +17,9 @@ package androidx.media3.common;
 
 import static androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED;
 import static androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED;
+import static androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.OFFLOAD_PATH_PREFERENCE_ENCODED_ONLY;
+import static androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.OFFLOAD_PATH_PREFERENCE_PCM_ONLY;
+import static androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.OFFLOAD_PATH_PREFERENCE_PCM_PREFERRED;
 import static com.google.common.truth.Truth.assertThat;
 
 import android.os.Bundle;
@@ -36,6 +39,7 @@ public final class TrackSelectionParametersTest {
   private static final String BUNDLE_FIELD_AUDIO_OFFLOAD_MODE_PREFERENCE =
       Util.intToStringMaxRadix(27);
   private static final String BUNDLE_FIELD_AUDIO_OFFLOAD_PREFERENCES = Util.intToStringMaxRadix(30);
+  private static final String BUNDLE_FIELD_OFFLOAD_PATH_PREFERENCE = Util.intToStringMaxRadix(4);
 
   @Test
   public void defaultValue_withoutChange_isAsExpected() {
@@ -64,6 +68,8 @@ public final class TrackSelectionParametersTest {
         .isEqualTo(AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED);
     assertThat(parameters.audioOffloadPreferences.isGaplessSupportRequired).isFalse();
     assertThat(parameters.audioOffloadPreferences.isSpeedChangeSupportRequired).isFalse();
+    assertThat(parameters.audioOffloadPreferences.offloadPathPreference)
+        .isEqualTo(OFFLOAD_PATH_PREFERENCE_ENCODED_ONLY);
     // Text
     assertThat(parameters.preferredAudioMimeTypes).isEmpty();
     assertThat(parameters.preferredTextLanguages).isEmpty();
@@ -115,6 +121,7 @@ public final class TrackSelectionParametersTest {
                 new AudioOffloadPreferences.Builder()
                     .setAudioOffloadMode(AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED)
                     .setIsSpeedChangeSupportRequired(true)
+                    .setOffloadPathPreference(OFFLOAD_PATH_PREFERENCE_PCM_PREFERRED)
                     .build())
             // Text
             .setPreferredTextLanguages("de", "en")
@@ -167,6 +174,8 @@ public final class TrackSelectionParametersTest {
         .isEqualTo(AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED);
     assertThat(parameters.audioOffloadPreferences.isGaplessSupportRequired).isFalse();
     assertThat(parameters.audioOffloadPreferences.isSpeedChangeSupportRequired).isTrue();
+    assertThat(parameters.audioOffloadPreferences.offloadPathPreference)
+        .isEqualTo(OFFLOAD_PATH_PREFERENCE_PCM_PREFERRED);
     // Text
     assertThat(parameters.preferredTextLanguages).containsExactly("de", "en").inOrder();
     assertThat(parameters.preferredTextRoleFlags).isEqualTo(C.ROLE_FLAG_CAPTION);
@@ -356,6 +365,8 @@ public final class TrackSelectionParametersTest {
     assertThat(audioOffloadPreferences.audioOffloadMode).isEqualTo(AUDIO_OFFLOAD_MODE_DISABLED);
     assertThat(audioOffloadPreferences.isGaplessSupportRequired).isFalse();
     assertThat(audioOffloadPreferences.isSpeedChangeSupportRequired).isFalse();
+    assertThat(audioOffloadPreferences.offloadPathPreference)
+        .isEqualTo(OFFLOAD_PATH_PREFERENCE_ENCODED_ONLY);
   }
 
   @Test
@@ -365,11 +376,82 @@ public final class TrackSelectionParametersTest {
             .setAudioOffloadMode(AUDIO_OFFLOAD_MODE_ENABLED)
             .setIsGaplessSupportRequired(true)
             .setIsSpeedChangeSupportRequired(false)
+            .setOffloadPathPreference(OFFLOAD_PATH_PREFERENCE_PCM_ONLY)
             .build();
 
     AudioOffloadPreferences copy = audioOffloadPreferences.buildUpon().build();
 
     assertThat(copy).isEqualTo(audioOffloadPreferences);
+  }
+
+  @Test
+  public void audioOffloadPreferences_roundTripViaBundle_yieldsEqualInstance() {
+    AudioOffloadPreferences audioOffloadPreferences =
+        new AudioOffloadPreferences.Builder()
+            .setAudioOffloadMode(AUDIO_OFFLOAD_MODE_ENABLED)
+            .setIsGaplessSupportRequired(true)
+            .setIsSpeedChangeSupportRequired(true)
+            .setOffloadPathPreference(OFFLOAD_PATH_PREFERENCE_PCM_PREFERRED)
+            .build();
+
+    AudioOffloadPreferences fromBundle =
+        AudioOffloadPreferences.fromBundle(audioOffloadPreferences.toBundle());
+
+    assertThat(fromBundle).isEqualTo(audioOffloadPreferences);
+    assertThat(fromBundle.offloadPathPreference).isEqualTo(OFFLOAD_PATH_PREFERENCE_PCM_PREFERRED);
+  }
+
+  @Test
+  public void audioOffloadPreferences_differentOffloadPathPreference_notEqual() {
+    AudioOffloadPreferences audioOffloadPreferencesWithEncodedOnly =
+        new AudioOffloadPreferences.Builder()
+            .setAudioOffloadMode(AUDIO_OFFLOAD_MODE_ENABLED)
+            .setOffloadPathPreference(OFFLOAD_PATH_PREFERENCE_ENCODED_ONLY)
+            .build();
+    AudioOffloadPreferences audioOffloadPreferencesWithPcmPreferred =
+        audioOffloadPreferencesWithEncodedOnly
+            .buildUpon()
+            .setOffloadPathPreference(OFFLOAD_PATH_PREFERENCE_PCM_PREFERRED)
+            .build();
+
+    assertThat(audioOffloadPreferencesWithEncodedOnly)
+        .isNotEqualTo(audioOffloadPreferencesWithPcmPreferred);
+    assertThat(audioOffloadPreferencesWithEncodedOnly.hashCode())
+        .isNotEqualTo(audioOffloadPreferencesWithPcmPreferred.hashCode());
+  }
+
+  @Test
+  public void audioOffloadPreferences_fromBundleWithoutPathPreference_usesEncodedOnly() {
+    Bundle bundle =
+        new AudioOffloadPreferences.Builder()
+            .setAudioOffloadMode(AUDIO_OFFLOAD_MODE_ENABLED)
+            .setOffloadPathPreference(OFFLOAD_PATH_PREFERENCE_PCM_ONLY)
+            .build()
+            .toBundle();
+    // Models a bundle created by a version that does not know offloadPathPreference.
+    bundle.remove(BUNDLE_FIELD_OFFLOAD_PATH_PREFERENCE);
+
+    AudioOffloadPreferences fromBundle = AudioOffloadPreferences.fromBundle(bundle);
+
+    assertThat(fromBundle.audioOffloadMode).isEqualTo(AUDIO_OFFLOAD_MODE_ENABLED);
+    assertThat(fromBundle.offloadPathPreference).isEqualTo(OFFLOAD_PATH_PREFERENCE_ENCODED_ONLY);
+  }
+
+  @Test
+  public void roundTripViaBundle_withAudioOffloadPreferences_yieldsEqualInstance() {
+    TrackSelectionParameters parameters =
+        new TrackSelectionParameters.Builder()
+            .setAudioOffloadPreferences(
+                new AudioOffloadPreferences.Builder()
+                    .setAudioOffloadMode(AUDIO_OFFLOAD_MODE_ENABLED)
+                    .setOffloadPathPreference(OFFLOAD_PATH_PREFERENCE_PCM_PREFERRED)
+                    .build())
+            .build();
+
+    TrackSelectionParameters fromBundle =
+        TrackSelectionParameters.fromBundle(parameters.toBundle());
+
+    assertThat(fromBundle).isEqualTo(parameters);
   }
 
   private static TrackGroup newTrackGroupWithIds(int... ids) {
