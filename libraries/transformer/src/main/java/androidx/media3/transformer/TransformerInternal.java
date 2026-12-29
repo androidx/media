@@ -776,7 +776,6 @@ import org.jspecify.annotations.Nullable;
                   maxFramesInEncoder,
                   logSessionId));
         } else {
-          Looper internalLooper = internalHandlerThread.getLooper();
           PacketConsumerVideoSampleExporter videoSampleExporter =
               new PacketConsumerVideoSampleExporter(
                   context,
@@ -792,8 +791,7 @@ import org.jspecify.annotations.Nullable;
                   /* initialTimestampOffsetUs= */ videoSampleTimestampOffsetUs,
                   allowedEncodingRotationDegrees,
                   logSessionId,
-                  internalLooper,
-                  clock.createHandler(internalLooper, /* callback= */ null));
+                  clock);
           assetLoaderInputTracker.registerSampleExporter(C.TRACK_TYPE_VIDEO, videoSampleExporter);
         }
       }
