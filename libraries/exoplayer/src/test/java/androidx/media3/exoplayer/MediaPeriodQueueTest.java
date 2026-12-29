@@ -2086,7 +2086,6 @@ public final class MediaPeriodQueueTest {
             /* discontinuityStartPositionUs= */ 0,
             /* totalBufferedDurationUs= */ 0,
             SystemClock.elapsedRealtime(),
-            /* trackGroups= */ null,
             /* trackSelectorResult= */ null,
             /* staticMetadata= */ ImmutableList.of());
 
@@ -2124,7 +2123,6 @@ public final class MediaPeriodQueueTest {
             /* discontinuityStartPositionUs= */ 0,
             /* totalBufferedDurationUs= */ 0,
             SystemClock.elapsedRealtime(),
-            /* trackGroups= */ null,
             /* trackSelectorResult= */ null,
             /* staticMetadata= */ ImmutableList.of());
     assertThat(playbackInfo.periodId.isAd()).isTrue();
@@ -2160,7 +2158,6 @@ public final class MediaPeriodQueueTest {
             /* discontinuityStartPositionUs= */ 0,
             /* totalBufferedDurationUs= */ 0,
             SystemClock.elapsedRealtime(),
-            /* trackGroups= */ null,
             /* trackSelectorResult= */ null,
             /* staticMetadata= */ ImmutableList.of());
     assertThat(playbackInfo.periodId.isAd()).isTrue();
@@ -2195,7 +2192,6 @@ public final class MediaPeriodQueueTest {
             /* discontinuityStartPositionUs= */ 0,
             /* totalBufferedDurationUs= */ 0,
             SystemClock.elapsedRealtime(),
-            /* trackGroups= */ null,
             /* trackSelectorResult= */ null,
             /* staticMetadata= */ ImmutableList.of());
     assertThat(playbackInfo.periodId).isEqualTo(placeholder);
@@ -2233,7 +2229,6 @@ public final class MediaPeriodQueueTest {
             /* discontinuityStartPositionUs= */ 0,
             /* totalBufferedDurationUs= */ 0,
             SystemClock.elapsedRealtime(),
-            /* trackGroups= */ null,
             /* trackSelectorResult= */ null,
             /* staticMetadata= */ ImmutableList.of());
     assertThat(playbackInfo.periodId).isEqualTo(placeholder);
@@ -2278,7 +2273,6 @@ public final class MediaPeriodQueueTest {
             Player.STATE_READY,
             /* playbackError= */ null,
             /* isLoading= */ false,
-            /* trackGroups= */ null,
             /* trackSelectorResult= */ null,
             /* staticMetadata= */ ImmutableList.of(),
             /* loadingMediaPeriodId= */ null,
@@ -2335,7 +2329,6 @@ public final class MediaPeriodQueueTest {
             /* discontinuityStartPositionUs= */ 0,
             /* totalBufferedDurationUs= */ 0,
             SystemClock.elapsedRealtime(),
-            /* trackGroups= */ null,
             /* trackSelectorResult= */ null,
             /* staticMetadata= */ ImmutableList.of());
     adPlaybackState =
@@ -2387,7 +2380,6 @@ public final class MediaPeriodQueueTest {
             /* discontinuityStartPositionUs= */ 0,
             /* totalBufferedDurationUs= */ 0,
             SystemClock.elapsedRealtime(),
-            /* trackGroups= */ null,
             /* trackSelectorResult= */ null,
             /* staticMetadata= */ ImmutableList.of());
     adPlaybackState =
@@ -2439,7 +2431,6 @@ public final class MediaPeriodQueueTest {
             /* discontinuityStartPositionUs= */ 0,
             /* totalBufferedDurationUs= */ 0,
             SystemClock.elapsedRealtime(),
-            /* trackGroups= */ null,
             /* trackSelectorResult= */ null,
             /* staticMetadata= */ ImmutableList.of());
     adPlaybackState =
@@ -2488,7 +2479,6 @@ public final class MediaPeriodQueueTest {
             /* discontinuityStartPositionUs= */ 0,
             /* totalBufferedDurationUs= */ 0,
             SystemClock.elapsedRealtime(),
-            /* trackGroups= */ null,
             /* trackSelectorResult= */ null,
             /* staticMetadata= */ ImmutableList.of());
     adPlaybackState =
@@ -2535,7 +2525,6 @@ public final class MediaPeriodQueueTest {
             /* discontinuityStartPositionUs= */ 0,
             /* totalBufferedDurationUs= */ 0,
             SystemClock.elapsedRealtime(),
-            /* trackGroups= */ null,
             /* trackSelectorResult= */ null,
             /* staticMetadata= */ ImmutableList.of());
 
@@ -2578,7 +2567,6 @@ public final class MediaPeriodQueueTest {
             /* discontinuityStartPositionUs= */ 0,
             /* totalBufferedDurationUs= */ 0,
             SystemClock.elapsedRealtime(),
-            /* trackGroups= */ null,
             /* trackSelectorResult= */ null,
             /* staticMetadata= */ ImmutableList.of());
     adPlaybackState =
@@ -2628,7 +2616,6 @@ public final class MediaPeriodQueueTest {
             /* discontinuityStartPositionUs= */ 0,
             /* totalBufferedDurationUs= */ 0,
             SystemClock.elapsedRealtime(),
-            /* trackGroups= */ null,
             /* trackSelectorResult= */ null,
             /* staticMetadata= */ ImmutableList.of());
     adPlaybackState =
@@ -2676,7 +2663,6 @@ public final class MediaPeriodQueueTest {
             /* discontinuityStartPositionUs= */ 0,
             /* totalBufferedDurationUs= */ 0,
             SystemClock.elapsedRealtime(),
-            /* trackGroups= */ null,
             /* trackSelectorResult= */ null,
             /* staticMetadata= */ ImmutableList.of());
 
@@ -3191,7 +3177,6 @@ public final class MediaPeriodQueueTest {
             Player.STATE_READY,
             /* playbackError= */ null,
             /* isLoading= */ false,
-            /* trackGroups= */ null,
             /* trackSelectorResult= */ null,
             /* staticMetadata= */ ImmutableList.of(),
             /* loadingMediaPeriodId= */ null,
@@ -3237,7 +3222,6 @@ public final class MediaPeriodQueueTest {
             /* discontinuityStartPositionUs= */ 0,
             /* totalBufferedDurationUs= */ 0,
             SystemClock.elapsedRealtime(),
-            /* trackGroups= */ null,
             /* trackSelectorResult= */ null,
             /* staticMetadata= */ ImmutableList.of());
   }

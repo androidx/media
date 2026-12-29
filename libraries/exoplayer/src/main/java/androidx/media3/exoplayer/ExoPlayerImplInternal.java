@@ -2257,7 +2257,6 @@ import org.jspecify.annotations.Nullable;
             playbackInfo.playbackState,
             resetError ? null : playbackInfo.playbackError,
             /* isLoading= */ false,
-            resetTrackInfo ? TrackGroupArray.EMPTY : playbackInfo.trackGroups,
             resetTrackInfo ? emptyTrackSelectorResult : playbackInfo.trackSelectorResult,
             resetTrackInfo ? ImmutableList.of() : playbackInfo.staticMetadata,
             mediaPeriodId,
@@ -3983,15 +3982,10 @@ import org.jspecify.annotations.Nullable;
             || positionUs != playbackInfo.positionUs
             || !mediaPeriodId.equals(playbackInfo.periodId);
     resetPendingPauseAtEndOfPlayingPeriod();
-    TrackGroupArray trackGroupArray = playbackInfo.trackGroups;
     TrackSelectorResult trackSelectorResult = playbackInfo.trackSelectorResult;
     List<Metadata> staticMetadata = playbackInfo.staticMetadata;
     if (mediaSourceList.isPrepared()) {
       @Nullable MediaPeriodHolder playingPeriodHolder = queue.getPlayingPeriod();
-      trackGroupArray =
-          playingPeriodHolder == null
-              ? TrackGroupArray.EMPTY
-              : playingPeriodHolder.getTrackGroups();
       trackSelectorResult =
           playingPeriodHolder == null
               ? emptyTrackSelectorResult
@@ -4006,7 +4000,6 @@ import org.jspecify.annotations.Nullable;
       maybeUpdateOffloadScheduling();
     } else if (!mediaPeriodId.equals(playbackInfo.periodId)) {
       // Reset previously kept track info if unprepared and the period changes.
-      trackGroupArray = TrackGroupArray.EMPTY;
       trackSelectorResult = emptyTrackSelectorResult;
       staticMetadata = ImmutableList.of();
     }
@@ -4020,7 +4013,6 @@ import org.jspecify.annotations.Nullable;
         discontinuityStartPositionUs,
         getTotalBufferedDurationUs(),
         clock.elapsedRealtime(),
-        trackGroupArray,
         trackSelectorResult,
         staticMetadata);
   }

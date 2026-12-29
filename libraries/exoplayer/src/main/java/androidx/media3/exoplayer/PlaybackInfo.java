@@ -28,7 +28,6 @@ import androidx.media3.common.Timeline;
 import androidx.media3.common.util.Clock;
 import androidx.media3.common.util.Util;
 import androidx.media3.exoplayer.source.MediaSource.MediaPeriodId;
-import androidx.media3.exoplayer.source.TrackGroupArray;
 import androidx.media3.exoplayer.trackselection.TrackSelectorResult;
 import com.google.common.collect.ImmutableList;
 import java.util.List;
@@ -81,9 +80,6 @@ import org.jspecify.annotations.Nullable;
 
   /** Whether the player is currently loading. */
   public final boolean isLoading;
-
-  /** The currently available track groups. */
-  public final TrackGroupArray trackGroups;
 
   /** The result of the current track selection. */
   public final TrackSelectorResult trackSelectorResult;
@@ -157,7 +153,6 @@ import org.jspecify.annotations.Nullable;
         Player.STATE_IDLE,
         /* playbackError= */ null,
         /* isLoading= */ false,
-        TrackGroupArray.EMPTY,
         emptyTrackSelectorResult,
         /* staticMetadata= */ ImmutableList.of(),
         PLACEHOLDER_MEDIA_PERIOD_ID,
@@ -182,7 +177,6 @@ import org.jspecify.annotations.Nullable;
    * @param playbackState See {@link #playbackState}.
    * @param playbackError See {@link #playbackError}.
    * @param isLoading See {@link #isLoading}.
-   * @param trackGroups See {@link #trackGroups}.
    * @param trackSelectorResult See {@link #trackSelectorResult}.
    * @param staticMetadata See {@link #staticMetadata}.
    * @param loadingMediaPeriodId See {@link #loadingMediaPeriodId}.
@@ -205,7 +199,6 @@ import org.jspecify.annotations.Nullable;
       @Player.State int playbackState,
       @Nullable ExoPlaybackException playbackError,
       boolean isLoading,
-      TrackGroupArray trackGroups,
       TrackSelectorResult trackSelectorResult,
       List<Metadata> staticMetadata,
       MediaPeriodId loadingMediaPeriodId,
@@ -226,7 +219,6 @@ import org.jspecify.annotations.Nullable;
     this.playbackState = playbackState;
     this.playbackError = playbackError;
     this.isLoading = isLoading;
-    this.trackGroups = trackGroups;
     this.trackSelectorResult = trackSelectorResult;
     this.staticMetadata = staticMetadata;
     this.loadingMediaPeriodId = loadingMediaPeriodId;
@@ -257,7 +249,6 @@ import org.jspecify.annotations.Nullable;
    * @param totalBufferedDurationUs New buffered duration. See {@link #totalBufferedDurationUs}.
    * @param currentElapsedTimeMs The current elapsed real-time in milliseconds (e.g., from {@link
    *     Clock#elapsedRealtime()}).
-   * @param trackGroups The track groups for the new position. See {@link #trackGroups}.
    * @param trackSelectorResult The track selector result for the new position. See {@link
    *     #trackSelectorResult}.
    * @param staticMetadata The static metadata for the track selections. See {@link
@@ -272,7 +263,6 @@ import org.jspecify.annotations.Nullable;
       long discontinuityStartPositionUs,
       long totalBufferedDurationUs,
       long currentElapsedTimeMs,
-      TrackGroupArray trackGroups,
       TrackSelectorResult trackSelectorResult,
       List<Metadata> staticMetadata) {
     return new PlaybackInfo(
@@ -283,7 +273,6 @@ import org.jspecify.annotations.Nullable;
         playbackState,
         playbackError,
         isLoading,
-        trackGroups,
         trackSelectorResult,
         staticMetadata,
         loadingMediaPeriodId,
@@ -315,7 +304,6 @@ import org.jspecify.annotations.Nullable;
         playbackState,
         playbackError,
         isLoading,
-        trackGroups,
         trackSelectorResult,
         staticMetadata,
         loadingMediaPeriodId,
@@ -347,7 +335,6 @@ import org.jspecify.annotations.Nullable;
         playbackState,
         playbackError,
         isLoading,
-        trackGroups,
         trackSelectorResult,
         staticMetadata,
         loadingMediaPeriodId,
@@ -379,7 +366,6 @@ import org.jspecify.annotations.Nullable;
         playbackState,
         playbackError,
         isLoading,
-        trackGroups,
         trackSelectorResult,
         staticMetadata,
         loadingMediaPeriodId,
@@ -411,7 +397,6 @@ import org.jspecify.annotations.Nullable;
         playbackState,
         playbackError,
         isLoading,
-        trackGroups,
         trackSelectorResult,
         staticMetadata,
         loadingMediaPeriodId,
@@ -443,7 +428,6 @@ import org.jspecify.annotations.Nullable;
         playbackState,
         playbackError,
         isLoading,
-        trackGroups,
         trackSelectorResult,
         staticMetadata,
         loadingMediaPeriodId,
@@ -482,7 +466,6 @@ import org.jspecify.annotations.Nullable;
         playbackState,
         playbackError,
         isLoading,
-        trackGroups,
         trackSelectorResult,
         staticMetadata,
         loadingMediaPeriodId,
@@ -514,7 +497,6 @@ import org.jspecify.annotations.Nullable;
         playbackState,
         playbackError,
         isLoading,
-        trackGroups,
         trackSelectorResult,
         staticMetadata,
         loadingMediaPeriodId,
@@ -546,7 +528,6 @@ import org.jspecify.annotations.Nullable;
         playbackState,
         playbackError,
         isLoading,
-        trackGroups,
         trackSelectorResult,
         staticMetadata,
         loadingMediaPeriodId,
@@ -582,7 +563,6 @@ import org.jspecify.annotations.Nullable;
         playbackState,
         playbackError,
         isLoading,
-        trackGroups,
         trackSelectorResult,
         staticMetadata,
         loadingMediaPeriodId,
@@ -619,7 +599,6 @@ import org.jspecify.annotations.Nullable;
         playbackState,
         playbackError,
         isLoading,
-        trackGroups,
         trackSelectorResult,
         staticMetadata,
         loadingMediaPeriodId,

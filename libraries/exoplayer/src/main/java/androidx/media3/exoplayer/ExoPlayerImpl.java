@@ -116,7 +116,6 @@ import androidx.media3.exoplayer.source.TimelineWithUpdatedMediaItem;
 import androidx.media3.exoplayer.source.TrackGroupArray;
 import androidx.media3.exoplayer.text.TextOutput;
 import androidx.media3.exoplayer.trackselection.ExoTrackSelection;
-import androidx.media3.exoplayer.trackselection.TrackSelectionArray;
 import androidx.media3.exoplayer.trackselection.TrackSelector;
 import androidx.media3.exoplayer.trackselection.TrackSelectorResult;
 import androidx.media3.exoplayer.upstream.BandwidthMeter;
@@ -1356,20 +1355,6 @@ import org.jspecify.annotations.Nullable;
   public TrackSelector getTrackSelector() {
     verifyApplicationThread();
     return trackSelector;
-  }
-
-  @Override
-  @Deprecated
-  public TrackGroupArray getCurrentTrackGroups() {
-    verifyApplicationThread();
-    return playbackInfo.trackGroups;
-  }
-
-  @Override
-  @Deprecated
-  public TrackSelectionArray getCurrentTrackSelections() {
-    verifyApplicationThread();
-    return new TrackSelectionArray(playbackInfo.trackSelectorResult.selections);
   }
 
   @Override
@@ -2866,7 +2851,6 @@ import org.jspecify.annotations.Nullable;
               /* discontinuityStartPositionUs= */ positionUs,
               /* totalBufferedDurationUs= */ 0,
               clock.elapsedRealtime(),
-              TrackGroupArray.EMPTY,
               emptyTrackSelectorResult,
               /* staticMetadata= */ ImmutableList.of());
       playbackInfo = playbackInfo.copyWithLoadingMediaPeriodId(dummyMediaPeriodId);
@@ -2904,7 +2888,6 @@ import org.jspecify.annotations.Nullable;
               /* discontinuityStartPositionUs= */ newContentPositionUs,
               /* totalBufferedDurationUs= */ 0,
               clock.elapsedRealtime(),
-              playingPeriodChanged ? TrackGroupArray.EMPTY : playbackInfo.trackGroups,
               playingPeriodChanged ? emptyTrackSelectorResult : playbackInfo.trackSelectorResult,
               playingPeriodChanged ? ImmutableList.of() : playbackInfo.staticMetadata);
       playbackInfo = playbackInfo.copyWithLoadingMediaPeriodId(newPeriodId);
@@ -2931,7 +2914,6 @@ import org.jspecify.annotations.Nullable;
                 playbackInfo.discontinuityStartPositionUs,
                 /* totalBufferedDurationUs= */ maskedBufferedPositionUs - playbackInfo.positionUs,
                 clock.elapsedRealtime(),
-                playbackInfo.trackGroups,
                 playbackInfo.trackSelectorResult,
                 playbackInfo.staticMetadata);
         playbackInfo = playbackInfo.copyWithLoadingMediaPeriodId(newPeriodId);
@@ -2956,7 +2938,6 @@ import org.jspecify.annotations.Nullable;
               /* discontinuityStartPositionUs= */ newContentPositionUs,
               maskedTotalBufferedDurationUs,
               clock.elapsedRealtime(),
-              playbackInfo.trackGroups,
               playbackInfo.trackSelectorResult,
               playbackInfo.staticMetadata);
       playbackInfo.bufferedPositionUs = maskedBufferedPositionUs;

@@ -65,10 +65,8 @@ import androidx.media3.exoplayer.metadata.MetadataRenderer;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.exoplayer.source.MediaSource;
 import androidx.media3.exoplayer.source.ShuffleOrder;
-import androidx.media3.exoplayer.source.TrackGroupArray;
 import androidx.media3.exoplayer.text.TextRenderer;
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
-import androidx.media3.exoplayer.trackselection.TrackSelectionArray;
 import androidx.media3.exoplayer.trackselection.TrackSelector;
 import androidx.media3.exoplayer.upstream.BandwidthMeter;
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter;
@@ -1407,27 +1405,6 @@ public interface ExoPlayer extends Player {
    */
   @UnstableApi
   @Nullable TrackSelector getTrackSelector();
-
-  /**
-   * Returns the available track groups.
-   *
-   * @see Listener#onTracksChanged(Tracks)
-   * @deprecated Use {@link #getCurrentTracks()}.
-   */
-  @UnstableApi
-  @Deprecated
-  TrackGroupArray getCurrentTrackGroups();
-
-  /**
-   * Returns the current track selections for each renderer, which may include {@code null} elements
-   * if some renderers do not have any selected tracks.
-   *
-   * @see Listener#onTracksChanged(Tracks)
-   * @deprecated Use {@link #getCurrentTracks()}.
-   */
-  @UnstableApi
-  @Deprecated
-  TrackSelectionArray getCurrentTrackSelections();
 
   /**
    * Returns the {@link Looper} associated with the playback thread.
