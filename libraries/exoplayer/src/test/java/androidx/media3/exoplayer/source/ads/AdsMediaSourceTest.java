@@ -1562,6 +1562,245 @@ public final class AdsMediaSourceTest {
     contentMediaSource.assertReleased();
   }
 
+  @Test
+  public void builder_requiredParameters_buildsConfiguredSource() {
+    FakeMediaSource contentSource = new FakeMediaSource(CONTENT_TIMELINE);
+    DataSpec adTagDataSpec = new DataSpec(Uri.parse("https://example.com/adtag"));
+    Object adsId = new Object();
+    FakeMediaSourceFactory adMediaSourceFactory = new FakeMediaSourceFactory();
+    AdViewProvider adViewProvider = () -> null;
+    CapturingAdsLoader adsLoader = new CapturingAdsLoader();
+
+    AdsMediaSource builtSource =
+        new AdsMediaSource.Builder()
+            .setContentMediaSource(contentSource)
+            .setAdTagDataSpec(adTagDataSpec)
+            .setAdsId(adsId)
+            .setAdMediaSourceFactory(adMediaSourceFactory)
+            .setAdsLoader(adsLoader)
+            .setAdViewProvider(adViewProvider)
+            .build();
+
+    builtSource.prepareSource((source, timeline) -> {}, PlayerId.UNSET, BandwidthMeter.NO_OP);
+    shadowOf(Looper.getMainLooper()).idle();
+    assertThat(builtSource.getMediaItem()).isEqualTo(contentSource.getMediaItem());
+    assertThat(builtSource.getAdsId()).isSameInstanceAs(adsId);
+    assertThat(adsLoader.supportedContentTypes).isEqualTo(adMediaSourceFactory.getSupportedTypes());
+    assertThat(adsLoader.startedSource).isSameInstanceAs(builtSource);
+    assertThat(adsLoader.startedDataSpec).isSameInstanceAs(adTagDataSpec);
+    assertThat(adsLoader.startedAdsId).isSameInstanceAs(adsId);
+    assertThat(adsLoader.startedAdViewProvider).isSameInstanceAs(adViewProvider);
+    assertThat(adsLoader.eventListener).isNotNull();
+  }
+
+  @Test
+  public void builder_defaultOptions_usesLazyPreparationAndNoAdClipping() {
+    FakeMediaSource contentSource = new FakeMediaSource(CONTENT_TIMELINE);
+    CapturingAdsLoader adsLoader = new CapturingAdsLoader();
+    AdsMediaSource.Builder builder = createBuilderForPrerollAd(contentSource, adsLoader);
+    AdPlaybackState adPlaybackState =
+        PREROLL_AD_PLAYBACK_STATE.withAdDurationsUs(
+            /* adGroupIndex= */ 0, /* adDurationsUs...= */ 10L);
+
+    AdsMediaSource builtSource = builder.build();
+
+    AdPlaybackState publishedAdPlaybackState =
+        preparePrerollAndGetPublishedAdPlaybackState(builtSource, adsLoader, adPlaybackState);
+    assertThat(contentSource.isPrepared()).isFalse();
+    // Unclipped: uses the ad source duration rather than 10us from AdPlaybackState.
+    assertThat(publishedAdPlaybackState.getAdGroup(/* adGroupIndex= */ 0).durationsUs[0])
+        .isEqualTo(PREROLL_AD_DURATION_US);
+  }
+
+  @Test
+  public void builder_nonDefaultOptions_disablesLazyPreparationAndEnablesAdClipping() {
+    FakeMediaSource contentSource = new FakeMediaSource(CONTENT_TIMELINE);
+    CapturingAdsLoader adsLoader = new CapturingAdsLoader();
+    AdsMediaSource.Builder builder = createBuilderForPrerollAd(contentSource, adsLoader);
+    AdPlaybackState adPlaybackState =
+        PREROLL_AD_PLAYBACK_STATE.withAdDurationsUs(
+            /* adGroupIndex= */ 0, /* adDurationsUs...= */ 10L);
+
+    AdsMediaSource builtSource =
+        builder.setUseLazyContentSourcePreparation(false).setUseAdMediaSourceClipping(true).build();
+
+    AdPlaybackState publishedAdPlaybackState =
+        preparePrerollAndGetPublishedAdPlaybackState(builtSource, adsLoader, adPlaybackState);
+    assertThat(contentSource.isPrepared()).isTrue();
+    assertThat(publishedAdPlaybackState.getAdGroup(/* adGroupIndex= */ 0).durationsUs[0])
+        .isEqualTo(10L);
+  }
+
+  @Test
+  public void builder_calledAfterBuild_throwsIllegalStateException() {
+    FakeMediaSource contentSource = new FakeMediaSource();
+    FakeMediaSourceFactory adMediaSourceFactory = new FakeMediaSourceFactory();
+    AdsLoader adsLoader = new NoOpAdsLoader();
+    AdViewProvider adViewProvider = () -> null;
+    AdsMediaSource.Builder builder =
+        new AdsMediaSource.Builder()
+            .setContentMediaSource(contentSource)
+            .setAdTagDataSpec(TEST_ADS_DATA_SPEC)
+            .setAdsId(TEST_ADS_ID)
+            .setAdMediaSourceFactory(adMediaSourceFactory)
+            .setAdsLoader(adsLoader)
+            .setAdViewProvider(adViewProvider);
+
+    AdsMediaSource unused = builder.build();
+
+    assertThrows(IllegalStateException.class, () -> builder.setContentMediaSource(contentSource));
+    assertThrows(IllegalStateException.class, () -> builder.setAdTagDataSpec(TEST_ADS_DATA_SPEC));
+    assertThrows(IllegalStateException.class, () -> builder.setAdsId(TEST_ADS_ID));
+    assertThrows(
+        IllegalStateException.class, () -> builder.setAdMediaSourceFactory(adMediaSourceFactory));
+    assertThrows(IllegalStateException.class, () -> builder.setAdsLoader(adsLoader));
+    assertThrows(IllegalStateException.class, () -> builder.setAdViewProvider(adViewProvider));
+    assertThrows(
+        IllegalStateException.class, () -> builder.setUseLazyContentSourcePreparation(false));
+    assertThrows(IllegalStateException.class, () -> builder.setUseAdMediaSourceClipping(true));
+    assertThrows(IllegalStateException.class, builder::build);
+  }
+
+  @Test
+  public void builder_missingRequiredProperty_throwsIllegalStateException() {
+    MediaSource contentSource = new FakeMediaSource();
+    MediaSource.Factory adMediaSourceFactory = new FakeMediaSourceFactory();
+    AdsLoader adsLoader = new NoOpAdsLoader();
+    AdViewProvider adViewProvider = () -> null;
+    AdsMediaSource.Builder missingContentSource =
+        new AdsMediaSource.Builder()
+            .setAdTagDataSpec(TEST_ADS_DATA_SPEC)
+            .setAdsId(TEST_ADS_ID)
+            .setAdMediaSourceFactory(adMediaSourceFactory)
+            .setAdsLoader(adsLoader)
+            .setAdViewProvider(adViewProvider);
+    AdsMediaSource.Builder missingAdTagDataSpec =
+        new AdsMediaSource.Builder()
+            .setContentMediaSource(contentSource)
+            .setAdsId(TEST_ADS_ID)
+            .setAdMediaSourceFactory(adMediaSourceFactory)
+            .setAdsLoader(adsLoader)
+            .setAdViewProvider(adViewProvider);
+    AdsMediaSource.Builder missingAdsId =
+        new AdsMediaSource.Builder()
+            .setContentMediaSource(contentSource)
+            .setAdTagDataSpec(TEST_ADS_DATA_SPEC)
+            .setAdMediaSourceFactory(adMediaSourceFactory)
+            .setAdsLoader(adsLoader)
+            .setAdViewProvider(adViewProvider);
+    AdsMediaSource.Builder missingAdMediaSourceFactory =
+        new AdsMediaSource.Builder()
+            .setContentMediaSource(contentSource)
+            .setAdTagDataSpec(TEST_ADS_DATA_SPEC)
+            .setAdsId(TEST_ADS_ID)
+            .setAdsLoader(adsLoader)
+            .setAdViewProvider(adViewProvider);
+    AdsMediaSource.Builder missingAdsLoader =
+        new AdsMediaSource.Builder()
+            .setContentMediaSource(contentSource)
+            .setAdTagDataSpec(TEST_ADS_DATA_SPEC)
+            .setAdsId(TEST_ADS_ID)
+            .setAdMediaSourceFactory(adMediaSourceFactory)
+            .setAdViewProvider(adViewProvider);
+    AdsMediaSource.Builder missingAdViewProvider =
+        new AdsMediaSource.Builder()
+            .setContentMediaSource(contentSource)
+            .setAdTagDataSpec(TEST_ADS_DATA_SPEC)
+            .setAdsId(TEST_ADS_ID)
+            .setAdMediaSourceFactory(adMediaSourceFactory)
+            .setAdsLoader(adsLoader);
+
+    assertThrows(IllegalStateException.class, missingContentSource::build);
+    assertThrows(IllegalStateException.class, missingAdTagDataSpec::build);
+    assertThrows(IllegalStateException.class, missingAdsId::build);
+    assertThrows(IllegalStateException.class, missingAdMediaSourceFactory::build);
+    assertThrows(IllegalStateException.class, missingAdsLoader::build);
+    assertThrows(IllegalStateException.class, missingAdViewProvider::build);
+  }
+
+  @Test
+  public void builder_nullRequiredArgument_throwsNullPointerException() {
+    AdsMediaSource.Builder builder = new AdsMediaSource.Builder();
+
+    assertThrows(NullPointerException.class, () -> builder.setContentMediaSource(null));
+    assertThrows(NullPointerException.class, () -> builder.setAdTagDataSpec(null));
+    assertThrows(NullPointerException.class, () -> builder.setAdsId(null));
+    assertThrows(NullPointerException.class, () -> builder.setAdMediaSourceFactory(null));
+    assertThrows(NullPointerException.class, () -> builder.setAdsLoader(null));
+    assertThrows(NullPointerException.class, () -> builder.setAdViewProvider(null));
+  }
+
+  private static AdsMediaSource.Builder createBuilderForPrerollAd(
+      FakeMediaSource contentSource, CapturingAdsLoader adsLoader) {
+    FakeMediaSourceFactory adMediaSourceFactory =
+        new FakeMediaSourceFactory(
+            new FakeTimeline.TimelineWindowDefinition.Builder()
+                .setDurationUs(PREROLL_AD_DURATION_US)
+                .setWindowPositionInFirstPeriodUs(0));
+    return new AdsMediaSource.Builder()
+        .setContentMediaSource(contentSource)
+        .setAdTagDataSpec(TEST_ADS_DATA_SPEC)
+        .setAdsId(TEST_ADS_ID)
+        .setAdMediaSourceFactory(adMediaSourceFactory)
+        .setAdsLoader(adsLoader)
+        .setAdViewProvider(() -> null);
+  }
+
+  private static AdPlaybackState preparePrerollAndGetPublishedAdPlaybackState(
+      AdsMediaSource adsMediaSource,
+      CapturingAdsLoader adsLoader,
+      AdPlaybackState adPlaybackState) {
+    AtomicReference<Timeline> latestTimelineRef = new AtomicReference<>();
+    adsMediaSource.prepareSource(
+        (source, timeline) -> latestTimelineRef.set(timeline),
+        PlayerId.UNSET,
+        BandwidthMeter.NO_OP);
+    shadowOf(Looper.getMainLooper()).idle();
+    checkNotNull(adsLoader.eventListener).onAdPlaybackState(adPlaybackState);
+    shadowOf(Looper.getMainLooper()).idle();
+    adsMediaSource.createPeriod(
+        new MediaPeriodId(
+            CONTENT_PERIOD_UID,
+            /* adGroupIndex= */ 0,
+            /* adIndexInAdGroup= */ 0,
+            /* windowSequenceNumber= */ 0),
+        mock(Allocator.class),
+        /* startPositionUs= */ 0);
+    shadowOf(Looper.getMainLooper()).idle();
+    return checkNotNull(latestTimelineRef.get())
+        .getPeriod(/* periodIndex= */ 0, new Timeline.Period())
+        .adPlaybackState;
+  }
+
+  private static final class CapturingAdsLoader extends NoOpAdsLoader {
+
+    int @Nullable [] supportedContentTypes;
+    @Nullable AdsMediaSource startedSource;
+    @Nullable DataSpec startedDataSpec;
+    @Nullable Object startedAdsId;
+    @Nullable AdViewProvider startedAdViewProvider;
+    @Nullable EventListener eventListener;
+
+    @Override
+    public void setSupportedContentTypes(@C.ContentType int... contentTypes) {
+      supportedContentTypes = contentTypes;
+    }
+
+    @Override
+    public void start(
+        AdsMediaSource adsMediaSource,
+        DataSpec adTagDataSpec,
+        Object adsId,
+        AdViewProvider adViewProvider,
+        EventListener eventListener) {
+      startedSource = adsMediaSource;
+      startedDataSpec = adTagDataSpec;
+      startedAdsId = adsId;
+      startedAdViewProvider = adViewProvider;
+      this.eventListener = eventListener;
+    }
+  }
+
   private static class NoOpAdsLoader implements AdsLoader {
 
     @Override

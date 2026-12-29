@@ -72,6 +72,198 @@ import org.jspecify.annotations.Nullable;
 @UnstableApi
 public final class AdsMediaSource extends CompositeMediaSource<MediaPeriodId> {
 
+  /** A builder for {@link AdsMediaSource} instances. */
+  public static final class Builder {
+
+    private @Nullable MediaSource contentMediaSource;
+    private @Nullable DataSpec adTagDataSpec;
+    private @Nullable Object adsId;
+    private MediaSource.@Nullable Factory adMediaSourceFactory;
+    private @Nullable AdsLoader adsLoader;
+    private @Nullable AdViewProvider adViewProvider;
+    private boolean useLazyContentSourcePreparation;
+    private boolean useAdMediaSourceClipping;
+    private boolean buildCalled;
+
+    /** Creates a builder. */
+    public Builder() {
+      useLazyContentSourcePreparation = true;
+      useAdMediaSourceClipping = false;
+    }
+
+    /**
+     * Sets the {@link MediaSource} providing the content to play.
+     *
+     * <p>This parameter is required and must be set before calling {@link #build()}.
+     *
+     * @param contentMediaSource The {@link MediaSource} providing the content to play.
+     * @return This builder.
+     * @throws IllegalStateException If {@link #build()} has already been called.
+     */
+    @CanIgnoreReturnValue
+    public Builder setContentMediaSource(MediaSource contentMediaSource) {
+      checkState(!buildCalled);
+      this.contentMediaSource = checkNotNull(contentMediaSource);
+      return this;
+    }
+
+    /**
+     * Sets the {@link DataSpec} of the ad tag to load.
+     *
+     * <p>This parameter is required and must be set before calling {@link #build()}.
+     *
+     * @param adTagDataSpec The data specification of the ad tag to load.
+     * @return This builder.
+     * @throws IllegalStateException If {@link #build()} has already been called.
+     */
+    @CanIgnoreReturnValue
+    public Builder setAdTagDataSpec(DataSpec adTagDataSpec) {
+      checkState(!buildCalled);
+      this.adTagDataSpec = checkNotNull(adTagDataSpec);
+      return this;
+    }
+
+    /**
+     * Sets an opaque identifier for ad playback state associated with the built {@link
+     * AdsMediaSource}.
+     *
+     * <p>Ad loading and playback state is shared among all playlist items that have the same ads id
+     * (by {@link Object#equals(Object) equality}), so it is important to pass the same identifiers
+     * when constructing playlist items each time the player returns to the foreground.
+     *
+     * <p>This parameter is required and must be set before calling {@link #build()}.
+     *
+     * @param adsId An opaque identifier for ad playback state.
+     * @return This builder.
+     * @throws IllegalStateException If {@link #build()} has already been called.
+     */
+    @CanIgnoreReturnValue
+    public Builder setAdsId(Object adsId) {
+      checkState(!buildCalled);
+      this.adsId = checkNotNull(adsId);
+      return this;
+    }
+
+    /**
+     * Sets the {@link MediaSource.Factory} used to load ad media.
+     *
+     * <p>This parameter is required and must be set before calling {@link #build()}.
+     *
+     * @param adMediaSourceFactory Factory for media sources used to load ad media.
+     * @return This builder.
+     * @throws IllegalStateException If {@link #build()} has already been called.
+     */
+    @CanIgnoreReturnValue
+    public Builder setAdMediaSourceFactory(MediaSource.Factory adMediaSourceFactory) {
+      checkState(!buildCalled);
+      this.adMediaSourceFactory = checkNotNull(adMediaSourceFactory);
+      return this;
+    }
+
+    /**
+     * Sets the {@link AdsLoader} for ads.
+     *
+     * <p>This parameter is required and must be set before calling {@link #build()}.
+     *
+     * @param adsLoader The loader for ads.
+     * @return This builder.
+     * @throws IllegalStateException If {@link #build()} has already been called.
+     */
+    @CanIgnoreReturnValue
+    public Builder setAdsLoader(AdsLoader adsLoader) {
+      checkState(!buildCalled);
+      this.adsLoader = checkNotNull(adsLoader);
+      return this;
+    }
+
+    /**
+     * Sets the {@link AdViewProvider} providing views for the ad UI.
+     *
+     * <p>This parameter is required and must be set before calling {@link #build()}.
+     *
+     * @param adViewProvider Provider of views for the ad UI.
+     * @return This builder.
+     * @throws IllegalStateException If {@link #build()} has already been called.
+     */
+    @CanIgnoreReturnValue
+    public Builder setAdViewProvider(AdViewProvider adViewProvider) {
+      checkState(!buildCalled);
+      this.adViewProvider = checkNotNull(adViewProvider);
+      return this;
+    }
+
+    /**
+     * Sets whether the content source should be prepared lazily.
+     *
+     * <p>Set to {@code true} if the content source should be prepared lazily and wait for an {@link
+     * AdPlaybackState} to be set before preparing. Set to {@code false} if the timeline is required
+     * {@linkplain AdsLoader#handleContentTimelineChanged(AdsMediaSource, Timeline) to read ad data
+     * from it} to populate the {@link AdPlaybackState} (see {@link Timeline.Window#manifest} also).
+     *
+     * <p>The default value is {@code true}.
+     *
+     * @param useLazyContentSourcePreparation Whether to prepare the content source lazily.
+     * @return This builder.
+     * @throws IllegalStateException If {@link #build()} has already been called.
+     */
+    @CanIgnoreReturnValue
+    public Builder setUseLazyContentSourcePreparation(boolean useLazyContentSourcePreparation) {
+      checkState(!buildCalled);
+      this.useLazyContentSourcePreparation = useLazyContentSourcePreparation;
+      return this;
+    }
+
+    /**
+     * Sets whether ad sources should be clipped to the duration declared in the {@linkplain
+     * AdPlaybackState#withAdDurationsUs(int, long...) ad playback state}.
+     *
+     * <p>If {@code false}, the ad sources are played to end of stream.
+     *
+     * <p>The default value is {@code false}.
+     *
+     * @param useAdMediaSourceClipping Whether ad sources should be clipped to their declared
+     *     durations.
+     * @return This builder.
+     * @throws IllegalStateException If {@link #build()} has already been called.
+     */
+    @CanIgnoreReturnValue
+    public Builder setUseAdMediaSourceClipping(boolean useAdMediaSourceClipping) {
+      checkState(!buildCalled);
+      this.useAdMediaSourceClipping = useAdMediaSourceClipping;
+      return this;
+    }
+
+    /**
+     * Builds the {@link AdsMediaSource}.
+     *
+     * <p>The following must be set before calling this method:
+     *
+     * <ul>
+     *   <li>{@link #setContentMediaSource(MediaSource)}
+     *   <li>{@link #setAdTagDataSpec(DataSpec)}
+     *   <li>{@link #setAdsId(Object)}
+     *   <li>{@link #setAdMediaSourceFactory(MediaSource.Factory)}
+     *   <li>{@link #setAdsLoader(AdsLoader)}
+     *   <li>{@link #setAdViewProvider(AdViewProvider)}
+     * </ul>
+     *
+     * @return The built {@link AdsMediaSource}.
+     * @throws IllegalStateException If this method has already been called, or if any of the
+     *     required properties have not been set.
+     */
+    public AdsMediaSource build() {
+      checkState(!buildCalled);
+      checkState(contentMediaSource != null, "contentMediaSource must be set.");
+      checkState(adTagDataSpec != null, "adTagDataSpec must be set.");
+      checkState(adsId != null, "adsId must be set.");
+      checkState(adMediaSourceFactory != null, "adMediaSourceFactory must be set.");
+      checkState(adsLoader != null, "adsLoader must be set.");
+      checkState(adViewProvider != null, "adViewProvider must be set.");
+      buildCalled = true;
+      return new AdsMediaSource(this);
+    }
+  }
+
   /**
    * Wrapper for exceptions that occur while loading ads, which are notified via {@link
    * MediaSourceEventListener#onLoadError(int, MediaPeriodId, LoadEventInfo, MediaLoadData,
@@ -166,24 +358,9 @@ public final class AdsMediaSource extends CompositeMediaSource<MediaPeriodId> {
   private @Nullable AdMediaSourceHolder[][] adMediaSourceHolders;
 
   /**
-   * Constructs a new source that inserts ads linearly with the content specified by {@code
-   * contentMediaSource}.
-   *
-   * <p>This is equivalent to passing {@code true} as param {@code useLazyContentSourcePreparation}
-   * and {@code false} as param {@code useAdMediaSourceClipping} when calling {@link
-   * AdsMediaSource#AdsMediaSource(MediaSource, DataSpec, Object, MediaSource.Factory, AdsLoader,
-   * AdViewProvider, boolean, boolean)}.
-   *
-   * @param contentMediaSource The {@link MediaSource} providing the content to play.
-   * @param adTagDataSpec The data specification of the ad tag to load.
-   * @param adsId An opaque identifier for ad playback state associated with this instance. Ad
-   *     loading and playback state is shared among all playlist items that have the same ads id (by
-   *     {@link Object#equals(Object) equality}), so it is important to pass the same identifiers
-   *     when constructing playlist items each time the player returns to the foreground.
-   * @param adMediaSourceFactory Factory for media sources used to load ad media.
-   * @param adsLoader The loader for ads.
-   * @param adViewProvider Provider of views for the ad UI.
+   * @deprecated Use {@link Builder} instead.
    */
+  @Deprecated
   public AdsMediaSource(
       MediaSource contentMediaSource,
       DataSpec adTagDataSpec,
@@ -192,38 +369,19 @@ public final class AdsMediaSource extends CompositeMediaSource<MediaPeriodId> {
       AdsLoader adsLoader,
       AdViewProvider adViewProvider) {
     this(
-        contentMediaSource,
-        adTagDataSpec,
-        adsId,
-        adMediaSourceFactory,
-        adsLoader,
-        adViewProvider,
-        /* useLazyContentSourcePreparation= */ true,
-        /* useAdMediaSourceClipping= */ false);
+        new Builder()
+            .setContentMediaSource(contentMediaSource)
+            .setAdTagDataSpec(adTagDataSpec)
+            .setAdsId(adsId)
+            .setAdMediaSourceFactory(adMediaSourceFactory)
+            .setAdsLoader(adsLoader)
+            .setAdViewProvider(adViewProvider));
   }
 
   /**
-   * Constructs a new source that inserts ads linearly with the content specified by {@code
-   * contentMediaSource}.
-   *
-   * @param contentMediaSource The {@link MediaSource} providing the content to play.
-   * @param adTagDataSpec The data specification of the ad tag to load.
-   * @param adsId An opaque identifier for ad playback state associated with this instance. Ad
-   *     loading and playback state is shared among all playlist items that have the same ads id (by
-   *     {@link Object#equals(Object) equality}), so it is important to pass the same identifiers
-   *     when constructing playlist items each time the player returns to the foreground.
-   * @param adMediaSourceFactory Factory for media sources used to load ad media.
-   * @param adsLoader The loader for ads.
-   * @param adViewProvider Provider of views for the ad UI.
-   * @param useLazyContentSourcePreparation {@code true} if the content source should be prepared
-   *     lazily and wait for an {@link AdPlaybackState} to be set before preparing. {@code false} if
-   *     the timeline is required {@linkplain AdsLoader#handleContentTimelineChanged(AdsMediaSource,
-   *     Timeline) to read ad data from it} to populate the {@link AdPlaybackState} (See {@link
-   *     Timeline.Window#manifest} also).
-   * @param useAdMediaSourceClipping Whether ad sources should be clipped to the duration declared
-   *     in the {@linkplain AdPlaybackState#withAdDurationsUs(int, long...) ad playback state}. If
-   *     {@code false}, the ad sources are played to end of stream.
+   * @deprecated Use {@link Builder} instead.
    */
+  @Deprecated
   public AdsMediaSource(
       MediaSource contentMediaSource,
       DataSpec adTagDataSpec,
@@ -233,18 +391,32 @@ public final class AdsMediaSource extends CompositeMediaSource<MediaPeriodId> {
       AdViewProvider adViewProvider,
       boolean useLazyContentSourcePreparation,
       boolean useAdMediaSourceClipping) {
+    this(
+        new Builder()
+            .setContentMediaSource(contentMediaSource)
+            .setAdTagDataSpec(adTagDataSpec)
+            .setAdsId(adsId)
+            .setAdMediaSourceFactory(adMediaSourceFactory)
+            .setAdsLoader(adsLoader)
+            .setAdViewProvider(adViewProvider)
+            .setUseLazyContentSourcePreparation(useLazyContentSourcePreparation)
+            .setUseAdMediaSourceClipping(useAdMediaSourceClipping));
+  }
+
+  private AdsMediaSource(Builder builder) {
+    MediaSource contentMediaSource = checkNotNull(builder.contentMediaSource);
     this.contentMediaSource =
         new MaskingMediaSource(
-            contentMediaSource, /* useLazyPreparation= */ useLazyContentSourcePreparation);
+            contentMediaSource, /* useLazyPreparation= */ builder.useLazyContentSourcePreparation);
     this.contentDrmConfiguration =
         checkNotNull(contentMediaSource.getMediaItem().localConfiguration).drmConfiguration;
-    this.adMediaSourceFactory = adMediaSourceFactory;
-    this.adsLoader = adsLoader;
-    this.adViewProvider = adViewProvider;
-    this.adTagDataSpec = adTagDataSpec;
-    this.adsId = adsId;
-    this.useLazyContentSourcePreparation = useLazyContentSourcePreparation;
-    this.useAdMediaSourceClipping = useAdMediaSourceClipping;
+    this.adMediaSourceFactory = checkNotNull(builder.adMediaSourceFactory);
+    this.adsLoader = checkNotNull(builder.adsLoader);
+    this.adViewProvider = checkNotNull(builder.adViewProvider);
+    this.adTagDataSpec = checkNotNull(builder.adTagDataSpec);
+    this.adsId = checkNotNull(builder.adsId);
+    this.useLazyContentSourcePreparation = builder.useLazyContentSourcePreparation;
+    this.useAdMediaSourceClipping = builder.useAdMediaSourceClipping;
     mainHandler = new Handler(Looper.getMainLooper());
     period = new Timeline.Period();
     adMediaSourceHolders = new AdMediaSourceHolder[0][];
