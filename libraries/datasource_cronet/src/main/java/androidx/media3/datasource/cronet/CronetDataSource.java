@@ -166,7 +166,7 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
     @CanIgnoreReturnValue
     @UnstableApi
     @Override
-    public final Factory setDefaultRequestProperties(Map<String, String> defaultRequestProperties) {
+    public Factory setDefaultRequestProperties(Map<String, String> defaultRequestProperties) {
       this.defaultRequestProperties.clearAndSet(defaultRequestProperties);
       if (internalFallbackFactory != null) {
         internalFallbackFactory.setDefaultRequestProperties(defaultRequestProperties);
