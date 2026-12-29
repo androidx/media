@@ -5360,6 +5360,19 @@ public class MediaCodecVideoRendererTest {
   }
 
   @Test
+  public void getMediaFormat_dolbyVisionBaseLayerMixedCaseMimeType_omitsProfile() {
+    Format format =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.VIDEO_DOLBY_VISION)
+            .setCodecs("dvhe.07.06")
+            .build();
+
+    MediaFormat mediaFormat = getVideoMediaFormat(format, "video/HEVC");
+
+    assertThat(mediaFormat.containsKey(MediaFormat.KEY_PROFILE)).isFalse();
+  }
+
+  @Test
   public void getMediaFormat_dolbyVisionDecoder_setsProfile(
       @TestParameter({MimeTypes.VIDEO_DOLBY_VISION, "video/hevcdv", "video/dv_hevc"})
           String codecMimeType) {
