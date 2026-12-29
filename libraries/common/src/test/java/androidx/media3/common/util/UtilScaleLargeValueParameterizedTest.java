@@ -314,6 +314,20 @@ public class UtilScaleLargeValueParameterizedTest {
     assertThat(result).isEqualTo(Long.MAX_VALUE);
   }
 
+  @Test
+  public void resultEqualsLongMaxAsDouble_clampedToMaxLong() {
+    // 295_147_905_179_352_827 * 8_000_000 / 256_000 overflows Long.MAX_VALUE mathematically and
+    // evaluates to (double) Long.MAX_VALUE (2^63) in the floating-point fallback.
+    long result =
+        implementation.scaleLargeValue(
+            /* value= */ 295_147_905_179_352_827L,
+            /* multiplier= */ 8_000_000L,
+            /* divisor= */ 256_000L,
+            RoundingMode.FLOOR);
+
+    assertThat(result).isEqualTo(Long.MAX_VALUE);
+  }
+
   private static final class Implementation {
     public final String name;
     public final ScaleLargeValueFn scaleFn;

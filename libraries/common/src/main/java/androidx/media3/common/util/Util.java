@@ -2216,8 +2216,9 @@ public final class Util {
         double multiplicationFactor = (double) simplifiedMultiplier / simplifiedDivisor;
         double result = simplifiedValue * multiplicationFactor;
         // Clamp values that are too large to be represented by 64-bit signed long. If we don't
-        // explicitly clamp then DoubleMath.roundToLong will throw ArithmeticException.
-        if (result > Long.MAX_VALUE) {
+        // explicitly clamp then DoubleMath.roundToLong will throw ArithmeticException. Note that
+        // (double) Long.MAX_VALUE rounds up to 2^63, which is itself out of range for long.
+        if (result >= Long.MAX_VALUE) {
           return Long.MAX_VALUE;
         } else if (result < Long.MIN_VALUE) {
           return Long.MIN_VALUE;
