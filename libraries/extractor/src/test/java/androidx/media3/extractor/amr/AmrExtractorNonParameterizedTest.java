@@ -23,6 +23,7 @@ import static androidx.media3.extractor.amr.AmrExtractor.frameSizeBytesByTypeWb;
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.fail;
 
+import androidx.media3.common.C;
 import androidx.media3.common.ParserException;
 import androidx.media3.common.util.Util;
 import androidx.media3.extractor.Extractor;
@@ -173,6 +174,43 @@ public final class AmrExtractorNonParameterizedTest {
     } catch (ParserException e) {
       // expected
     }
+  }
+
+  @Test
+  public void read_emptyAmrNbWithCbrSeeking_outputsUnseekableSeekMap() throws IOException {
+    AmrExtractor amrExtractor = new AmrExtractor(AmrExtractor.FLAG_ENABLE_CONSTANT_BITRATE_SEEKING);
+    FakeExtractorOutput output = new FakeExtractorOutput();
+    amrExtractor.init(output);
+    FakeExtractorInput input = fakeExtractorInputWithData(amrSignatureNb());
+
+    int result = amrExtractor.read(input, new PositionHolder());
+
+    assertThat(result).isEqualTo(Extractor.RESULT_END_OF_INPUT);
+    assertThat(output.seekMap).isNotNull();
+    assertThat(output.seekMap.isSeekable()).isFalse();
+    assertThat(output.seekMap.getDurationUs()).isEqualTo(C.TIME_UNSET);
+    assertThat(output.trackOutputs.get(0).getDurationUs()).isEqualTo(C.TIME_UNSET);
+  }
+
+  @Test
+  public void read_emptyAmrWbWithCbrSeekingAlways_outputsUnseekableSeekMap() throws IOException {
+    AmrExtractor amrExtractor =
+        new AmrExtractor(AmrExtractor.FLAG_ENABLE_CONSTANT_BITRATE_SEEKING_ALWAYS);
+    FakeExtractorOutput output = new FakeExtractorOutput();
+    amrExtractor.init(output);
+    FakeExtractorInput input =
+        new FakeExtractorInput.Builder()
+            .setData(amrSignatureWb())
+            .setSimulateUnknownLength(true)
+            .build();
+
+    int result = amrExtractor.read(input, new PositionHolder());
+
+    assertThat(result).isEqualTo(Extractor.RESULT_END_OF_INPUT);
+    assertThat(output.seekMap).isNotNull();
+    assertThat(output.seekMap.isSeekable()).isFalse();
+    assertThat(output.seekMap.getDurationUs()).isEqualTo(C.TIME_UNSET);
+    assertThat(output.trackOutputs.get(0).getDurationUs()).isEqualTo(C.TIME_UNSET);
   }
 
   private byte[] newWideBandAmrFrameWithType(int frameType) {

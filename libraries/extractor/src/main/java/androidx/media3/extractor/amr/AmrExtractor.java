@@ -449,7 +449,8 @@ public final class AmrExtractor implements Extractor {
               /* timesUs= */ new long[] {0L},
               /* durationUs= */ C.TIME_UNSET);
     } else if ((flags & FLAG_ENABLE_CONSTANT_BITRATE_SEEKING) == 0
-        || (firstSampleSize != C.LENGTH_UNSET && firstSampleSize != currentSampleSize)) {
+        || firstSampleSize == C.LENGTH_UNSET
+        || firstSampleSize != currentSampleSize) {
       seekMap = new SeekMap.Unseekable(C.TIME_UNSET);
     } else if (numSamplesWithSameSize >= NUM_SAME_SIZE_CONSTANT_BIT_RATE_THRESHOLD
         || sampleReadResult == RESULT_END_OF_INPUT) {
