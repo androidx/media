@@ -125,8 +125,11 @@ public final class CronetDataSourceTest {
   @Before
   public void setUp() {
     executorService = Executors.newSingleThreadExecutor();
-    dataSourceUnderTest = (CronetDataSource) createCronetDataSourceFactory().createDataSource();
-    dataSourceUnderTest.addTransferListener(mockTransferListener);
+    dataSourceUnderTest =
+        (CronetDataSource)
+            createCronetDataSourceFactory()
+                .setTransferListener(mockTransferListener)
+                .createDataSource();
     when(mockCronetEngine.newUrlRequestBuilder(
             anyString(), any(UrlRequest.Callback.class), any(Executor.class)))
         .thenReturn(mockUrlRequestBuilder);
