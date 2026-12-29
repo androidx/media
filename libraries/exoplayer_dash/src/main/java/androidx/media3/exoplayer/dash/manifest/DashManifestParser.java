@@ -1004,9 +1004,11 @@ public class DashManifestParser extends DefaultHandler
             essentialProperties,
             supplementalProperties);
     segmentBase = segmentBase != null ? segmentBase : new SingleSegmentBase();
-    if (isStandaloneTextRepresentation(format) && segmentBase.presentationTimeOffset != 0) {
+    if (isStandaloneTextRepresentation(format, segmentBase)
+        && segmentBase.presentationTimeOffset != 0) {
       // DASH-IF IOP "Standalone Text Timing": @presentationTimeOffset SHALL be ignored for
-      // standalone text. See https://dashif.org/Guidelines-TimingModel/#standalone-text-timing
+      // stand-alone text files without segmentation or ISOBMFF encapsulation. See
+      // https://dashif.org/Guidelines-TimingModel/#standalone-text-timing
       segmentBase = segmentBase.copyWithPresentationTimeOffset(0);
     }
 
@@ -2746,8 +2748,10 @@ public class DashManifestParser extends DefaultHandler
     return false;
   }
 
-  private static boolean isStandaloneTextRepresentation(Format format) {
-    return format.containerMimeType != null && MimeTypes.isText(format.containerMimeType);
+  private static boolean isStandaloneTextRepresentation(Format format, SegmentBase segmentBase) {
+    return segmentBase instanceof SingleSegmentBase
+        && format.containerMimeType != null
+        && MimeTypes.isText(format.containerMimeType);
   }
 
   /** A parsed Representation element. */
