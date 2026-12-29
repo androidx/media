@@ -47,7 +47,7 @@ public class RtspAuthenticationInfoTest {
   @Test
   public void getAuthorizationHeaderValue_withLongBasicCredentials_doesNotAddLineBreaks()
       throws Exception {
-    // Base64.DEFAULT would add a line break after 76 characters.
+    // Encodes to 80 Base64 characters, exceeding the 76-character MIME line-wrap length.
     String username = "username";
     String password = "01234567890123456789012345678901234567890123456789";
     RtspAuthenticationInfo authenticator =
