@@ -405,13 +405,17 @@ public class CodecSpecificDataUtilTest {
   }
 
   @Test
-  public void
-      getCodecProfileAndLevel_withApvProfile422_10HDR10PlusCodecString_returnsCorrectProfileAndLevel() {
-    assertCodecProfileAndLevelForCodecsString(
-        MimeTypes.VIDEO_APV,
-        "apv1.apvf44.apvl60.apvb2",
-        MediaCodecInfo.CodecProfileLevel.APVProfile422_10HDR10Plus,
-        MediaCodecInfo.CodecProfileLevel.APVLevel2Band2);
+  public void getMediaCodecProfileAndLevel_withApvProfile422_12CodecString_returnsUnsupportable() {
+    Format format =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.VIDEO_APV)
+            .setCodecs("apv1.apvf44.apvl60.apvb2")
+            .build();
+
+    MediaCodecProfileAndLevel result = getMediaCodecProfileAndLevel(format);
+
+    assertThat(result).isNotNull();
+    assertThat(result.isSupportableByMediaCodec()).isFalse();
   }
 
   @Test

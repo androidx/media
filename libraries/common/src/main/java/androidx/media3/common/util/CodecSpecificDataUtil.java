@@ -1509,8 +1509,6 @@ public final class CodecSpecificDataUtil {
     int profile;
     if (profileInteger == 33) {
       profile = MediaCodecInfo.CodecProfileLevel.APVProfile422_10;
-    } else if (profileInteger == 44) {
-      profile = MediaCodecInfo.CodecProfileLevel.APVProfile422_10HDR10Plus;
     } else {
       Log.w(TAG, "Unrecognized APV profile: " + profileInteger);
       return MediaCodecProfileAndLevel.UNSUPPORTABLE;
