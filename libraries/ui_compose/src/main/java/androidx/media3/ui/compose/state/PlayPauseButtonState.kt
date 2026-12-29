@@ -118,6 +118,7 @@ class PlayPauseButtonState(
     player?.observeState(
       Player.EVENT_PLAYBACK_STATE_CHANGED,
       Player.EVENT_PLAY_WHEN_READY_CHANGED,
+      Player.EVENT_PLAYBACK_SUPPRESSION_REASON_CHANGED,
       Player.EVENT_AVAILABLE_COMMANDS_CHANGED,
       Player.EVENT_PLAYER_ERROR,
     ) {
@@ -147,9 +148,9 @@ class PlayPauseButtonState(
 
   /**
    * Subscribes to updates from [Player.Events] and listens to
-   * * [Player.EVENT_PLAYBACK_STATE_CHANGED] and [Player.EVENT_PLAY_WHEN_READY_CHANGED] in order to
-   *   determine whether a play or a pause button should be presented on a UI element for playback
-   *   control.
+   * * [Player.EVENT_PLAYBACK_STATE_CHANGED], [Player.EVENT_PLAY_WHEN_READY_CHANGED] and
+   *   [Player.EVENT_PLAYBACK_SUPPRESSION_REASON_CHANGED] in order to determine whether a play or a
+   *   pause button should be presented on a UI element for playback control.
    * * [Player.EVENT_AVAILABLE_COMMANDS_CHANGED] in order to determine whether the button should be
    *   enabled, i.e. respond to user input.
    *

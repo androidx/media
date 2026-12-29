@@ -75,6 +75,27 @@ class PlayPauseButtonStateTest {
   }
 
   @Test
+  fun playbackSuppressedAndResumed_playIconShowingOnlyWhileSuppressed() = runComposeUiTest {
+    val player = createReadyPlayerWithTwoItems()
+    lateinit var state: PlayPauseButtonState
+    setContent { state = rememberPlayPauseButtonState(player = player) }
+
+    assertThat(state.showPlay).isFalse()
+
+    player.setPlaybackSuppressionReason(
+      Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS
+    )
+    waitForIdle()
+
+    assertThat(state.showPlay).isTrue()
+
+    player.setPlaybackSuppressionReason(Player.PLAYBACK_SUPPRESSION_REASON_NONE)
+    waitForIdle()
+
+    assertThat(state.showPlay).isFalse()
+  }
+
+  @Test
   fun noMediaToPlay_buttonStateIsDisabled() {
     val player = FakePlayer()
     val state = PlayPauseButtonState(player)
