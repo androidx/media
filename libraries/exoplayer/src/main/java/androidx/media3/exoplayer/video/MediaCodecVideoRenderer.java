@@ -98,6 +98,7 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecUtil.DecoderQueryException
 import androidx.media3.exoplayer.mediacodec.VideoExtensionCodecAdapter;
 import androidx.media3.exoplayer.source.MediaSource;
 import androidx.media3.exoplayer.video.VideoRendererEventListener.EventDispatcher;
+import com.google.common.base.Ascii;
 import com.google.common.collect.ImmutableList;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.nio.ByteBuffer;
@@ -2945,16 +2946,18 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
     MediaFormatUtil.maybeSetFloat(mediaFormat, MediaFormat.KEY_FRAME_RATE, format.frameRate);
     MediaFormatUtil.maybeSetInteger(mediaFormat, MediaFormat.KEY_ROTATION, format.rotationDegrees);
     MediaFormatUtil.maybeSetColorInfo(mediaFormat, format.colorInfo);
-    if (MimeTypes.VIDEO_DOLBY_VISION.equals(format.sampleMimeType)
-        && !codecMimeType.equalsIgnoreCase(
-            CodecSpecificDataUtil.getDolbyVisionBaseLayerMimeType(format))) {
-      // Some phones require the profile when configuring a native Dolby Vision decoder.
-      // See https://github.com/google/ExoPlayer/pull/5438.
-      Pair<Integer, Integer> codecProfileAndLevel =
-          CodecSpecificDataUtil.getCodecProfileAndLevel(format);
-      if (codecProfileAndLevel != null) {
-        MediaFormatUtil.maybeSetInteger(
-            mediaFormat, MediaFormat.KEY_PROFILE, codecProfileAndLevel.first);
+    if (Objects.equals(format.sampleMimeType, MimeTypes.VIDEO_DOLBY_VISION)) {
+      @Nullable String baseLayerMimeType =
+          CodecSpecificDataUtil.getDolbyVisionBaseLayerMimeType(format);
+      if (baseLayerMimeType == null || !Ascii.equalsIgnoreCase(codecMimeType, baseLayerMimeType)) {
+        // Some phones require the profile when configuring a native Dolby Vision decoder.
+        // See https://github.com/google/ExoPlayer/pull/5438.
+        Pair<Integer, Integer> codecProfileAndLevel =
+            CodecSpecificDataUtil.getCodecProfileAndLevel(format);
+        if (codecProfileAndLevel != null) {
+          MediaFormatUtil.maybeSetInteger(
+              mediaFormat, MediaFormat.KEY_PROFILE, codecProfileAndLevel.first);
+        }
       }
     }
     // Set codec max values.
