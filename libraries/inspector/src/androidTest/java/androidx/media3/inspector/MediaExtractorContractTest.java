@@ -601,6 +601,7 @@ public class MediaExtractorContractTest {
 
     PersistableBundle bundle = mediaExtractorProxy.getMetrics();
 
+    assertThat(bundle).isNotNull();
     // MetricsConstants.FORMAT is the name of the extractor used in metrics, which is expected to be
     // different for the framework and compat implementations, hence not asserted.
     assertThat(bundle.getString(MediaExtractor.MetricsConstants.MIME_TYPE))
@@ -1049,6 +1050,25 @@ public class MediaExtractorContractTest {
         IllegalStateException.class, () -> mediaExtractorProxy.hasCacheReachedEndOfStream());
   }
 
+  // Before API 29, platform MediaExtractor.getMetrics() crashes when no data source is set.
+  @Test
+  @SdkSuppress(minSdkVersion = 29)
+  public void getMetrics_beforeSetDataSource_returnsNull() {
+    assertThat(mediaExtractorProxy.getMetrics()).isNull();
+  }
+
+  // Before API 29, platform MediaExtractor.getMetrics() crashes when no data source is set.
+  @Test
+  @SdkSuppress(minSdkVersion = 29)
+  public void getMetrics_afterFailedSetDataSource_returnsNull() {
+    ByteArrayMediaDataSource mediaDataSource =
+        new ByteArrayMediaDataSource(new byte[] {1, 2, 3, 4});
+
+    assertThrows(IOException.class, () -> mediaExtractorProxy.setDataSource(mediaDataSource));
+
+    assertThat(mediaExtractorProxy.getMetrics()).isNull();
+  }
+
   @Test
   @SdkSuppress(minSdkVersion = 26)
   public void getMetrics_afterRelease_throwsIllegalStateException() {
@@ -1457,7 +1477,7 @@ public class MediaExtractorContractTest {
     @Override
     @SuppressWarnings("UseSdkSuppress") // https://issuetracker.google.com/382253664
     @RequiresApi(26)
-    public PersistableBundle getMetrics() {
+    public @Nullable PersistableBundle getMetrics() {
       return mediaExtractor.getMetrics();
     }
 
@@ -1623,7 +1643,7 @@ public class MediaExtractorContractTest {
     @Override
     @SuppressWarnings("UseSdkSuppress") // https://issuetracker.google.com/382253664
     @RequiresApi(26)
-    public PersistableBundle getMetrics() {
+    public @Nullable PersistableBundle getMetrics() {
       return mediaExtractorCompat.getMetrics();
     }
 
@@ -1761,7 +1781,7 @@ public class MediaExtractorContractTest {
 
     @SuppressWarnings("UseSdkSuppress") // https://issuetracker.google.com/382253664
     @RequiresApi(26)
-    PersistableBundle getMetrics();
+    @Nullable PersistableBundle getMetrics();
 
     Map<UUID, byte[]> getPsshInfo();
 

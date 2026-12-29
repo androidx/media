@@ -516,13 +516,14 @@ public final class MediaExtractorCompat {
   }
 
   /**
-   * Returns a {@link PersistableBundle} containing metrics data for the current media container.
+   * Returns a {@link PersistableBundle} containing metrics data for the current media container, or
+   * {@code null} if no data source has been set.
    *
    * <p>The bundle includes attributes and values for the media container, as described in {@link
    * MediaExtractor.MetricsConstants}.
    */
   @RequiresApi(26)
-  public PersistableBundle getMetrics() {
+  public @Nullable PersistableBundle getMetrics() {
     return getDelegate().getMetrics();
   }
 

@@ -1452,6 +1452,36 @@ public class MediaExtractorCompatTest {
 
   @Test
   @SdkSuppress(minSdkVersion = 26)
+  public void getMetrics_afterFailedSetDataSource_returnsNull() {
+    fakeExtractor.addReadAction((input, seekPosition) -> {
+      throw new IOException("Simulated read failure");
+    });
+
+    assertThrows(
+        IOException.class,
+        () -> mediaExtractorCompat.setDataSource(PLACEHOLDER_URI, /* offset= */ 0));
+
+    assertThat(mediaExtractorCompat.getMetrics()).isNull();
+  }
+
+  @Test
+  @SdkSuppress(minSdkVersion = 26)
+  public void getMetrics_withZeroTracks_returnsBundleWithZeroTracks() throws IOException {
+    fakeExtractor.addReadAction((input, seekPosition) -> {
+      extractorOutput.endTracks();
+      return Extractor.RESULT_END_OF_INPUT;
+    });
+    mediaExtractorCompat.setDataSource(PLACEHOLDER_URI, /* offset= */ 0);
+
+    PersistableBundle bundle = mediaExtractorCompat.getMetrics();
+
+    assertThat(bundle).isNotNull();
+    assertThat(bundle.getInt(MediaExtractor.MetricsConstants.TRACKS, /* defaultValue= */ -1))
+        .isEqualTo(0);
+  }
+
+  @Test
+  @SdkSuppress(minSdkVersion = 26)
   public void getMetrics_withMp4DataSource_returnsExpectedMetricsBundle() throws IOException {
     Context context = ApplicationProvider.getApplicationContext();
     Uri contentUri = Uri.parse("asset:///media/mp4/sample.mp4");
@@ -1460,6 +1490,7 @@ public class MediaExtractorCompatTest {
 
     PersistableBundle bundle = mediaExtractorCompat.getMetrics();
 
+    assertThat(bundle).isNotNull();
     assertThat(bundle.getString(MediaExtractor.MetricsConstants.FORMAT))
         .isEqualTo(Mp4Extractor.class.getSimpleName());
     assertThat(bundle.getString(MediaExtractor.MetricsConstants.MIME_TYPE))
