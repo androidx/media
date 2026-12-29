@@ -46,7 +46,7 @@ HOST_PLATFORM="linux-x86_64"
     not exceed it):
 
 ```
-ANDROID_ABI=21
+ANDROID_ABI=24
 ```
 
 *   Configure the decoders to include. See the [Supported formats][] page for

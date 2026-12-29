@@ -59,7 +59,7 @@ allowed_files+=" vp8_rtcd.h vp9_rtcd.h vpx_version.h vpx_config.asm"
 allowed_files+=" vpx_dsp_rtcd.h libvpx.ver"
 
 remove_trailing_whitespace() {
-  perl -pi -e 's/\s\+$//' "$@"
+  perl -pi -e 's/[ \t]+$//' "$@"
 }
 
 convert_asm() {

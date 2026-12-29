@@ -48,10 +48,10 @@ echo "Cleaned old pre-built libraries."
 
 # Map Android ABIs to their NDK toolchain prefix.
 declare -A NDK_TARGET_MAP
-NDK_TARGET_MAP["arm64-v8a"]="aarch64-linux-android21"
-NDK_TARGET_MAP["armeabi-v7a"]="armv7a-linux-androideabi21"
-NDK_TARGET_MAP["x86_64"]="x86_64-linux-android21"
-NDK_TARGET_MAP["x86"]="i686-linux-android21"
+NDK_TARGET_MAP["arm64-v8a"]="aarch64-linux-android24"
+NDK_TARGET_MAP["armeabi-v7a"]="armv7a-linux-androideabi24"
+NDK_TARGET_MAP["x86_64"]="x86_64-linux-android24"
+NDK_TARGET_MAP["x86"]="i686-linux-android24"
 
 # Map meson cross-file names to Android ABIs.
 declare -A ABI_MAP

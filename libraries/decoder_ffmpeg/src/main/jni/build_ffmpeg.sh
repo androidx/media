@@ -61,7 +61,7 @@ done
 ARMV7_CLANG="${TOOLCHAIN_PREFIX}/armv7a-linux-androideabi${ANDROID_ABI}-clang"
 if [[ ! -e "$ARMV7_CLANG" ]]
 then
-    echo "AVMv7 Clang compiler with path $ARMV7_CLANG does not exist"
+    echo "ARMv7 Clang compiler with path $ARMV7_CLANG does not exist"
     echo "It's likely your NDK version doesn't support ANDROID_ABI $ANDROID_ABI"
     echo "Either use older version of NDK or raise ANDROID_ABI (be aware that ANDROID_ABI must not be greater than your application's minSdk)"
     exit 1
