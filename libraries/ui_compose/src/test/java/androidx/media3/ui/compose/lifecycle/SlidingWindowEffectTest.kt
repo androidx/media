@@ -490,8 +490,8 @@ class SlidingWindowEffectTest {
     }
     scope.launch { pagerState.scrollToPage(4) }
     runOnIdle {}
-    // Window is 5..11; settled on page 9 so approachingFront is true (11 - 9 = 2) and
-    // approachingBack is false (9 - 5 = 4 > prefetchDistance).
+    // Scroll to page 9 so the window becomes 5..11, where approachingFront is true (11 - 9 = 2)
+    // and approachingBack is false (9 - 5 = 4 > prefetchDistance).
     scope.launch { pagerState.scrollToPage(9) }
     runOnIdle {
       enteredRanges.clear()
@@ -531,7 +531,7 @@ class SlidingWindowEffectTest {
     }
     scope.launch { pagerState.scrollToPage(7) }
     runOnIdle {}
-    // Window is 0..7; settled on page 2 so approachingBack is true (2 - 0 = 2) and
+    // Scroll to page 2 so the window becomes 0..7, where approachingBack is true (2 - 0 = 2) and
     // approachingFront is false (7 - 2 = 5 > prefetchDistance).
     scope.launch { pagerState.scrollToPage(2) }
     runOnIdle {
@@ -580,6 +580,41 @@ class SlidingWindowEffectTest {
     runOnIdle {
       assertThat(enteredRanges).isEmpty()
       assertThat(leftRanges).containsExactly(5..9)
+    }
+  }
+
+  @Test
+  fun itemCountShrinksAtTail_inBackPrefetchZone_doesNotPrefetchBackward() = runComposeUiTest {
+    val enteredRanges = mutableListOf<IntRange>()
+    val leftRanges = mutableListOf<IntRange>()
+    var itemCount by mutableIntStateOf(30)
+    var currentIndex by mutableIntStateOf(18)
+
+    setContent {
+      SlidingWindowEffect(
+        itemCountProvider = { itemCount },
+        currentItemProvider = { currentIndex },
+        maxLookbehind = 2,
+        maxLookahead = 4,
+        batchSize = 7,
+        prefetchDistance = 2,
+        onRangeEnterWindow = enteredRanges::add,
+        onRangeLeaveWindow = leftRanges::add,
+      )
+    }
+    // Expand forward at page 22 -> window becomes 20..29 (currentIndex = 22 is in back zone).
+    currentIndex = 22
+    runOnIdle {
+      enteredRanges.clear()
+      leftRanges.clear()
+    }
+
+    // Shrink tail from 30 to 23 (indices 23..29 removed; user did not scroll backward).
+    itemCount = 23
+
+    runOnIdle {
+      assertThat(enteredRanges).isEmpty()
+      assertThat(leftRanges).containsExactly(23..29)
     }
   }
 }
