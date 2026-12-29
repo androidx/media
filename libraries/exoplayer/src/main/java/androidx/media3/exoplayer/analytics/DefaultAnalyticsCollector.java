@@ -727,12 +727,10 @@ public class DefaultAnalyticsCollector implements AnalyticsCollector {
         listener -> listener.onMetadata(eventTime, metadata));
   }
 
-  @SuppressWarnings("deprecation") // Implementing and calling deprecated listener method.
+  @SuppressWarnings("deprecation") // Implementing deprecated method.
   @Override
   public void onCues(List<Cue> cues) {
-    EventTime eventTime = generateCurrentPlayerMediaPeriodEventTime();
-    sendEvent(
-        eventTime, AnalyticsListener.EVENT_CUES, listener -> listener.onCues(eventTime, cues));
+    // Do nothing. Handled by non-deprecated onCues(CueGroup).
   }
 
   @Override

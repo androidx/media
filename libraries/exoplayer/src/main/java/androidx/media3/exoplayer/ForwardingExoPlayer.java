@@ -918,13 +918,6 @@ public class ForwardingExoPlayer extends ForwardingPlayer implements ExoPlayer {
       listener.onMetadata(eventTime, metadata);
     }
 
-    @SuppressWarnings("deprecation") // Forwarding to deprecated method.
-    @Deprecated
-    @Override
-    public void onCues(EventTime eventTime, List<Cue> cues) {
-      listener.onCues(eventTime, cues);
-    }
-
     @Override
     public void onCues(EventTime eventTime, CueGroup cueGroup) {
       listener.onCues(eventTime, cueGroup);

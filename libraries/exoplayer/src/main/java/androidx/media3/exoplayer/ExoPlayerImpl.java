@@ -84,7 +84,6 @@ import androidx.media3.common.Tracks;
 import androidx.media3.common.VideoFrameProcessor;
 import androidx.media3.common.VideoSize;
 import androidx.media3.common.audio.AudioBecomingNoisyManager;
-import androidx.media3.common.text.Cue;
 import androidx.media3.common.text.CueGroup;
 import androidx.media3.common.util.BackgroundThreadStateHandler;
 import androidx.media3.common.util.Clock;
@@ -3623,16 +3622,17 @@ import org.jspecify.annotations.Nullable;
     }
 
     // TextOutput implementation
-    @SuppressWarnings("deprecation") // Intentionally forwarding deprecating callback
-    @Override
-    public void onCues(List<Cue> cues) {
-      listeners.sendEvent(EVENT_CUES, listener -> listener.onCues(cues));
-    }
 
+    @SuppressWarnings("deprecation") // Forwarding to deprecated callback.
     @Override
     public void onCues(CueGroup cueGroup) {
       currentCueGroup = cueGroup;
-      listeners.sendEvent(EVENT_CUES, listener -> listener.onCues(cueGroup));
+      listeners.sendEvent(
+          EVENT_CUES,
+          listener -> {
+            listener.onCues(cueGroup.cues);
+            listener.onCues(cueGroup);
+          });
     }
 
     // MetadataOutput implementation
