@@ -20,6 +20,8 @@ import static java.lang.Math.min;
 
 import androidx.media3.common.C;
 import androidx.media3.common.util.UnstableApi;
+import androidx.media3.common.util.Util;
+import java.math.RoundingMode;
 
 /**
  * A {@link SeekMap} implementation that assumes the stream has a constant bitrate and consists of
@@ -134,10 +136,13 @@ public class ConstantBitrateSeekMap implements SeekMap {
     SeekPoint seekPoint = new SeekPoint(seekTimeUs, seekFramePosition);
     // We only return a single seek point if the length is unknown, to avoid generating a second
     // seek point beyond the end of the data in the case that the requested seek position is valid,
-    // but very close to the end of the content.
+    // but very close to the end of the content. Checking timeUs >= durationUs also ensures a
+    // single seek point when durationUs saturates to Long.MAX_VALUE while seekFramePosition is
+    // still below inputLength - frameSize.
     if (dataSize == C.LENGTH_UNSET
+        || timeUs >= durationUs
         || seekTimeUs >= timeUs
-        || seekFramePosition + frameSize >= inputLength) {
+        || seekFramePosition >= inputLength - frameSize) {
       return new SeekPoints(seekPoint);
     } else {
       long secondSeekPosition = seekFramePosition + frameSize;
@@ -204,14 +209,27 @@ public class ConstantBitrateSeekMap implements SeekMap {
    * @return The stream time in microseconds for the given stream position.
    */
   private static long getTimeUsAtPosition(long position, long firstFrameBytePosition, int bitrate) {
-    return max(0, position - firstFrameBytePosition)
-        * C.BITS_PER_BYTE
-        * C.MICROS_PER_SECOND
-        / bitrate;
+    if (position <= firstFrameBytePosition) {
+      return 0;
+    }
+    return Util.scaleLargeValue(
+        position - firstFrameBytePosition,
+        /* multiplier= */ C.BITS_PER_BYTE * C.MICROS_PER_SECOND,
+        /* divisor= */ bitrate,
+        RoundingMode.DOWN);
   }
 
   private long getFramePositionForTimeUs(long timeUs) {
-    long positionOffset = (timeUs * bitrate) / (C.MICROS_PER_SECOND * C.BITS_PER_BYTE);
+    if (timeUs <= 0) {
+      return firstFrameBytePosition;
+    }
+    long positionOffset =
+        Util.scaleLargeValue(
+            timeUs,
+            /* multiplier= */ bitrate,
+            /* divisor= */ C.BITS_PER_BYTE * C.MICROS_PER_SECOND,
+            RoundingMode.DOWN);
+    positionOffset = min(positionOffset, Long.MAX_VALUE - firstFrameBytePosition);
     // Constrain to nearest preceding frame offset.
     positionOffset = (positionOffset / frameSize) * frameSize;
     if (dataSize != C.LENGTH_UNSET) {

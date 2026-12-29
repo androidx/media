@@ -16,6 +16,7 @@
 
 package androidx.media3.extractor;
 
+import static com.google.common.base.Preconditions.checkState;
 import static com.google.common.truth.Truth.assertThat;
 
 import androidx.media3.common.C;
@@ -227,5 +228,144 @@ public final class ConstantBitrateSeekMapTest {
             /* isEstimated= */ false);
 
     assertThat(constantBitrateSeekMap.isEstimated()).isFalse();
+  }
+
+  @Test
+  public void getDurationUs_largeInputLength_doesNotOverflow() {
+    constantBitrateSeekMap =
+        new ConstantBitrateSeekMap(
+            /* inputLength= */ 2_000_000_000_000L,
+            /* firstFrameBytePosition= */ 0,
+            /* bitrate= */ 128_000,
+            /* frameSize= */ 100);
+
+    assertThat(constantBitrateSeekMap.getDurationUs()).isEqualTo(125_000_000_000_000L);
+  }
+
+  @Test
+  public void getDurationUs_overflowingDuration_saturatesToMaxLong() {
+    constantBitrateSeekMap =
+        new ConstantBitrateSeekMap(
+            /* inputLength= */ Long.MAX_VALUE,
+            /* firstFrameBytePosition= */ 0,
+            /* bitrate= */ 128_000,
+            /* frameSize= */ 100);
+
+    assertThat(constantBitrateSeekMap.getDurationUs()).isEqualTo(Long.MAX_VALUE);
+  }
+
+  @Test
+  public void getSeekPoints_atSaturatedDuration_returnsSingleSeekPoint() {
+    constantBitrateSeekMap =
+        new ConstantBitrateSeekMap(
+            /* inputLength= */ Long.MAX_VALUE,
+            /* firstFrameBytePosition= */ 0,
+            /* bitrate= */ 128_000,
+            /* frameSize= */ 100);
+    checkState(constantBitrateSeekMap.getDurationUs() == Long.MAX_VALUE);
+
+    SeekMap.SeekPoints seekPoints = constantBitrateSeekMap.getSeekPoints(Long.MAX_VALUE);
+
+    assertThat(seekPoints.first.timeUs).isEqualTo(9_223_372_036_854_775_000L);
+    assertThat(seekPoints.first.position).isEqualTo(147_573_952_589_676_400L);
+    assertThat(seekPoints.second).isEqualTo(seekPoints.first);
+  }
+
+  @Test
+  public void getSeekPoints_largeInRangeTimeUs_roundsDownWithoutOverflow() {
+    constantBitrateSeekMap =
+        new ConstantBitrateSeekMap(
+            /* inputLength= */ 2_000_000_000_000L,
+            /* firstFrameBytePosition= */ 0,
+            /* bitrate= */ 128_000,
+            /* frameSize= */ C.LENGTH_UNSET);
+
+    SeekMap.SeekPoints seekPoints =
+        constantBitrateSeekMap.getSeekPoints(/* timeUs= */ 99_999_999_999_999L);
+
+    assertThat(seekPoints.first.timeUs).isEqualTo(99_999_999_999_937L);
+    assertThat(seekPoints.first.position).isEqualTo(1_599_999_999_999L);
+    assertThat(seekPoints.second.timeUs).isEqualTo(100_000_000_000_000L);
+    assertThat(seekPoints.second.position).isEqualTo(1_600_000_000_000L);
+  }
+
+  @Test
+  public void getSeekPoints_maxTimeUs_clampsToLastFrame() {
+    constantBitrateSeekMap =
+        new ConstantBitrateSeekMap(
+            /* inputLength= */ 2_300,
+            /* firstFrameBytePosition= */ 100,
+            /* bitrate= */ 8_000,
+            /* frameSize= */ 100);
+
+    SeekMap.SeekPoints seekPoints = constantBitrateSeekMap.getSeekPoints(Long.MAX_VALUE);
+
+    assertThat(seekPoints.first.timeUs).isEqualTo(2_100_000);
+    assertThat(seekPoints.first.position).isEqualTo(2_200);
+    assertThat(seekPoints.second).isEqualTo(seekPoints.first);
+  }
+
+  @Test
+  public void getSeekPoints_unknownLengthHighBitrateAndMaxTimeUs_clampsWithoutOverflow() {
+    constantBitrateSeekMap =
+        new ConstantBitrateSeekMap(
+            /* inputLength= */ C.LENGTH_UNSET,
+            /* firstFrameBytePosition= */ 100,
+            /* bitrate= */ 16_000_000,
+            /* frameSize= */ 100,
+            /* allowSeeksIfLengthUnknown= */ true);
+
+    SeekMap.SeekPoints seekPoints = constantBitrateSeekMap.getSeekPoints(Long.MAX_VALUE);
+
+    assertThat(seekPoints.first.position).isEqualTo(9_223_372_036_854_775_800L);
+    assertThat(seekPoints.first.timeUs).isEqualTo(4_611_686_018_427_387_850L);
+    assertThat(seekPoints.second).isEqualTo(seekPoints.first);
+  }
+
+  @Test
+  public void getTimeUsAtPosition_minPosition_returnsZero() {
+    constantBitrateSeekMap =
+        new ConstantBitrateSeekMap(
+            /* inputLength= */ 2_300,
+            /* firstFrameBytePosition= */ 100,
+            /* bitrate= */ 8_000,
+            /* frameSize= */ 100);
+
+    long timeUs = constantBitrateSeekMap.getTimeUsAtPosition(Long.MIN_VALUE);
+
+    assertThat(timeUs).isEqualTo(0);
+  }
+
+  @Test
+  public void getSeekPoints_minTimeUs_returnsFirstFrame() {
+    constantBitrateSeekMap =
+        new ConstantBitrateSeekMap(
+            /* inputLength= */ 2_300,
+            /* firstFrameBytePosition= */ 100,
+            /* bitrate= */ 128_000,
+            /* frameSize= */ 100);
+
+    SeekMap.SeekPoints seekPoints = constantBitrateSeekMap.getSeekPoints(Long.MIN_VALUE);
+
+    assertThat(seekPoints.first.timeUs).isEqualTo(0);
+    assertThat(seekPoints.first.position).isEqualTo(100);
+    assertThat(seekPoints.second).isEqualTo(seekPoints.first);
+  }
+
+  @Test
+  public void getSeekPoints_maxInputLengthWithPartialFrame_returnsFirstFrame() {
+    long firstFrameBytePosition = Long.MAX_VALUE - 10;
+    constantBitrateSeekMap =
+        new ConstantBitrateSeekMap(
+            /* inputLength= */ Long.MAX_VALUE,
+            firstFrameBytePosition,
+            /* bitrate= */ 8_000,
+            /* frameSize= */ 100);
+
+    SeekMap.SeekPoints seekPoints = constantBitrateSeekMap.getSeekPoints(/* timeUs= */ 5_000);
+
+    assertThat(seekPoints.first.timeUs).isEqualTo(0);
+    assertThat(seekPoints.first.position).isEqualTo(firstFrameBytePosition);
+    assertThat(seekPoints.second).isEqualTo(seekPoints.first);
   }
 }
