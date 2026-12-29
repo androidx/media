@@ -164,11 +164,28 @@ public class MediaExtractorContractTest {
     }
 
     assertThat(mediaExtractorProxy.getTrackCount()).isEqualTo(1);
-    assertThat(mediaExtractorProxy.getTrackFormat(0).getString(MediaFormat.KEY_MIME))
-        .isEqualTo(MimeTypes.AUDIO_AAC);
+    MediaFormat trackFormat = mediaExtractorProxy.getTrackFormat(/* trackIndex= */ 0);
+    assertThat(trackFormat.getString(MediaFormat.KEY_MIME)).isEqualTo(MimeTypes.AUDIO_AAC);
+    // Compat estimates duration via CBR assumptions, whereas platform scans the full file.
+    assertThat(trackFormat.getLong(MediaFormat.KEY_DURATION)).isWithin(50_000L).of(1_044_897L);
     mediaExtractorProxy.selectTrack(0);
     assertThat(mediaExtractorProxy.getSampleTrackIndex()).isEqualTo(0);
     assertThat(mediaExtractorProxy.getSampleTime()).isEqualTo(0);
+  }
+
+  @Test
+  public void seekTo_adtsStream_seeksToApproximatePosition() throws IOException {
+    try (AssetFileDescriptor afd = context.getAssets().openFd("media/aac/sine.aac")) {
+      mediaExtractorProxy.setDataSource(afd);
+    }
+    mediaExtractorProxy.selectTrack(/* trackIndex= */ 0);
+
+    mediaExtractorProxy.seekTo(/* timeUs= */ 500_000L, MediaExtractorCompat.SEEK_TO_CLOSEST_SYNC);
+
+    // Compat estimates seek positions via CBR assumptions, whereas platform scans the full file.
+    assertThat(mediaExtractorProxy.getSampleTime()).isWithin(50_000L).of(500_000L);
+    assertThat(mediaExtractorProxy.readSampleData(ByteBuffer.allocate(4096), /* offset= */ 0))
+        .isGreaterThan(0);
   }
 
   @Test

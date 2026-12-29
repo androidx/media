@@ -132,7 +132,10 @@ public final class MediaExtractorCompat {
         .setDisableArtworkMetadata(true)
         .setMp3ExtractorFlags(Mp3Extractor.FLAG_DISABLE_ID3_METADATA)
         .setFlacExtractorFlags(FlacExtractor.FLAG_DISABLE_ID3_METADATA)
-        .setAdtsExtractorFlags(AdtsExtractor.FLAG_DISABLE_ID3_METADATA);
+        .setAdtsExtractorFlags(
+            AdtsExtractor.FLAG_DISABLE_ID3_METADATA
+                // Required to estimate duration and support seeking on raw ADTS streams.
+                | AdtsExtractor.FLAG_ENABLE_CONSTANT_BITRATE_SEEKING);
   }
 
   /**
