@@ -80,19 +80,17 @@ class PlayPauseButtonStateTest {
     lateinit var state: PlayPauseButtonState
     setContent { state = rememberPlayPauseButtonState(player = player) }
 
-    assertThat(state.showPlay).isFalse()
+    runOnIdle { assertThat(state.showPlay).isFalse() }
 
     player.setPlaybackSuppressionReason(
       Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS
     )
-    waitForIdle()
 
-    assertThat(state.showPlay).isTrue()
+    runOnIdle { assertThat(state.showPlay).isTrue() }
 
     player.setPlaybackSuppressionReason(Player.PLAYBACK_SUPPRESSION_REASON_NONE)
-    waitForIdle()
 
-    assertThat(state.showPlay).isFalse()
+    runOnIdle { assertThat(state.showPlay).isFalse() }
   }
 
   @Test
@@ -442,6 +440,42 @@ class PlayPauseButtonStateTest {
 
     assertThat(state.showPlay).isTrue()
     assertThat(state.showBuffering).isFalse()
+  }
+
+  @Test
+  fun showBuffering_modeWhenPlayingAndSuppressed_togglesOnSuppressionChange() = runComposeUiTest {
+    val player =
+      FakePlayer(
+        playbackState = Player.STATE_BUFFERING,
+        playWhenReady = true,
+        playlist = listOf(MediaItemData.Builder("item").build()),
+      )
+    lateinit var state: PlayPauseButtonState
+    setContent {
+      state =
+        rememberPlayPauseButtonState(player = player, displayMode = SHOW_BUFFERING_WHEN_PLAYING)
+    }
+
+    runOnIdle {
+      assertThat(state.showPlay).isFalse()
+      assertThat(state.showBuffering).isTrue()
+    }
+
+    player.setPlaybackSuppressionReason(
+      Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS
+    )
+
+    runOnIdle {
+      assertThat(state.showPlay).isTrue()
+      assertThat(state.showBuffering).isFalse()
+    }
+
+    player.setPlaybackSuppressionReason(Player.PLAYBACK_SUPPRESSION_REASON_NONE)
+
+    runOnIdle {
+      assertThat(state.showPlay).isFalse()
+      assertThat(state.showBuffering).isTrue()
+    }
   }
 
   @Test
