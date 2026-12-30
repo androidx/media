@@ -15,6 +15,7 @@
  */
 package androidx.media3.transformer;
 
+import static androidx.media3.common.util.Util.getBytesFromHexString;
 import static androidx.media3.test.utils.TestUtil.createSyncFence;
 import static com.google.common.base.Preconditions.checkState;
 import static com.google.common.truth.Truth.assertThat;
@@ -74,6 +75,17 @@ public final class SurfaceViewFrameWriterAndroidTest {
           .setHeight(HEIGHT)
           .setColorInfo(ColorInfo.SDR_BT709_LIMITED)
           .build();
+  private static final Format HLG_FORMAT =
+      new Format.Builder()
+          .setWidth(WIDTH)
+          .setHeight(HEIGHT)
+          .setColorInfo(
+              new ColorInfo.Builder()
+                  .setColorSpace(C.COLOR_SPACE_BT2020)
+                  .setColorTransfer(C.COLOR_TRANSFER_HLG)
+                  .setColorRange(C.COLOR_RANGE_LIMITED)
+                  .build())
+          .build();
 
   @Rule
   public final ActivityScenarioRule<SurfaceTestActivity> activityRule =
@@ -129,24 +141,13 @@ public final class SurfaceViewFrameWriterAndroidTest {
 
   @Test
   public void getInfo_supportedFormats_returnsTrue() {
-    Format hdrFormat =
-        SDR_FORMAT
-            .buildUpon()
-            .setColorInfo(
-                new ColorInfo.Builder()
-                    .setColorSpace(C.COLOR_SPACE_BT2020)
-                    .setColorTransfer(C.COLOR_TRANSFER_HLG)
-                    .setColorRange(C.COLOR_RANGE_LIMITED)
-                    .build())
-            .build();
-
     boolean sdrSupported =
         frameWriter.getInfo().isSupported(SDR_FORMAT, Frame.USAGE_GPU_COLOR_OUTPUT);
-    boolean hdrSupported =
-        frameWriter.getInfo().isSupported(hdrFormat, Frame.USAGE_GPU_COLOR_OUTPUT);
+    boolean hlgSupported =
+        frameWriter.getInfo().isSupported(HLG_FORMAT, Frame.USAGE_GPU_COLOR_OUTPUT);
 
     assertThat(sdrSupported).isTrue();
-    assertThat(hdrSupported).isTrue();
+    assertThat(hlgSupported).isTrue();
   }
 
   @Test
@@ -449,6 +450,20 @@ public final class SurfaceViewFrameWriterAndroidTest {
     assertThat(listener.events).containsExactly("rendered", "ended").inOrder();
   }
 
+  @Test
+  @SdkSuppress(minSdkVersion = 37)
+  public void queueInputFrame_hlgWithAndWithoutHagc_rendersAllFrames() throws Exception {
+    // Version 0, 203-nit reference white, reference white tone mapping with baseline headroom 2.0.
+    byte[] hagcPayload = getBytesFromHexString("00404E2080");
+    frameWriter.setSurfaceView(surfaceView);
+    frameWriter.configure(HLG_FORMAT, Frame.USAGE_GPU_COLOR_OUTPUT);
+
+    queueFrameAndAwaitRender(hagcPayload);
+    queueFrameAndAwaitRender(/* hagcPayload= */ null);
+
+    assertThat(listener.renderedFormats).containsExactly(HLG_FORMAT, HLG_FORMAT);
+  }
+
   private static void closeFenceIfPresent(AsyncFrame asyncFrame) {
     if (asyncFrame.acquireFence != null) {
       asyncFrame.acquireFence.close();
@@ -470,6 +485,20 @@ public final class SurfaceViewFrameWriterAndroidTest {
           wakeupLatch.await(deadlineMs - SystemClock.elapsedRealtime(), /* unit= */ MILLISECONDS));
     }
     throw new IllegalStateException("Timed out dequeuing an input frame.");
+  }
+
+  private void queueFrameAndAwaitRender(byte @Nullable [] hagcPayload) throws InterruptedException {
+    listener.resetRenderedLatch();
+    HardwareBufferFrame dequeuedFrame = dequeueInputFrameWithTimeout();
+    Frame frame =
+        hagcPayload != null
+            ? dequeuedFrame
+                .buildUpon()
+                .setMetadata(ImmutableMap.of(Frame.KEY_HDR_ST2094_50_INFO, hagcPayload))
+                .build()
+            : dequeuedFrame;
+    frameWriter.queueInputFrame(frame, /* writeCompleteFence= */ null);
+    checkState(listener.renderedLatch.await(TEST_TIMEOUT_MS, /* unit= */ MILLISECONDS));
   }
 
   private static final class FakeListener implements SurfaceHolderFrameWriter.Listener {

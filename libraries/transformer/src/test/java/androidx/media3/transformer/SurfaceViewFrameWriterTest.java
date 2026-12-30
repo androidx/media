@@ -157,6 +157,27 @@ public final class SurfaceViewFrameWriterTest {
   }
 
   @Test
+  public void queueInputFrame_nonByteArrayHagc_throwsIllegalArgumentException() {
+    try (HardwareBuffer hardwareBuffer =
+        HardwareBuffer.create(
+            WIDTH,
+            HEIGHT,
+            HardwareBuffer.RGBA_8888,
+            /* layers= */ 1,
+            HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE)) {
+      DefaultHardwareBufferFrame frame =
+          new DefaultHardwareBufferFrame.Builder(hardwareBuffer)
+              .setFormat(SDR_FORMAT)
+              .setMetadata(ImmutableMap.of(Frame.KEY_HDR_ST2094_50_INFO, "notBytes"))
+              .build();
+
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> frameWriter.queueInputFrame(frame, /* writeCompleteFence= */ null));
+    }
+  }
+
+  @Test
   public void signalEndOfStream_whileOpen_notifiesListener() throws InterruptedException {
     frameWriter.signalEndOfStream();
     boolean ended = onEndedLatch.await(/* timeout= */ 5, /* unit= */ SECONDS);

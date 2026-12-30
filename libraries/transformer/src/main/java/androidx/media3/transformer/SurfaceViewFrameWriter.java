@@ -15,15 +15,21 @@
  */
 package androidx.media3.transformer;
 
+import static android.os.Build.VERSION.SDK_INT;
 import static androidx.media3.common.util.Util.newSingleThreadExecutor;
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
+import static java.lang.Math.min;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
 
 import android.annotation.SuppressLint;
 import android.graphics.Rect;
+import android.hardware.DisplayLuts;
 import android.hardware.HardwareBuffer;
+import android.hardware.LutProperties;
+import android.hardware.OverlayProperties;
+import android.view.Display;
 import android.view.Surface;
 import android.view.SurfaceControl;
 import android.view.SurfaceHolder;
@@ -35,17 +41,23 @@ import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.C;
 import androidx.media3.common.ColorInfo;
 import androidx.media3.common.Format;
+import androidx.media3.common.ParserException;
 import androidx.media3.common.VideoFrameProcessingException;
 import androidx.media3.common.util.Log;
 import androidx.media3.common.video.AsyncFrame;
 import androidx.media3.common.video.DefaultHardwareBufferFrame;
 import androidx.media3.common.video.Frame;
 import androidx.media3.common.video.FrameWriter;
+import androidx.media3.common.video.HagcDisplayLut;
+import androidx.media3.common.video.HagcMetadata;
 import androidx.media3.common.video.HardwareBufferFrame;
 import androidx.media3.common.video.HardwareBufferPool;
 import androidx.media3.common.video.HardwareBufferPool.HardwareBufferWithFence;
 import androidx.media3.common.video.SurfaceHolderFrameWriter;
 import androidx.media3.common.video.SyncFenceWrapper;
+import com.google.common.collect.ImmutableList;
+import com.google.common.primitives.Ints;
+import java.util.Arrays;
 import java.util.Objects;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
@@ -82,9 +94,15 @@ import org.jspecify.annotations.Nullable;
   private final ExecutorService transactionExecutor;
   private final SurfaceControl surfaceControl;
   private final HardwareBufferPool hardwareBufferPool;
+  private final @Nullable DisplayLutController displayLutController;
 
   @GuardedBy("lock")
   private @Nullable SurfaceView surfaceView;
+
+  // The current SurfaceView's display. Set in surfaceCreated() and cleared when the SurfaceView
+  // changes or on close().
+  @GuardedBy("lock")
+  private @Nullable Display display;
 
   @GuardedBy("lock")
   private @Nullable Format currentFormat;
@@ -130,6 +148,8 @@ import org.jspecify.annotations.Nullable;
     hardwareBufferPool = new HardwareBufferPool(CAPACITY);
     surfaceWidth = C.LENGTH_UNSET;
     surfaceHeight = C.LENGTH_UNSET;
+    // AGTM support is not reliable before API 37.
+    displayLutController = SDK_INT >= 37 ? new DisplayLutController() : null;
   }
 
   // FrameWriter implementation
@@ -215,10 +235,17 @@ import org.jspecify.annotations.Nullable;
             ? (Long) displayTimeNs
             : System.nanoTime();
     HardwareBufferFrame hardwareBufferFrame = (HardwareBufferFrame) frame;
+    @Nullable Object rawHagcPayload = frame.getMetadata().get(Frame.KEY_HDR_ST2094_50_INFO);
+    checkArgument(
+        rawHagcPayload == null || rawHagcPayload instanceof byte[],
+        "KEY_HDR_ST2094_50_INFO must be a byte[]: %s",
+        rawHagcPayload);
+    byte @Nullable [] hagcPayload = (byte @Nullable []) rawHagcPayload;
     synchronized (lock) {
       if (!isClosed) {
-        transactionExecutor.execute(
-            () -> applyFrameTransaction(hardwareBufferFrame, writeCompleteFence, releaseTimeNs));
+        transactionExecutor.execute(() ->
+            applyFrameTransaction(
+                hardwareBufferFrame, writeCompleteFence, releaseTimeNs, hagcPayload));
         return;
       }
     }
@@ -254,6 +281,7 @@ import org.jspecify.annotations.Nullable;
         if (surfaceView != null) {
           surfaceView.getHolder().removeCallback(this);
           surfaceView = null;
+          display = null;
         }
         // Release the latched buffer back to HardwareBufferPool so it can be closed on teardown.
         detachSurfaceControl(/* clearBuffer= */ true);
@@ -296,6 +324,7 @@ import org.jspecify.annotations.Nullable;
       Rect surfaceFrame = holder.getSurfaceFrame();
       surfaceWidth = surfaceFrame.width();
       surfaceHeight = surfaceFrame.height();
+      display = checkNotNull(surfaceView).getDisplay();
     }
     maybeNotifyWakeupListener();
   }
@@ -343,6 +372,7 @@ import org.jspecify.annotations.Nullable;
         // Release the latched buffer back to HardwareBufferPool so the previous view's frame is
         // not shown on a new SurfaceView or held indefinitely when cleared.
         detachSurfaceControl(/* clearBuffer= */ true);
+        display = null;
       }
       this.surfaceView = surfaceView;
       if (surfaceView == null) {
@@ -392,7 +422,8 @@ import org.jspecify.annotations.Nullable;
   private void applyFrameTransaction(
       HardwareBufferFrame frame,
       @Nullable SyncFenceWrapper writeCompleteFence,
-      long releaseTimeNs) {
+      long releaseTimeNs,
+      byte @Nullable [] hagcPayload) {
     HardwareBuffer hardwareBuffer = frame.getHardwareBuffer();
     Format format = frame.getFormat();
     boolean shouldPresentBuffer;
@@ -423,6 +454,10 @@ import org.jspecify.annotations.Nullable;
                       })
                   .setDataSpace(surfaceControl, checkNotNull(format.colorInfo).toDataSpace())
                   .setDesiredPresentTimeNanos(releaseTimeNs);
+          if (SDK_INT >= 37 && displayLutController != null) {
+            displayLutController.applyLutAndHeadroom(
+                transaction, surfaceControl, checkNotNull(display), format.colorInfo, hagcPayload);
+          }
           transaction.apply();
           isBufferLatchedToSurfaceControl = true;
         } catch (RuntimeException e) {
@@ -516,5 +551,141 @@ import org.jspecify.annotations.Nullable;
     isSurfaceControlAttached = false;
     surfaceWidth = C.LENGTH_UNSET;
     surfaceHeight = C.LENGTH_UNSET;
+  }
+
+  /**
+   * Applies per-frame {@link DisplayLuts} and desired HDR headroom hints for BT.2020 HLG buffers
+   * with HAGC metadata, based on the display's 1D LUT capabilities and its current HDR/SDR ratio.
+   *
+   * <p>All methods must be called on the same thread.
+   */
+  @RequiresApi(37)
+  /* package */ static final class DisplayLutController {
+
+    // Preferred 1D sampling key order for BT.2020 HLG buffers, matching SurfaceFlinger OutputLayer.
+    private static final ImmutableList<Integer> PREFERRED_HLG_SAMPLING_KEYS =
+        ImmutableList.of(
+            LutProperties.SAMPLING_KEY_CIE_Y,
+            LutProperties.SAMPLING_KEY_MAX_RGB,
+            LutProperties.SAMPLING_KEY_RGB);
+
+    // The display whose LUT support lutSize and samplingKey reflect.
+    private int displayId;
+    // 0 if the display has no usable 1D LUT.
+    private int lutSize;
+    private int samplingKey;
+    private byte @Nullable [] cachedHagcPayload;
+    private float cachedDisplayHdrSdrRatio;
+    private DisplayLuts.@Nullable Entry cachedLutEntry;
+    private float cachedDesiredHdrSdrRatio;
+    private DisplayLuts.@Nullable Entry appliedLutEntry;
+
+    /* package */ DisplayLutController() {
+      displayId = Display.INVALID_DISPLAY;
+    }
+
+    /**
+     * Writes a frame's desired HDR/SDR ratio to {@code transaction}, and its LUT if it differs from
+     * the last written one.
+     *
+     * <p>Only BT.2020 HLG frames with valid {@code hagcPayload} get a LUT and a desired HDR/SDR
+     * ratio, and only when the display has a usable 1D LUT. Other frames clear both. The LUT is
+     * built for the display's current HDR/SDR ratio. The display's LUT support is read again when
+     * the display changes.
+     */
+    /* package */ void applyLutAndHeadroom(
+        SurfaceControl.Transaction transaction,
+        SurfaceControl surfaceControl,
+        Display display,
+        @Nullable ColorInfo colorInfo,
+        byte @Nullable [] hagcPayload) {
+      if (display.getDisplayId() != displayId) {
+        displayId = display.getDisplayId();
+        @Nullable OverlayProperties overlayProperties = display.getOverlaySupport();
+        selectLutConfig(overlayProperties != null ? overlayProperties.getLutProperties() : null);
+      }
+      DisplayLuts.@Nullable Entry lutEntry = null;
+      // 0 means no preference, so the platform picks the headroom.
+      float desiredHdrSdrRatio = 0f;
+      if (lutSize > 0
+          && hagcPayload != null
+          && colorInfo != null
+          && colorInfo.colorSpace == C.COLOR_SPACE_BT2020
+          && colorInfo.colorTransfer == C.COLOR_TRANSFER_HLG) {
+        // Cap the ratio before using it as the cache key. HagcDisplayLut.createLut() gives the same
+        // LUT for any ratio above the cap, so this avoids rebuilding and rewriting that LUT when
+        // the ratio changes above it.
+        updateCachedLut(
+            hagcPayload, min(display.getHdrSdrRatio(), HagcDisplayLut.MAX_HLG_HDR_SDR_RATIO));
+        lutEntry = cachedLutEntry;
+        desiredHdrSdrRatio = cachedDesiredHdrSdrRatio;
+      }
+      // Unlike the headroom, SurfaceFlinger treats every setLuts() call as a layer change, which
+      // stops it from latching the buffer before its fence signals. So only write changed LUTs.
+      if (!Objects.equals(lutEntry, appliedLutEntry)) {
+        // A null lutEntry clears the LUT from an earlier frame, for example when this frame's
+        // metadata is malformed.
+        @Nullable DisplayLuts displayLuts = null;
+        if (lutEntry != null) {
+          displayLuts = new DisplayLuts();
+          displayLuts.set(lutEntry);
+        }
+        SurfaceControl.Transaction unused = transaction.setLuts(surfaceControl, displayLuts);
+        appliedLutEntry = lutEntry;
+      }
+      SurfaceControl.Transaction unused =
+          transaction.setDesiredHdrHeadroom(surfaceControl, desiredHdrSdrRatio);
+    }
+
+    /**
+     * Picks the LUT size and sampling key: the first key in {@code PREFERRED_HLG_SAMPLING_KEYS}
+     * that has a usable 1D LUT in {@code lutProperties}. If there is none, frames get no LUT or
+     * desired HDR/SDR ratio, to avoid the platform applying the LUT on the GPU.
+     */
+    @VisibleForTesting
+    /* package */ void selectLutConfig(LutProperties @Nullable [] lutProperties) {
+      cachedHagcPayload = null;
+      lutSize = 0;
+      if (lutProperties == null) {
+        return;
+      }
+      for (int preferredSamplingKey : PREFERRED_HLG_SAMPLING_KEYS) {
+        for (LutProperties properties : lutProperties) {
+          if (properties.getDimension() == LutProperties.ONE_DIMENSION
+              && properties.getSize() >= 2
+              && Ints.contains(properties.getSamplingKeys(), preferredSamplingKey)) {
+            lutSize = properties.getSize();
+            samplingKey = preferredSamplingKey;
+            return;
+          }
+        }
+      }
+    }
+
+    @VisibleForTesting
+    /* package */ DisplayLuts.@Nullable Entry getAppliedLutEntry() {
+      return appliedLutEntry;
+    }
+
+    private void updateCachedLut(byte[] hagcPayload, float displayHdrSdrRatio) {
+      if (Arrays.equals(hagcPayload, cachedHagcPayload)
+          && displayHdrSdrRatio == cachedDisplayHdrSdrRatio) {
+        return;
+      }
+      cachedHagcPayload = hagcPayload.clone();
+      cachedDisplayHdrSdrRatio = displayHdrSdrRatio;
+      cachedLutEntry = null;
+      cachedDesiredHdrSdrRatio = 0f;
+      try {
+        @Nullable HagcMetadata metadata = HagcMetadata.parse(hagcPayload);
+        if (metadata != null) {
+          cachedLutEntry =
+              HagcDisplayLut.createLut(metadata, displayHdrSdrRatio, lutSize, samplingKey);
+          cachedDesiredHdrSdrRatio = HagcDisplayLut.getDesiredHdrSdrRatio(metadata);
+        }
+      } catch (ParserException e) {
+        Log.w(TAG, "Ignoring malformed HAGC metadata", e);
+      }
+    }
   }
 }
