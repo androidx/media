@@ -10,8 +10,8 @@ WARN: Missing package-list for (?!androidx\.media3\b).* \(go/dackka#missing-pack
 # b/513146616, b/518757394).
 WARN: Package androidx\.media3\.cast is a compose package but is included in java docs
 
-# TODO(b/594440844): Resolve or baseline individual missing-documentation
-# warnings introduced in Dackka 1.11.1.
+# TODO(b/601780785): Resolve missing-documentation warnings introduced in
+# Dackka 1.11.1.
 WARN: .+:\d+ Missing @param tag for parameter `[^`]+` in .+
 WARN: .+:\d+ Missing @return tag in .+
 WARN: .+:\d+ Missing top-level documentation in .+
