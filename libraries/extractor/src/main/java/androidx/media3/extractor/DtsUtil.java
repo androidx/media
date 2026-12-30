@@ -411,10 +411,10 @@ public final class DtsUtil {
     if (!uses14BitPerWord) {
       return fsize;
     }
-    // A 14-bit stream stores each 14-bit word in a 16-bit container. Convert the unpacked byte size
-    // to a whole number of 14-bit words before converting those words to physical bytes. For
-    // example, DTS-CD frames with FSIZE+1 equal to 3585 have their next sync word after 2048 stored
-    // words, or 4096 bytes.
+    // Each 14-bit word is stored in a 16-bit (2-byte) container, so physical frame sizes are
+    // always even. Truncate to whole 14-bit words before multiplying by 2 (rather than rounding up
+    // or computing fsize * 16 / 14) to handle DTS-CD streams that set FSIZE = 3584 (fsize = 3585)
+    // for 2048-word (4096-byte) frames without overshooting into the next sync word.
     return (fsize * C.BITS_PER_BYTE / 14) * 2;
   }
 

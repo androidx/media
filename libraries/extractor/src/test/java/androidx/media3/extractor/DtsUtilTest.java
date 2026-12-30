@@ -30,9 +30,9 @@ public final class DtsUtilTest {
   private static final byte[] DTS_CD_14_BIT_LITTLE_ENDIAN_HEADER =
       Util.getBytesFromHexString("FF1F00E8F107E0FC980000FAEAF40900DEFB");
   private static final byte[] DTS_CD_14_BIT_BIG_ENDIAN_HEADER =
-      Util.getBytesFromHexString("1FFFE80007F1FCE0009800FAF4EA0009FBDE");
+      Util.getBytesFromHexString("1FFFE80007F1FCE00098FA00F4EA0009FBDE");
   private static final byte[] DTS_14_BIT_HEADER_WITH_EXACT_WORD_CONVERSION =
-      Util.getBytesFromHexString("FF1F00E8F107DFFC983C00FAEAF40900DEFB");
+      Util.getBytesFromHexString("FF1F00E8F107DFFC98E000FAEAF40900DEFB");
 
   @Test
   public void getDtsFrameSize_wordAligned14BitLittleEndian_returnsPhysicalFrameSize() {
@@ -47,8 +47,8 @@ public final class DtsUtilTest {
   }
 
   @Test
-  public void getDtsFrameSize_exact14BitWordConversion_returnsUnchangedFrameSize() {
+  public void getDtsFrameSize_exact14BitWordConversion_returnsPhysicalFrameSize() {
     assertThat(DtsUtil.getDtsFrameSize(DTS_14_BIT_HEADER_WITH_EXACT_WORD_CONVERSION))
-        .isEqualTo(DTS_CD_FRAME_SIZE);
+        .isEqualTo(4_088);
   }
 }
