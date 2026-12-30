@@ -20,8 +20,6 @@ plugins {
 android {
   namespace = "androidx.media3.ui.compose"
 
-  buildFeatures { compose = true }
-
   sourceSets {
     getByName("androidTest").assets.directories.add("../test_data/src/test/assets/")
     getByName("test").assets.directories.add("../test_data/src/test/assets/")

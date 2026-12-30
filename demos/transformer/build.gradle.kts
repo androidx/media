@@ -28,8 +28,8 @@ android {
     }
   }
 
-  // The demo module isn't indexed, and doesn't have translations.
-  lint.disable += listOf("GoogleAppIndexingWarning", "MissingTranslation")
+  // The demo module doesn't have translations.
+  lint.disable += "MissingTranslation"
 }
 
 dependencies {

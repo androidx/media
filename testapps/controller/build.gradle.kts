@@ -29,8 +29,7 @@ android {
   }
 
   lint {
-    // The test app isn't indexed, and doesn't have translations.
-    disable.add("GoogleAppIndexingWarning")
+    // The test app doesn't have translations.
     disable.add("MissingTranslation")
   }
 }

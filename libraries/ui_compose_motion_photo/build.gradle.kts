@@ -17,11 +17,7 @@ plugins {
   alias(libs.plugins.kotlin.compose.compiler)
 }
 
-android {
-  namespace = "androidx.media3.ui.compose.motionphoto"
-
-  buildFeatures { compose = true }
-}
+android { namespace = "androidx.media3.ui.compose.motionphoto" }
 
 dependencies {
   api(project(":lib-common"))

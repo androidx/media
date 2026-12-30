@@ -18,10 +18,7 @@ android {
 
   lint { baseline = file("lint-baseline.xml") }
 
-  sourceSets {
-    getByName("androidTest").assets.directories.add("../test_data/src/test/assets")
-    getByName("test").assets.directories.add("../test_data/src/test/assets/")
-  }
+  sourceSets { getByName("test").assets.directories.add("../test_data/src/test/assets/") }
 }
 
 dependencies {

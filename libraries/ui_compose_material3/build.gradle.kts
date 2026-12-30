@@ -21,8 +21,6 @@ android {
   namespace = "androidx.media3.ui.compose.material3"
 
   lint { baseline = file("lint-baseline.xml") }
-
-  buildFeatures { compose = true }
 }
 
 dependencies {

@@ -17,10 +17,7 @@ plugins { id("media3.android-library") }
 android {
   namespace = "androidx.media3.container"
 
-  sourceSets {
-    getByName("androidTest").assets.directories.add("../test_data/src/test/assets/")
-    getByName("test").assets.directories.add("../test_data/src/test/assets/")
-  }
+  sourceSets { getByName("test").assets.directories.add("../test_data/src/test/assets/") }
 }
 
 dependencies {

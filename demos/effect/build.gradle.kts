@@ -28,10 +28,8 @@ android {
     }
   }
 
-  // The demo app isn't indexed, and doesn't have translations.
-  lint.disable += listOf("GoogleAppIndexingWarning", "MissingTranslation")
-
-  buildFeatures { compose = true }
+  // The demo app doesn't have translations.
+  lint.disable += "MissingTranslation"
 }
 
 dependencies {

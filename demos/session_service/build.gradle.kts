@@ -20,8 +20,8 @@ plugins {
 android {
   namespace = "androidx.media3.demo.session.service"
 
-  // The demo service module isn't indexed, and doesn't have translations.
-  lint.disable += listOf("GoogleAppIndexingWarning", "MissingTranslation")
+  // The demo service module doesn't have translations.
+  lint.disable += "MissingTranslation"
 }
 
 protobuf {
