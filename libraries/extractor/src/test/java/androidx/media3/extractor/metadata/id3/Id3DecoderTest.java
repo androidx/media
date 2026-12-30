@@ -30,6 +30,7 @@ import androidx.media3.common.util.Util;
 import androidx.media3.extractor.metadata.MetadataInputBuffer;
 import androidx.media3.test.utils.Id3TestUtil.FrameSpec;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
+import com.google.common.collect.ImmutableList;
 import com.google.common.primitives.Bytes;
 import java.util.Arrays;
 import org.junit.Test;
@@ -966,5 +967,77 @@ public final class Id3DecoderTest {
     buffer.data = buffer.data.slice();
 
     assertThrows(IllegalArgumentException.class, () -> decoder.decode(buffer));
+  }
+
+  @Test
+  public void decode_excessivelyNestedChapFrames_skipsFramesBeyondMaxDepth() {
+    byte[] nested = new byte[0];
+    FrameSpec siblingTitle =
+        new FrameSpec("TIT2", new byte[] {ID3_TEXT_ENCODING_UTF_8, 's', 'u', 'b', 0});
+    for (int i = 0; i < 40; i++) {
+      byte[] chapPayload =
+          Bytes.concat(
+              new byte[] {'c', 'h', 0},
+              new byte[16], // startTime, endTime, startOffset, endOffset
+              nested);
+      FrameSpec chapFrame = new FrameSpec("CHAP", chapPayload);
+      // i == 7 is depth 33 (first skipped frame); append a sibling inside the depth-32 frame.
+      nested = i == 7 ? buildFrames(chapFrame, siblingTitle) : buildFrames(chapFrame);
+    }
+    byte[] rawId3 =
+        buildTag(
+            new FrameSpec("CHAP", Bytes.concat(new byte[] {'c', 0}, new byte[16], nested)),
+            new FrameSpec("TIT2", new byte[] {ID3_TEXT_ENCODING_UTF_8, 'e', 'n', 'd', 0}));
+    Id3Decoder decoder = new Id3Decoder();
+
+    Metadata metadata = decoder.decode(rawId3, rawId3.length);
+
+    assertThat(metadata.length()).isEqualTo(2);
+    ChapterFrame current = (ChapterFrame) metadata.get(0);
+    for (int depth = 0; depth < 32; depth++) {
+      assertThat(current.getSubFrameCount()).isEqualTo(1);
+      current = (ChapterFrame) current.getSubFrame(0);
+    }
+    assertThat(current.getSubFrameCount()).isEqualTo(1);
+    assertThat(current.getSubFrame(0))
+        .isEqualTo(
+            new TextInformationFrame("TIT2", /* description= */ null, ImmutableList.of("sub")));
+    assertThat(metadata.get(1))
+        .isEqualTo(
+            new TextInformationFrame("TIT2", /* description= */ null, ImmutableList.of("end")));
+  }
+
+  @Test
+  public void decode_excessivelyNestedCtocFrames_skipsFramesBeyondMaxDepth() {
+    byte[] nested = new byte[0];
+    FrameSpec siblingTitle =
+        new FrameSpec("TIT2", new byte[] {ID3_TEXT_ENCODING_UTF_8, 's', 'u', 'b', 0});
+    for (int i = 0; i < 40; i++) {
+      byte[] ctocPayload = Bytes.concat(new byte[] {'t', 'o', 'c', 0, 0, 0}, nested);
+      FrameSpec ctocFrame = new FrameSpec("CTOC", ctocPayload);
+      // i == 7 is depth 33 (first skipped frame); append a sibling inside the depth-32 frame.
+      nested = i == 7 ? buildFrames(ctocFrame, siblingTitle) : buildFrames(ctocFrame);
+    }
+    byte[] rawId3 =
+        buildTag(
+            new FrameSpec("CTOC", Bytes.concat(new byte[] {'r', 0, 0, 0}, nested)),
+            new FrameSpec("TIT2", new byte[] {ID3_TEXT_ENCODING_UTF_8, 'e', 'n', 'd', 0}));
+    Id3Decoder decoder = new Id3Decoder();
+
+    Metadata metadata = decoder.decode(rawId3, rawId3.length);
+
+    assertThat(metadata.length()).isEqualTo(2);
+    ChapterTocFrame current = (ChapterTocFrame) metadata.get(0);
+    for (int depth = 0; depth < 32; depth++) {
+      assertThat(current.getSubFrameCount()).isEqualTo(1);
+      current = (ChapterTocFrame) current.getSubFrame(0);
+    }
+    assertThat(current.getSubFrameCount()).isEqualTo(1);
+    assertThat(current.getSubFrame(0))
+        .isEqualTo(
+            new TextInformationFrame("TIT2", /* description= */ null, ImmutableList.of("sub")));
+    assertThat(metadata.get(1))
+        .isEqualTo(
+            new TextInformationFrame("TIT2", /* description= */ null, ImmutableList.of("end")));
   }
 }

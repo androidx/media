@@ -92,6 +92,9 @@ public final class Id3Decoder extends SimpleMetadataDecoder {
   private static final int ID3_TEXT_ENCODING_UTF_16BE = 2;
   private static final int ID3_TEXT_ENCODING_UTF_8 = 3;
 
+  /** The maximum nesting depth for recursive {@code CHAP} and {@code CTOC} frames. */
+  private static final int MAX_NESTED_FRAME_DEPTH = 32;
+
   private final @Nullable FramePredicate framePredicate;
 
   public Id3Decoder() {
@@ -163,7 +166,8 @@ public final class Id3Decoder extends SimpleMetadataDecoder {
               id3Data,
               unsignedIntFrameSizeHack,
               frameHeaderSize,
-              framePredicate);
+              framePredicate,
+              /* depth= */ 0);
       if (frame != null) {
         id3Frames.add(frame);
       }
@@ -302,7 +306,8 @@ public final class Id3Decoder extends SimpleMetadataDecoder {
       ParsableByteArray id3Data,
       boolean unsignedIntFrameSizeHack,
       int frameHeaderSize,
-      @Nullable FramePredicate framePredicate) {
+      @Nullable FramePredicate framePredicate,
+      int depth) {
     int frameId0 = id3Data.readUnsignedByte();
     int frameId1 = id3Data.readUnsignedByte();
     int frameId2 = id3Data.readUnsignedByte();
@@ -433,6 +438,10 @@ public final class Id3Decoder extends SimpleMetadataDecoder {
           && (frameId3 == 'M' || majorVersion == 2)) {
         frame = decodeCommentFrame(id3Data, frameSize);
       } else if (frameId0 == 'C' && frameId1 == 'H' && frameId2 == 'A' && frameId3 == 'P') {
+        if (depth > MAX_NESTED_FRAME_DEPTH) {
+          Log.w(TAG, "Skipping CHAP frame exceeding max nesting depth: " + MAX_NESTED_FRAME_DEPTH);
+          return null;
+        }
         frame =
             decodeChapterFrame(
                 id3Data,
@@ -440,8 +449,13 @@ public final class Id3Decoder extends SimpleMetadataDecoder {
                 majorVersion,
                 unsignedIntFrameSizeHack,
                 frameHeaderSize,
-                framePredicate);
+                framePredicate,
+                depth + 1);
       } else if (frameId0 == 'C' && frameId1 == 'T' && frameId2 == 'O' && frameId3 == 'C') {
+        if (depth > MAX_NESTED_FRAME_DEPTH) {
+          Log.w(TAG, "Skipping CTOC frame exceeding max nesting depth: " + MAX_NESTED_FRAME_DEPTH);
+          return null;
+        }
         frame =
             decodeChapterTOCFrame(
                 id3Data,
@@ -449,7 +463,8 @@ public final class Id3Decoder extends SimpleMetadataDecoder {
                 majorVersion,
                 unsignedIntFrameSizeHack,
                 frameHeaderSize,
-                framePredicate);
+                framePredicate,
+                depth + 1);
       } else if (frameId0 == 'M' && frameId1 == 'L' && frameId2 == 'L' && frameId3 == 'T') {
         frame = decodeMlltFrame(id3Data, frameSize);
       } else {
@@ -718,7 +733,8 @@ public final class Id3Decoder extends SimpleMetadataDecoder {
       int majorVersion,
       boolean unsignedIntFrameSizeHack,
       int frameHeaderSize,
-      @Nullable FramePredicate framePredicate) {
+      @Nullable FramePredicate framePredicate,
+      int depth) {
     int framePosition = id3Data.getPosition();
     int frameEndIndex = framePosition + frameSize;
     int chapterIdEndIndex = indexOfZeroByte(id3Data.getData(), framePosition, frameEndIndex);
@@ -752,7 +768,12 @@ public final class Id3Decoder extends SimpleMetadataDecoder {
     while (id3Data.bytesLeft() >= frameHeaderSize) {
       @Nullable Id3Frame frame =
           decodeFrame(
-              majorVersion, id3Data, unsignedIntFrameSizeHack, frameHeaderSize, framePredicate);
+              majorVersion,
+              id3Data,
+              unsignedIntFrameSizeHack,
+              frameHeaderSize,
+              framePredicate,
+              depth);
       if (frame != null) {
         subFrames.add(frame);
       }
@@ -768,7 +789,8 @@ public final class Id3Decoder extends SimpleMetadataDecoder {
       int majorVersion,
       boolean unsignedIntFrameSizeHack,
       int frameHeaderSize,
-      @Nullable FramePredicate framePredicate) {
+      @Nullable FramePredicate framePredicate,
+      int depth) {
     int framePosition = id3Data.getPosition();
     int frameEndIndex = framePosition + frameSize;
     int elementIdEndIndex = indexOfZeroByte(id3Data.getData(), framePosition, frameEndIndex);
@@ -803,7 +825,12 @@ public final class Id3Decoder extends SimpleMetadataDecoder {
     while (id3Data.bytesLeft() >= frameHeaderSize) {
       @Nullable Id3Frame frame =
           decodeFrame(
-              majorVersion, id3Data, unsignedIntFrameSizeHack, frameHeaderSize, framePredicate);
+              majorVersion,
+              id3Data,
+              unsignedIntFrameSizeHack,
+              frameHeaderSize,
+              framePredicate,
+              depth);
       if (frame != null) {
         subFrames.add(frame);
       }
