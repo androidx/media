@@ -18,9 +18,11 @@ package androidx.media3.extractor.avi;
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.truth.Truth.assertThat;
 import static java.nio.charset.StandardCharsets.US_ASCII;
+import static org.junit.Assert.assertThrows;
 
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
+import androidx.media3.common.ParserException;
 import androidx.media3.extractor.text.SubtitleParser;
 import androidx.media3.test.utils.ExtractorAsserts;
 import androidx.media3.test.utils.FakeExtractorOutput;
@@ -127,6 +129,130 @@ public final class AviExtractorTest {
     FakeExtractorOutput output = TestUtil.extractAllSamplesFromByteArray(extractor, aviBytes);
 
     assertThat(output.trackOutputs.size()).isEqualTo(0);
+  }
+
+  @Test
+  public void read_negativeChunkSize_throwsParserException() {
+    ByteBuffer badChunkHeader = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN);
+    badChunkHeader.put("JUNK".getBytes(US_ASCII));
+    badChunkHeader.putInt(-8);
+    byte[] hdrl = riffList("hdrl", badChunkHeader.array());
+    byte[] aviBytes = riffChunk("RIFF", Bytes.concat("AVI ".getBytes(US_ASCII), hdrl));
+    AviExtractor extractor =
+        new AviExtractor(/* extractorFlags= */ 0, SubtitleParser.Factory.UNSUPPORTED);
+
+    ParserException exception =
+        assertThrows(
+            ParserException.class,
+            () -> TestUtil.extractAllSamplesFromByteArray(extractor, aviBytes));
+    assertThat(exception).hasMessageThat().contains("Invalid AVI chunk size: -8");
+  }
+
+  @Test
+  public void read_outOfBoundsChunkSize_throwsParserException() {
+    ByteBuffer badChunkHeader = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN);
+    badChunkHeader.put("JUNK".getBytes(US_ASCII));
+    badChunkHeader.putInt(100);
+    byte[] hdrl = riffList("hdrl", badChunkHeader.array());
+    byte[] aviBytes = riffChunk("RIFF", Bytes.concat("AVI ".getBytes(US_ASCII), hdrl));
+    AviExtractor extractor =
+        new AviExtractor(/* extractorFlags= */ 0, SubtitleParser.Factory.UNSUPPORTED);
+
+    ParserException exception =
+        assertThrows(
+            ParserException.class,
+            () -> TestUtil.extractAllSamplesFromByteArray(extractor, aviBytes));
+    assertThat(exception).hasMessageThat().contains("Invalid AVI chunk size: 100");
+  }
+
+  @Test
+  public void read_outOfBoundsChunkSizeInNestedList_throwsParserException() {
+    ByteBuffer badChunkHeader = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN);
+    badChunkHeader.put("JUNK".getBytes(US_ASCII));
+    // Exceeds the enclosing strl LIST (8 bytes left) while still fitting inside hdrl.
+    badChunkHeader.putInt(16);
+    byte[] strl = riffList("strl", badChunkHeader.array());
+    byte[] trailingSiblingJunk = riffChunk("JUNK", new byte[32]);
+    byte[] hdrl = riffList("hdrl", Bytes.concat(strl, trailingSiblingJunk));
+    byte[] aviBytes = riffChunk("RIFF", Bytes.concat("AVI ".getBytes(US_ASCII), hdrl));
+    AviExtractor extractor =
+        new AviExtractor(/* extractorFlags= */ 0, SubtitleParser.Factory.UNSUPPORTED);
+
+    ParserException exception =
+        assertThrows(
+            ParserException.class,
+            () -> TestUtil.extractAllSamplesFromByteArray(extractor, aviBytes));
+    assertThat(exception).hasMessageThat().contains("Invalid AVI chunk size: 16");
+  }
+
+  @Test
+  public void read_listChunkTooSmall_throwsParserException() {
+    ByteBuffer smallListHeader = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN);
+    smallListHeader.put("LIST".getBytes(US_ASCII));
+    smallListHeader.putInt(2);
+    byte[] hdrl = riffList("hdrl", smallListHeader.array());
+    byte[] aviBytes = riffChunk("RIFF", Bytes.concat("AVI ".getBytes(US_ASCII), hdrl));
+    AviExtractor extractor =
+        new AviExtractor(/* extractorFlags= */ 0, SubtitleParser.Factory.UNSUPPORTED);
+
+    ParserException exception =
+        assertThrows(
+            ParserException.class,
+            () -> TestUtil.extractAllSamplesFromByteArray(extractor, aviBytes));
+    assertThat(exception).hasMessageThat().contains("Invalid AVI chunk size: 2");
+  }
+
+  @Test
+  public void read_deeplyNestedList_skipsNestedListsWithoutStackOverflow() throws Exception {
+    byte[] avih = riffChunk("avih", new byte[56]);
+    ByteBuffer badInnerChunk = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN);
+    badInnerChunk.put("JUNK".getBytes(US_ASCII));
+    badInnerChunk.putInt(-8);
+    // An invalid chunk inside depth 2+ (and in a nested hdrl) ensures the test fails if parsed.
+    byte[] nested = badInnerChunk.array();
+    for (int i = 0; i < 40; i++) {
+      nested = riffList("strl", nested);
+    }
+    byte[] nestedHdrl = riffList("hdrl", badInnerChunk.array());
+    byte[] hdrl = riffList("hdrl", Bytes.concat(avih, nested, nestedHdrl));
+    byte[] movi = riffList("movi", new byte[0]);
+    byte[] aviBytes = riffChunk("RIFF", Bytes.concat("AVI ".getBytes(US_ASCII), hdrl, movi));
+    AviExtractor extractor =
+        new AviExtractor(/* extractorFlags= */ 0, SubtitleParser.Factory.UNSUPPORTED);
+
+    FakeExtractorOutput output = TestUtil.extractAllSamplesFromByteArray(extractor, aviBytes);
+
+    assertThat(output.numberOfTracks).isEqualTo(0);
+  }
+
+  @Test
+  public void read_oddSizedChunkWithPadByte_extractsAllTracks() throws Exception {
+    byte[] avih = riffChunk("avih", new byte[56]);
+    ByteBuffer strhBody = ByteBuffer.allocate(56).order(ByteOrder.LITTLE_ENDIAN);
+    strhBody.put("vids".getBytes(US_ASCII));
+    strhBody.putInt(/* index= */ 20, /* value= */ 1); // dwScale
+    strhBody.putInt(/* index= */ 24, /* value= */ 30); // dwRate
+    byte[] strh = riffChunk("strh", strhBody.array());
+    ByteBuffer strfBody = ByteBuffer.allocate(40).order(ByteOrder.LITTLE_ENDIAN);
+    strfBody.putInt(/* index= */ 0, /* value= */ 40); // biSize
+    strfBody.putInt(/* index= */ 4, /* value= */ 320); // biWidth
+    strfBody.putInt(/* index= */ 8, /* value= */ 240); // biHeight
+    strfBody.position(16);
+    strfBody.put("H264".getBytes(US_ASCII)); // biCompression
+    byte[] strf = riffChunk("strf", strfBody.array());
+    byte[] oddStrnWithPad = Bytes.concat(riffChunk("strn", new byte[7]), new byte[] {0});
+    byte[] trailingJunk = riffChunk("JUNK", new byte[8]);
+    byte[] strl1 = riffList("strl", Bytes.concat(strh, strf, oddStrnWithPad, trailingJunk));
+    byte[] strl2 = riffList("strl", Bytes.concat(strh, strf));
+    byte[] hdrl = riffList("hdrl", Bytes.concat(avih, strl1, strl2));
+    byte[] movi = riffList("movi", new byte[0]);
+    byte[] aviBytes = riffChunk("RIFF", Bytes.concat("AVI ".getBytes(US_ASCII), hdrl, movi));
+    AviExtractor extractor =
+        new AviExtractor(/* extractorFlags= */ 0, SubtitleParser.Factory.UNSUPPORTED);
+
+    FakeExtractorOutput output = TestUtil.extractAllSamplesFromByteArray(extractor, aviBytes);
+
+    assertThat(output.numberOfTracks).isEqualTo(2);
   }
 
   private static byte[] buildAviWithVideoFourCc(String fourCc) {

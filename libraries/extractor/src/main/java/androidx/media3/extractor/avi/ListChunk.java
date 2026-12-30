@@ -16,6 +16,7 @@
 package androidx.media3.extractor.avi;
 
 import androidx.media3.common.C;
+import androidx.media3.common.ParserException;
 import androidx.media3.common.util.ParsableByteArray;
 import com.google.common.collect.ImmutableList;
 import org.jspecify.annotations.Nullable;
@@ -23,19 +24,27 @@ import org.jspecify.annotations.Nullable;
 /** Represents an AVI LIST. */
 /* package */ final class ListChunk implements AviChunk {
 
-  public static ListChunk parseFrom(int listType, ParsableByteArray body) {
+  public static ListChunk parseFrom(int listType, ParsableByteArray body) throws ParserException {
     ImmutableList.Builder<AviChunk> builder = new ImmutableList.Builder<>();
     int listBodyEndPosition = body.limit();
     @C.TrackType int currentTrackType = C.TRACK_TYPE_NONE;
     while (body.bytesLeft() > 8) {
       int type = body.readLittleEndianInt();
       int size = body.readLittleEndianInt();
+      int minSize = type == AviExtractor.FOURCC_LIST ? 4 : 0;
+      if (size < minSize || size > body.bytesLeft()) {
+        throw ParserException.createForMalformedContainer(
+            /* message= */ "Invalid AVI chunk size: " + size, /* cause= */ null);
+      }
       int innerBoxBodyEndPosition = body.getPosition() + size;
       body.setLimit(innerBoxBodyEndPosition);
-      @Nullable AviChunk aviChunk;
+      @Nullable AviChunk aviChunk = null;
       if (type == AviExtractor.FOURCC_LIST) {
         int innerListType = body.readLittleEndianInt();
-        aviChunk = parseFrom(innerListType, body);
+        // AviExtractor only reads avih (depth 0) and strl (depth 1); skip deeper/other LISTs.
+        if (listType == AviExtractor.FOURCC_hdrl && innerListType == AviExtractor.FOURCC_strl) {
+          aviChunk = parseFrom(innerListType, body);
+        }
       } else {
         aviChunk = createBox(type, currentTrackType, body);
       }
@@ -47,6 +56,10 @@ import org.jspecify.annotations.Nullable;
       }
       body.setPosition(innerBoxBodyEndPosition);
       body.setLimit(listBodyEndPosition);
+      if ((size & 1) == 1 && body.bytesLeft() > 0) {
+        // RIFF chunks with odd ckSize are followed by a 1-byte zero pad not included in size.
+        body.skipBytes(1);
+      }
     }
     return new ListChunk(listType, builder.build());
   }
