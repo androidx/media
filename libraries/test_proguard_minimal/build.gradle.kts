@@ -16,8 +16,6 @@ plugins { id("media3.android-application") }
 android {
   namespace = "androidx.media3.test.proguard.minimal"
 
-  compileOptions.isCoreLibraryDesugaringEnabled = true
-
   buildTypes {
     // Run R8 for all build types to discover potential proguard problems.
     configureEach {
@@ -35,7 +33,6 @@ android {
 }
 
 dependencies {
-  coreLibraryDesugaring(libs.desugar.jdk.libs)
   compileOnly(libs.androidx.annotation)
   implementation(project(":lib-exoplayer"))
   // Explicit dependency on lib-effect and lib-decoder-midi so R8 verifies that

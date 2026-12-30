@@ -18,8 +18,6 @@ android {
 
   sourceSets { getByName("androidTest").assets.directories.add("../test_data/src/test/assets/") }
 
-  compileOptions.isCoreLibraryDesugaringEnabled = true
-
   buildTypes {
     // Run R8 for all build types to discover potential proguard problems.
     configureEach {
@@ -32,7 +30,6 @@ android {
 }
 
 dependencies {
-  coreLibraryDesugaring(libs.desugar.jdk.libs)
   implementation(project(":lib-effect"))
   implementation(project(":lib-exoplayer"))
   implementation(project(":lib-exoplayer-dash"))
