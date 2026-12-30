@@ -598,7 +598,8 @@ public final class MediaCodecInfoTest {
   @Test
   public void isFormatSupported_hevcMain10WithSt2084WithoutHdr10ProfileSupport_returnsFalse() {
     MediaCodecInfo codecInfo =
-        buildHevcCodecInfo(
+        buildVideoCodecInfo(
+            VIDEO_H265,
             createCodecProfileLevel(
                 CodecProfileLevel.HEVCProfileMain10, CodecProfileLevel.HEVCMainTierLevel51));
     Format format =
@@ -615,7 +616,8 @@ public final class MediaCodecInfoTest {
   @Test
   public void isFormatSupported_hevcMain10WithSt2084AndHdr10ProfileSupport_returnsTrue() {
     MediaCodecInfo codecInfo =
-        buildHevcCodecInfo(
+        buildVideoCodecInfo(
+            VIDEO_H265,
             createCodecProfileLevel(
                 CodecProfileLevel.HEVCProfileMain10HDR10, CodecProfileLevel.HEVCMainTierLevel51));
     Format format =
@@ -632,7 +634,8 @@ public final class MediaCodecInfoTest {
   @Test
   public void isFormatSupported_hevcMain10WithHlgAndMain10ProfileSupport_returnsTrue() {
     MediaCodecInfo codecInfo =
-        buildHevcCodecInfo(
+        buildVideoCodecInfo(
+            VIDEO_H265,
             createCodecProfileLevel(
                 CodecProfileLevel.HEVCProfileMain10, CodecProfileLevel.HEVCMainTierLevel51));
     Format format =
@@ -646,9 +649,28 @@ public final class MediaCodecInfoTest {
     assertThat(codecInfo.isFormatSupported(context, format)).isTrue();
   }
 
-  private static MediaCodecInfo buildHevcCodecInfo(CodecProfileLevel... profileLevels) {
+  @Test
+  public void isFormatSupported_av1Main10WithHlgAndMain10ProfileSupport_returnsTrue() {
+    MediaCodecInfo codecInfo =
+        buildVideoCodecInfo(
+            VIDEO_AV1,
+            createCodecProfileLevel(
+                CodecProfileLevel.AV1ProfileMain10, CodecProfileLevel.AV1Level51));
+    Format format =
+        new Format.Builder()
+            .setSampleMimeType(VIDEO_AV1)
+            .setCodecs("av01.0.13M.10")
+            .setColorInfo(new ColorInfo.Builder().setColorTransfer(C.COLOR_TRANSFER_HLG).build())
+            .build();
+    Context context = ApplicationProvider.getApplicationContext();
+
+    assertThat(codecInfo.isFormatSupported(context, format)).isTrue();
+  }
+
+  private static MediaCodecInfo buildVideoCodecInfo(
+      String mimeType, CodecProfileLevel... profileLevels) {
     MediaFormat mediaFormat = new MediaFormat();
-    mediaFormat.setString(MediaFormat.KEY_MIME, VIDEO_H265);
+    mediaFormat.setString(MediaFormat.KEY_MIME, mimeType);
     @SuppressWarnings("UnnecessarilyFullyQualified") // Unnecessary to import CodecCapabilities.
     android.media.MediaCodecInfo.CodecCapabilities capabilities =
         MediaCodecInfoBuilder.CodecCapabilitiesBuilder.newBuilder()
@@ -657,9 +679,9 @@ public final class MediaCodecInfoTest {
             .setProfileLevels(profileLevels)
             .build();
     return new MediaCodecInfo(
-        "h265",
-        VIDEO_H265,
-        VIDEO_H265,
+        /* name= */ mimeType,
+        mimeType,
+        /* codecMimeType= */ mimeType,
         capabilities,
         /* hardwareAccelerated= */ true,
         /* softwareOnly= */ false,

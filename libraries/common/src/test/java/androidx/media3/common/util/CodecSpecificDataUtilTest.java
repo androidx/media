@@ -290,44 +290,79 @@ public class CodecSpecificDataUtilTest {
         MediaCodecInfo.CodecProfileLevel.AV1Level7);
   }
 
-  @Test
-  public void getCodecProfileAndLevel_handlesAv1ProfileMain10HDRWithHdrInfoSet() {
-    ColorInfo colorInfo =
-        new ColorInfo.Builder()
-            .setColorSpace(C.COLOR_SPACE_BT709)
-            .setColorRange(C.COLOR_RANGE_LIMITED)
-            .setColorTransfer(C.COLOR_TRANSFER_SDR)
-            .setHdrStaticInfo(new byte[] {1, 2, 3, 4, 5, 6, 7})
-            .build();
-    Format format =
-        new Format.Builder()
-            .setSampleMimeType(MimeTypes.VIDEO_AV1)
-            .setCodecs("av01.0.21M.10")
-            .setColorInfo(colorInfo)
-            .build();
-    assertCodecProfileAndLevelForFormat(
-        format,
-        MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10HDR10,
-        MediaCodecInfo.CodecProfileLevel.AV1Level71);
+  private enum Av1Main10ColorInfoTestCase {
+    SDR_WITH_HDR_STATIC_INFO(
+        C.COLOR_TRANSFER_SDR,
+        /* hasHdrStaticInfo= */ true,
+        MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10),
+    HDR_STATIC_INFO_WITHOUT_TRANSFER(
+        Format.NO_VALUE,
+        /* hasHdrStaticInfo= */ true,
+        MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10HDR10),
+    HLG(
+        C.COLOR_TRANSFER_HLG,
+        /* hasHdrStaticInfo= */ false,
+        MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10),
+    HLG_WITH_HDR_STATIC_INFO(
+        C.COLOR_TRANSFER_HLG,
+        /* hasHdrStaticInfo= */ true,
+        MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10),
+    ST2084(
+        C.COLOR_TRANSFER_ST2084,
+        /* hasHdrStaticInfo= */ false,
+        MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10HDR10),
+    ST2084_WITH_HDR_STATIC_INFO(
+        C.COLOR_TRANSFER_ST2084,
+        /* hasHdrStaticInfo= */ true,
+        MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10HDR10);
+
+    private final @C.ColorTransfer int colorTransfer;
+    private final boolean hasHdrStaticInfo;
+    private final int expectedProfile;
+
+    Av1Main10ColorInfoTestCase(
+        @C.ColorTransfer int colorTransfer, boolean hasHdrStaticInfo, int expectedProfile) {
+      this.colorTransfer = colorTransfer;
+      this.hasHdrStaticInfo = hasHdrStaticInfo;
+      this.expectedProfile = expectedProfile;
+    }
+
+    ColorInfo buildColorInfo() {
+      ColorInfo.Builder builder = new ColorInfo.Builder().setColorTransfer(colorTransfer);
+      if (hasHdrStaticInfo) {
+        builder.setHdrStaticInfo(new byte[] {1, 2, 3, 4, 5, 6, 7});
+      }
+      return builder.build();
+    }
   }
 
   @Test
-  public void getCodecProfileAndLevel_handlesAv1ProfileMain10HDRWithoutHdrInfoSet() {
-    ColorInfo colorInfo =
-        new ColorInfo.Builder()
-            .setColorSpace(C.COLOR_SPACE_BT709)
-            .setColorRange(C.COLOR_RANGE_LIMITED)
-            .setColorTransfer(C.COLOR_TRANSFER_HLG)
+  public void getCodecProfileAndLevel_av1Main10ColorInfo_returnsExpectedProfile(
+      @TestParameter Av1Main10ColorInfoTestCase testCase) {
+    Format format =
+        new Format.Builder()
+            .setSampleMimeType(MimeTypes.VIDEO_AV1)
+            .setCodecs("av01.0.21M.10")
+            .setColorInfo(testCase.buildColorInfo())
             .build();
+
+    assertCodecProfileAndLevelForFormat(
+        format, testCase.expectedProfile, MediaCodecInfo.CodecProfileLevel.AV1Level71);
+  }
+
+  @Test
+  public void getCodecProfileAndLevel_av1Main10BitDepthOnlyColorInfo_returnsMain10() {
+    ColorInfo colorInfo = new ColorInfo.Builder().setLumaBitdepth(10).setChromaBitdepth(10).build();
     Format format =
         new Format.Builder()
             .setSampleMimeType(MimeTypes.VIDEO_AV1)
             .setCodecs("av01.0.21M.10")
             .setColorInfo(colorInfo)
             .build();
+
     assertCodecProfileAndLevelForFormat(
         format,
-        MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10HDR10,
+        MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10,
         MediaCodecInfo.CodecProfileLevel.AV1Level71);
   }
 
