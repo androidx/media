@@ -93,7 +93,9 @@ internal fun Project.configureDocs(): TaskProvider<ValidateDocsWarningsTask> {
           if ("generateReleaseRFile" in tasks.names) {
             val rTask = tasks.named("generateReleaseRFile")
             docsTask.configure {
-              compileClasspath.from(rTask.get().outputs.files.filter { it.extension == "jar" })
+              compileClasspath.from(
+                rTask.map { task -> task.outputs.files.filter { it.extension == "jar" } }
+              )
             }
           }
         }

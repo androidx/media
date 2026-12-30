@@ -30,6 +30,7 @@ import org.jetbrains.kotlin.gradle.dsl.KotlinAndroidProjectExtension
 
 fun Project.configureCommonConfig(android: CommonExtension, libs: VersionCatalog) {
   group = "androidx.media3"
+  layout.buildDirectory.convention(layout.projectDirectory.dir("buildout"))
 
   android.apply {
     compileSdk = libs.findVersion("compileSdkVersion").get().requiredVersion.toInt()

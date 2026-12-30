@@ -15,6 +15,8 @@
 import androidx.media3.buildlogic.configureDocs
 import java.util.concurrent.Callable
 
+layout.buildDirectory.convention(layout.projectDirectory.dir("buildout"))
+
 private val validateDocsWarningsTask = configureDocs()
 
 tasks.register("staticChecks") {
