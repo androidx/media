@@ -17,6 +17,7 @@
 package androidx.media3.ui.compose.material3.indicator
 
 import androidx.compose.foundation.clickable
+import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -24,6 +25,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.ComposeUiTestConfig
 import androidx.compose.ui.test.DeviceConfigurationOverride
 import androidx.compose.ui.test.Locales
@@ -31,12 +33,18 @@ import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.intl.Locale
 import androidx.compose.ui.text.intl.LocaleList
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.sp
 import androidx.media3.common.Player
 import androidx.media3.common.SimpleBasePlayer
 import androidx.media3.test.utils.FakePlayer
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.google.common.truth.Truth.assertThat
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
@@ -250,5 +258,155 @@ class TimeTextTest {
     composeTestRule.waitForIdle()
 
     composeTestRule.onNodeWithTag("combined").assertTextEquals("۰۰:۰۳ / ۰۰:۱۰")
+  }
+
+  @Test
+  fun positionText_customStyle_appliesStyleWithDefaultTabularNumerals() {
+    val player =
+      FakePlayer(
+        playlist =
+          listOf(
+            SimpleBasePlayer.MediaItemData.Builder("SingleItem").setDurationUs(10_000_000).build()
+          )
+      )
+
+    composeTestRule.setContent {
+      PositionText(
+        player = player,
+        modifier = Modifier.testTag("position"),
+        style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.End),
+      )
+    }
+
+    val resolvedStyle = getResolvedTextStyle("position")
+    assertThat(resolvedStyle.fontSize).isEqualTo(12.sp)
+    assertThat(resolvedStyle.fontWeight).isEqualTo(FontWeight.Bold)
+    assertThat(resolvedStyle.fontFeatureSettings).isEqualTo("tnum")
+    assertThat(resolvedStyle.textAlign).isEqualTo(TextAlign.End)
+  }
+
+  @Test
+  fun durationText_customStyle_appliesStyleWithDefaultTabularNumerals() {
+    val player =
+      FakePlayer(
+        playlist =
+          listOf(
+            SimpleBasePlayer.MediaItemData.Builder("SingleItem").setDurationUs(10_000_000).build()
+          )
+      )
+
+    composeTestRule.setContent {
+      DurationText(
+        player = player,
+        modifier = Modifier.testTag("duration"),
+        style = TextStyle(fontSize = 14.sp),
+      )
+    }
+
+    val resolvedStyle = getResolvedTextStyle("duration")
+    assertThat(resolvedStyle.fontSize).isEqualTo(14.sp)
+    assertThat(resolvedStyle.fontFeatureSettings).isEqualTo("tnum")
+  }
+
+  @Test
+  fun remainingDurationText_customStyle_appliesStyleWithDefaultTabularNumerals() {
+    val player =
+      FakePlayer(
+        playlist =
+          listOf(
+            SimpleBasePlayer.MediaItemData.Builder("SingleItem").setDurationUs(10_000_000).build()
+          )
+      )
+
+    composeTestRule.setContent {
+      RemainingDurationText(
+        player = player,
+        modifier = Modifier.testTag("remaining"),
+        style = TextStyle(fontSize = 16.sp),
+      )
+    }
+
+    val resolvedStyle = getResolvedTextStyle("remaining")
+    assertThat(resolvedStyle.fontSize).isEqualTo(16.sp)
+    assertThat(resolvedStyle.fontFeatureSettings).isEqualTo("tnum")
+  }
+
+  @Test
+  fun positionAndDurationText_customStyle_appliesStyleWithDefaultTabularNumerals() {
+    val player =
+      FakePlayer(
+        playlist =
+          listOf(
+            SimpleBasePlayer.MediaItemData.Builder("SingleItem").setDurationUs(10_000_000).build()
+          )
+      )
+
+    composeTestRule.setContent {
+      PositionAndDurationText(
+        player = player,
+        modifier = Modifier.testTag("combined"),
+        style = TextStyle(fontSize = 20.sp),
+      )
+    }
+
+    val resolvedStyle = getResolvedTextStyle("combined")
+    assertThat(resolvedStyle.fontSize).isEqualTo(20.sp)
+    assertThat(resolvedStyle.fontFeatureSettings).isEqualTo("tnum")
+  }
+
+  @Test
+  fun remainingDurationText_localTextStyle_inheritsAndAppliesTabularNumerals() {
+    val player =
+      FakePlayer(
+        playlist =
+          listOf(
+            SimpleBasePlayer.MediaItemData.Builder("SingleItem").setDurationUs(10_000_000).build()
+          )
+      )
+
+    composeTestRule.setContent {
+      ProvideTextStyle(TextStyle(fontSize = 18.sp, fontWeight = FontWeight.Medium)) {
+        RemainingDurationText(player = player, modifier = Modifier.testTag("remaining"))
+      }
+    }
+
+    val resolvedStyle = getResolvedTextStyle("remaining")
+    assertThat(resolvedStyle.fontSize).isEqualTo(18.sp)
+    assertThat(resolvedStyle.fontWeight).isEqualTo(FontWeight.Medium)
+    assertThat(resolvedStyle.fontFeatureSettings).isEqualTo("tnum")
+  }
+
+  @Test
+  fun timeText_customFontFeatureSettings_overridesDefaultTabularNumerals() {
+    val player =
+      FakePlayer(
+        playlist =
+          listOf(
+            SimpleBasePlayer.MediaItemData.Builder("SingleItem").setDurationUs(10_000_000).build()
+          )
+      )
+
+    composeTestRule.setContent {
+      TimeText(
+        player = player,
+        modifier = Modifier.testTag("time"),
+        timeFormat = TimeFormat.position(),
+        style = TextStyle(fontFeatureSettings = "pnum"),
+      )
+    }
+
+    val resolvedStyle = getResolvedTextStyle("time")
+    assertThat(resolvedStyle.fontFeatureSettings).isEqualTo("pnum")
+  }
+
+  private fun getResolvedTextStyle(testTag: String): TextStyle {
+    val layoutResults = mutableListOf<TextLayoutResult>()
+    composeTestRule
+      .onNodeWithTag(testTag)
+      .fetchSemanticsNode()
+      .config[SemanticsActions.GetTextLayoutResult]
+      .action
+      ?.invoke(layoutResults)
+    return layoutResults.single().layoutInput.style
   }
 }

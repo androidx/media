@@ -16,6 +16,7 @@
 
 package androidx.media3.ui.compose.material3.indicator
 
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -39,8 +40,11 @@ import kotlinx.coroutines.CoroutineScope
  *
  * @param player The [Player] to get the position from.
  * @param modifier The [Modifier] to be applied to the text.
- * @param color The [Color] to be applied to the text. If [Color.Unspecified], the color will be
- *   inherited from the theme.
+ * @param color The [Color] to be applied to the text. If [Color.Unspecified], and [style] has no
+ *   color set, this will be [androidx.compose.material3.LocalContentColor].
+ * @param style Style configuration for the text such as color, font, and line height. Tabular
+ *   numerals (`fontFeatureSettings = "tnum"`) are applied by default unless
+ *   [TextStyle.fontFeatureSettings] is set.
  * @param scope The [CoroutineScope] to use for listening to player progress updates.
  */
 @UnstableApi
@@ -49,9 +53,10 @@ fun PositionText(
   player: Player?,
   modifier: Modifier = Modifier,
   color: Color = Color.Unspecified,
+  style: TextStyle = LocalTextStyle.current,
   scope: CoroutineScope = rememberCoroutineScope(),
 ) {
-  TimeText(player, modifier, color, TimeFormat.position(), scope)
+  TimeText(player, modifier, color, TimeFormat.position(), style, scope)
 }
 
 /**
@@ -59,8 +64,11 @@ fun PositionText(
  *
  * @param player The [Player] to get the duration from.
  * @param modifier The [Modifier] to be applied to the text.
- * @param color The [Color] to be applied to the text. If [Color.Unspecified], the color will be
- *   inherited from the theme.
+ * @param color The [Color] to be applied to the text. If [Color.Unspecified], and [style] has no
+ *   color set, this will be [androidx.compose.material3.LocalContentColor].
+ * @param style Style configuration for the text such as color, font, and line height. Tabular
+ *   numerals (`fontFeatureSettings = "tnum"`) are applied by default unless
+ *   [TextStyle.fontFeatureSettings] is set.
  * @param scope The [CoroutineScope] to use for listening to player progress updates.
  */
 @UnstableApi
@@ -69,9 +77,10 @@ fun DurationText(
   player: Player?,
   modifier: Modifier = Modifier,
   color: Color = Color.Unspecified,
+  style: TextStyle = LocalTextStyle.current,
   scope: CoroutineScope = rememberCoroutineScope(),
 ) {
-  TimeText(player, modifier, color, TimeFormat.duration(), scope)
+  TimeText(player, modifier, color, TimeFormat.duration(), style, scope)
 }
 
 /**
@@ -80,8 +89,11 @@ fun DurationText(
  * @param player The [Player] to get the duration from.
  * @param modifier The [Modifier] to be applied to the text.
  * @param showNegative Whether to display the remaining time with a minus sign.
- * @param color The [Color] to be applied to the text. If [Color.Unspecified], the color will be
- *   inherited from the theme.
+ * @param color The [Color] to be applied to the text. If [Color.Unspecified], and [style] has no
+ *   color set, this will be [androidx.compose.material3.LocalContentColor].
+ * @param style Style configuration for the text such as color, font, and line height. Tabular
+ *   numerals (`fontFeatureSettings = "tnum"`) are applied by default unless
+ *   [TextStyle.fontFeatureSettings] is set.
  * @param scope The [CoroutineScope] to use for listening to player progress updates.
  */
 @UnstableApi
@@ -91,9 +103,10 @@ fun RemainingDurationText(
   modifier: Modifier = Modifier,
   showNegative: Boolean = false,
   color: Color = Color.Unspecified,
+  style: TextStyle = LocalTextStyle.current,
   scope: CoroutineScope = rememberCoroutineScope(),
 ) {
-  TimeText(player, modifier, color, TimeFormat.remaining(showNegative), scope)
+  TimeText(player, modifier, color, TimeFormat.remaining(showNegative), style, scope)
 }
 
 /**
@@ -102,8 +115,11 @@ fun RemainingDurationText(
  * @param player The [Player] to get the duration from.
  * @param modifier The [Modifier] to be applied to the text.
  * @param separator The separator string to be used between the current position and duration.
- * @param color The [Color] to be applied to the text. If [Color.Unspecified], the color will be
- *   inherited from the theme.
+ * @param color The [Color] to be applied to the text. If [Color.Unspecified], and [style] has no
+ *   color set, this will be [androidx.compose.material3.LocalContentColor].
+ * @param style Style configuration for the text such as color, font, and line height. Tabular
+ *   numerals (`fontFeatureSettings = "tnum"`) are applied by default unless
+ *   [TextStyle.fontFeatureSettings] is set.
  * @param scope The [CoroutineScope] to use for listening to player progress updates.
  */
 @UnstableApi
@@ -113,9 +129,10 @@ fun PositionAndDurationText(
   modifier: Modifier = Modifier,
   separator: String = " / ",
   color: Color = Color.Unspecified,
+  style: TextStyle = LocalTextStyle.current,
   scope: CoroutineScope = rememberCoroutineScope(),
 ) {
-  TimeText(player, modifier, color, TimeFormat.positionAndDuration(separator), scope)
+  TimeText(player, modifier, color, TimeFormat.positionAndDuration(separator), style, scope)
 }
 
 /**
@@ -126,9 +143,12 @@ fun PositionAndDurationText(
  *
  * @param player The [Player] to get the progress from.
  * @param modifier The [Modifier] to be applied to the text.
- * @param color The [Color] to be applied to the text. If [Color.Unspecified], the color will be
- *   inherited from the theme.
+ * @param color The [Color] to be applied to the text. If [Color.Unspecified], and [style] has no
+ *   color set, this will be [androidx.compose.material3.LocalContentColor].
  * @param timeFormat The [TimeFormat] to use for displaying the time.
+ * @param style Style configuration for the text such as color, font, and line height. Tabular
+ *   numerals (`fontFeatureSettings = "tnum"`) are applied by default unless
+ *   [TextStyle.fontFeatureSettings] is set.
  * @param scope Coroutine scope to listen to the progress updates from the player.
  */
 @UnstableApi
@@ -138,9 +158,10 @@ fun TimeText(
   modifier: Modifier = Modifier,
   color: Color = Color.Unspecified,
   timeFormat: TimeFormat,
+  style: TextStyle = LocalTextStyle.current,
   scope: CoroutineScope = rememberCoroutineScope(),
 ) {
-  TimeText(player, scope = scope) { TimeText(state = this, timeFormat, modifier, color) }
+  TimeText(player, scope = scope) { TimeText(state = this, timeFormat, modifier, color, style) }
 }
 
 @Composable
@@ -149,6 +170,7 @@ private fun TimeText(
   timeFormat: TimeFormat,
   modifier: Modifier,
   color: Color,
+  style: TextStyle,
 ) {
   val locale = LocalLocale.current.platformLocale
   val formatBuilder = remember { StringBuilder() }
@@ -181,7 +203,7 @@ private fun TimeText(
     color = color,
     maxLines = 1,
     softWrap = false,
-    style = TextStyle(fontFeatureSettings = "tnum"),
+    style = TextStyle(fontFeatureSettings = "tnum").merge(style),
   )
 }
 
