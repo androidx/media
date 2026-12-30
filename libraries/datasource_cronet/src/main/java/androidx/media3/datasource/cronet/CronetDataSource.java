@@ -93,15 +93,9 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
   /** {@link DataSource.Factory} for {@link CronetDataSource} instances. */
   public static final class Factory implements HttpDataSource.Factory {
 
-    // TODO: Remove @Nullable annotation when CronetEngineWrapper is deleted.
-    private final @Nullable CronetEngine cronetEngine;
+    private final CronetEngine cronetEngine;
     private final Executor executor;
     private final RequestProperties defaultRequestProperties;
-    // TODO: Remove when CronetEngineWrapper is deleted.
-    private final DefaultHttpDataSource.@Nullable Factory internalFallbackFactory;
-
-    // TODO: Remove when CronetEngineWrapper is deleted.
-    private HttpDataSource.@Nullable Factory fallbackFactory;
     private @Nullable Predicate<String> contentTypePredicate;
     private @Nullable TransferListener transferListener;
     private @Nullable String userAgent;
@@ -130,34 +124,7 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
       this.cronetEngine = checkNotNull(cronetEngine);
       this.executor = executor;
       defaultRequestProperties = new RequestProperties();
-      internalFallbackFactory = null;
       requestPriority = REQUEST_PRIORITY_MEDIUM;
-      connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MILLIS;
-      readTimeoutMs = DEFAULT_READ_TIMEOUT_MILLIS;
-      readBufferSize = DEFAULT_READ_BUFFER_SIZE_BYTES;
-    }
-
-    /**
-     * Creates an instance.
-     *
-     * @param cronetEngineWrapper A {@link CronetEngineWrapper}.
-     * @param executor The {@link java.util.concurrent.Executor} that will handle responses. This
-     *     may be a direct executor (i.e. executes tasks on the calling thread) in order to avoid a
-     *     thread hop from Cronet's internal network thread to the response handling thread.
-     *     However, to avoid slowing down overall network performance, care must be taken to make
-     *     sure response handling is a fast operation when using a direct executor.
-     * @deprecated Use {@link #Factory(CronetEngine, Executor)} with an instantiated {@link
-     *     CronetEngine}, or {@link DefaultHttpDataSource} for cases where {@link
-     *     CronetEngineWrapper#getCronetEngine()} would have returned {@code null}.
-     */
-    @UnstableApi
-    @SuppressWarnings("deprecation") // Intentionally using deprecated parameter
-    @Deprecated
-    public Factory(CronetEngineWrapper cronetEngineWrapper, Executor executor) {
-      this.cronetEngine = cronetEngineWrapper.getCronetEngine();
-      this.executor = executor;
-      defaultRequestProperties = new RequestProperties();
-      internalFallbackFactory = new DefaultHttpDataSource.Factory();
       connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MILLIS;
       readTimeoutMs = DEFAULT_READ_TIMEOUT_MILLIS;
       readBufferSize = DEFAULT_READ_BUFFER_SIZE_BYTES;
@@ -168,9 +135,6 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
     @Override
     public Factory setDefaultRequestProperties(Map<String, String> defaultRequestProperties) {
       this.defaultRequestProperties.clearAndSet(defaultRequestProperties);
-      if (internalFallbackFactory != null) {
-        internalFallbackFactory.setDefaultRequestProperties(defaultRequestProperties);
-      }
       return this;
     }
 
@@ -187,9 +151,6 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
     @CanIgnoreReturnValue
     public Factory setUserAgent(@Nullable String userAgent) {
       this.userAgent = userAgent;
-      if (internalFallbackFactory != null) {
-        internalFallbackFactory.setUserAgent(userAgent);
-      }
       return this;
     }
 
@@ -222,9 +183,6 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
     @UnstableApi
     public Factory setConnectionTimeoutMs(int connectTimeoutMs) {
       this.connectTimeoutMs = connectTimeoutMs;
-      if (internalFallbackFactory != null) {
-        internalFallbackFactory.setConnectTimeoutMs(connectTimeoutMs);
-      }
       return this;
     }
 
@@ -272,9 +230,6 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
     @UnstableApi
     public Factory setReadTimeoutMs(int readTimeoutMs) {
       this.readTimeoutMs = readTimeoutMs;
-      if (internalFallbackFactory != null) {
-        internalFallbackFactory.setReadTimeoutMs(readTimeoutMs);
-      }
       return this;
     }
 
@@ -292,9 +247,6 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
     @UnstableApi
     public Factory setContentTypePredicate(@Nullable Predicate<String> contentTypePredicate) {
       this.contentTypePredicate = contentTypePredicate;
-      if (internalFallbackFactory != null) {
-        internalFallbackFactory.setContentTypePredicate(contentTypePredicate);
-      }
       return this;
     }
 
@@ -306,9 +258,6 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
     @UnstableApi
     public Factory setKeepPostFor302Redirects(boolean keepPostFor302Redirects) {
       this.keepPostFor302Redirects = keepPostFor302Redirects;
-      if (internalFallbackFactory != null) {
-        internalFallbackFactory.setKeepPostFor302Redirects(keepPostFor302Redirects);
-      }
       return this;
     }
 
@@ -361,9 +310,6 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
     @UnstableApi
     public Factory setReuseRedirectedUri(boolean reuseRedirectedUri) {
       this.reuseRedirectedUri = reuseRedirectedUri;
-      if (internalFallbackFactory != null) {
-        internalFallbackFactory.setReuseRedirectedUri(reuseRedirectedUri);
-      }
       return this;
     }
 
@@ -381,29 +327,6 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
     @UnstableApi
     public Factory setTransferListener(@Nullable TransferListener transferListener) {
       this.transferListener = transferListener;
-      if (internalFallbackFactory != null) {
-        internalFallbackFactory.setTransferListener(transferListener);
-      }
-      return this;
-    }
-
-    /**
-     * Sets the fallback {@link HttpDataSource.Factory} that is used as a fallback if the {@link
-     * CronetEngineWrapper} fails to provide a {@link CronetEngine}.
-     *
-     * <p>By default a {@link DefaultHttpDataSource} is used as fallback factory.
-     *
-     * @param fallbackFactory The fallback factory that will be used.
-     * @return This factory.
-     * @deprecated Do not use {@link CronetDataSource} or its factory in cases where a suitable
-     *     {@link CronetEngine} is not available. Use the fallback factory directly in such cases.
-     */
-    @CanIgnoreReturnValue
-    @SuppressWarnings("deprecation") // Intentionally referring to deprecated parameter
-    @UnstableApi
-    @Deprecated
-    public Factory setFallbackFactory(HttpDataSource.@Nullable Factory fallbackFactory) {
-      this.fallbackFactory = fallbackFactory;
       return this;
     }
 
@@ -423,11 +346,6 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
     @UnstableApi
     @Override
     public HttpDataSource createDataSource() {
-      if (cronetEngine == null) {
-        return (fallbackFactory != null)
-            ? fallbackFactory.createDataSource()
-            : checkNotNull(internalFallbackFactory).createDataSource();
-      }
       CronetDataSource dataSource =
           new CronetDataSource(
               cronetEngine,

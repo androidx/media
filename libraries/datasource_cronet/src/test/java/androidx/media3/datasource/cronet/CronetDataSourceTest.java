@@ -17,7 +17,6 @@ package androidx.media3.datasource.cronet;
 
 import static com.google.common.truth.Truth.assertThat;
 import static java.lang.Math.min;
-import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.chromium.net.NetworkException.ERROR_HOSTNAME_NOT_RESOLVED;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.fail;
@@ -41,7 +40,6 @@ import androidx.media3.common.Flags;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.util.Util;
 import androidx.media3.datasource.DataSpec;
-import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.datasource.HttpDataSource;
 import androidx.media3.datasource.HttpDataSource.HttpDataSourceException;
 import androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException;
@@ -70,9 +68,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
-import okhttp3.Headers;
-import okhttp3.mockwebserver.MockResponse;
-import okhttp3.mockwebserver.MockWebServer;
 import org.chromium.net.CronetEngine;
 import org.chromium.net.NetworkException;
 import org.chromium.net.UrlRequest;
@@ -120,7 +115,6 @@ public final class CronetDataSourceTest {
   private ExecutorService executorService;
   private CronetDataSource dataSourceUnderTest;
   private boolean redirectCalled;
-  private @Nullable MockWebServer mockWebServer;
 
   @Before
   public void setUp() {
@@ -155,11 +149,8 @@ public final class CronetDataSourceTest {
   }
 
   @After
-  public void tearDown() throws Exception {
+  public void tearDown() {
     executorService.shutdown();
-    if (mockWebServer != null) {
-      mockWebServer.shutdown();
-    }
   }
 
   private UrlResponseInfo createUrlResponseInfo(int statusCode) {
@@ -1542,129 +1533,6 @@ public final class CronetDataSourceTest {
 
     dataSourceUnderTest.open(testDataSpec);
     verify(mockUrlRequestBuilder).allowDirectExecutor();
-  }
-
-  @SuppressWarnings("deprecation") // Tests deprecated fallback functionality.
-  @Test
-  public void factorySetFallbackHttpDataSourceFactory_cronetNotAvailable_usesFallbackFactory()
-      throws HttpDataSourceException, InterruptedException {
-    mockWebServer = new MockWebServer();
-    mockWebServer.enqueue(new MockResponse());
-    CronetEngineWrapper cronetEngineWrapper = new CronetEngineWrapper((CronetEngine) null);
-    DefaultHttpDataSource.Factory fallbackFactory =
-        new DefaultHttpDataSource.Factory().setUserAgent("customFallbackFactoryUserAgent");
-    HttpDataSource dataSourceUnderTest =
-        new CronetDataSource.Factory(cronetEngineWrapper, executorService)
-            .setFallbackFactory(fallbackFactory)
-            .createDataSource();
-
-    dataSourceUnderTest.open(
-        new DataSpec.Builder().setUri(mockWebServer.url("/test-path").toString()).build());
-
-    Headers headers = mockWebServer.takeRequest(10, SECONDS).getHeaders();
-    assertThat(headers.get("user-agent")).isEqualTo("customFallbackFactoryUserAgent");
-  }
-
-  @SuppressWarnings("deprecation") // Tests deprecated fallback functionality.
-  @Test
-  public void
-      factory_noFallbackFactoryCronetNotAvailable_delegateTransferListenerToInternalFallbackFactory()
-          throws HttpDataSourceException {
-    mockWebServer = new MockWebServer();
-    mockWebServer.enqueue(new MockResponse());
-    CronetEngineWrapper cronetEngineWrapper = new CronetEngineWrapper((CronetEngine) null);
-    HttpDataSource dataSourceUnderTest =
-        new CronetDataSource.Factory(cronetEngineWrapper, executorService)
-            .setTransferListener(mockTransferListener)
-            .createDataSource();
-    DataSpec dataSpec =
-        new DataSpec.Builder().setUri(mockWebServer.url("/test-path").toString()).build();
-
-    dataSourceUnderTest.open(dataSpec);
-
-    verify(mockTransferListener)
-        .onTransferInitializing(eq(dataSourceUnderTest), eq(dataSpec), /* isNetwork= */ eq(true));
-    verify(mockTransferListener)
-        .onTransferStart(eq(dataSourceUnderTest), eq(dataSpec), /* isNetwork= */ eq(true));
-  }
-
-  @SuppressWarnings("deprecation") // Tests deprecated fallback functionality.
-  @Test
-  public void
-      factory_noFallbackFactoryCronetNotAvailable_delegateDefaultRequestPropertiesToInternalFallbackFactory()
-          throws HttpDataSourceException, InterruptedException {
-    mockWebServer = new MockWebServer();
-    mockWebServer.enqueue(new MockResponse());
-    CronetEngineWrapper cronetEngineWrapper = new CronetEngineWrapper((CronetEngine) null);
-    Map<String, String> defaultRequestProperties = new HashMap<>();
-    defaultRequestProperties.put("0", "defaultRequestProperty0");
-    HttpDataSource dataSourceUnderTest =
-        new CronetDataSource.Factory(cronetEngineWrapper, executorService)
-            .setDefaultRequestProperties(defaultRequestProperties)
-            .createDataSource();
-
-    dataSourceUnderTest.open(
-        new DataSpec.Builder().setUri(mockWebServer.url("/test-path").toString()).build());
-
-    Headers headers = mockWebServer.takeRequest(10, SECONDS).getHeaders();
-    assertThat(headers.get("0")).isEqualTo("defaultRequestProperty0");
-    assertThat(dataSourceUnderTest).isInstanceOf(DefaultHttpDataSource.class);
-  }
-
-  @SuppressWarnings("deprecation") // Tests deprecated fallback functionality.
-  @Test
-  public void
-      factory_noFallbackFactoryCronetNotAvailable_delegateDefaultRequestPropertiesToInternalFallbackFactoryAfterCreation()
-          throws HttpDataSourceException, InterruptedException {
-    mockWebServer = new MockWebServer();
-    mockWebServer.enqueue(new MockResponse());
-    CronetEngineWrapper cronetEngineWrapper = new CronetEngineWrapper((CronetEngine) null);
-    Map<String, String> defaultRequestProperties = new HashMap<>();
-    defaultRequestProperties.put("0", "defaultRequestProperty0");
-    CronetDataSource.Factory factory =
-        new CronetDataSource.Factory(cronetEngineWrapper, executorService);
-    HttpDataSource dataSourceUnderTest =
-        factory.setDefaultRequestProperties(defaultRequestProperties).createDataSource();
-    defaultRequestProperties.clear();
-    defaultRequestProperties.put("1", "defaultRequestPropertyAfterCreation");
-    factory.setDefaultRequestProperties(defaultRequestProperties);
-
-    dataSourceUnderTest.open(
-        new DataSpec.Builder().setUri(mockWebServer.url("/test-path").toString()).build());
-
-    Headers headers = mockWebServer.takeRequest(10, SECONDS).getHeaders();
-    assertThat(headers.get("0")).isNull();
-    assertThat(headers.get("1")).isEqualTo("defaultRequestPropertyAfterCreation");
-    assertThat(dataSourceUnderTest).isInstanceOf(DefaultHttpDataSource.class);
-  }
-
-  @SuppressWarnings("deprecation") // Tests deprecated fallback functionality.
-  @Test
-  public void factory_noCronetFallback_delegatesReuseRedirect() throws Exception {
-    mockWebServer = new MockWebServer();
-    String redirectedUrl = mockWebServer.url("/redirected").toString();
-    mockWebServer.enqueue(
-        new MockResponse().setResponseCode(302).addHeader("Location", redirectedUrl));
-    mockWebServer.enqueue(new MockResponse().setBody("first"));
-    mockWebServer.enqueue(new MockResponse().setBody("second"));
-    CronetEngineWrapper cronetEngineWrapper = new CronetEngineWrapper((CronetEngine) null);
-    HttpDataSource fallbackDataSource =
-        new CronetDataSource.Factory(cronetEngineWrapper, executorService)
-            .setReuseRedirectedUri(true)
-            .createDataSource();
-    DataSpec dataSpec =
-        new DataSpec.Builder().setUri(mockWebServer.url("/original").toString()).build();
-
-    fallbackDataSource.open(dataSpec);
-    fallbackDataSource.close();
-    fallbackDataSource.open(dataSpec);
-    fallbackDataSource.close();
-
-    assertThat(fallbackDataSource).isInstanceOf(DefaultHttpDataSource.class);
-    assertThat(mockWebServer.getRequestCount()).isEqualTo(3);
-    assertThat(mockWebServer.takeRequest(10, SECONDS).getPath()).isEqualTo("/original");
-    assertThat(mockWebServer.takeRequest(10, SECONDS).getPath()).isEqualTo("/redirected");
-    assertThat(mockWebServer.takeRequest(10, SECONDS).getPath()).isEqualTo("/redirected");
   }
 
   @Test

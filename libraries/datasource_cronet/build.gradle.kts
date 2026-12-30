@@ -28,6 +28,5 @@ dependencies {
   androidTestImplementation(libs.cronet.embedded)
   androidTestImplementation(project(":test-utils"))
   testImplementation(project(":test-utils"))
-  testImplementation(libs.okhttp.mockwebserver)
   testImplementation(libs.robolectric)
 }
