@@ -252,6 +252,7 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
 
   private @MonotonicNonNull CodecMaxValues codecMaxValues;
   private boolean codecNeedsSetOutputSurfaceWorkaround;
+  private boolean codecNeedsDisableDiscardPreStartInputBufferWorkaround;
   private boolean codecNeedsStripNonHdr10PlusT35Workaround;
   private boolean codecHandlesHdr10PlusOutOfBandMetadata;
   private boolean isApplyingContainerHagcMetadata;
@@ -1799,6 +1800,8 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
       long initializationDurationMs) {
     eventDispatcher.decoderInitialized(name, initializedTimestampMs, initializationDurationMs);
     codecNeedsSetOutputSurfaceWorkaround = codecNeedsSetOutputSurfaceWorkaround(name);
+    codecNeedsDisableDiscardPreStartInputBufferWorkaround =
+        codecNeedsDisableDiscardPreStartInputBufferWorkaround(name);
     codecHandlesHdr10PlusOutOfBandMetadata =
         checkNotNull(getCodecInfo()).isHdr10PlusOutOfBandMetadataSupported();
     codecNeedsStripNonHdr10PlusT35Workaround =
@@ -1986,6 +1989,10 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
       return false;
     }
     boolean isBufferBeforeStartTime = isBufferBeforeStartTime(buffer);
+    if (isBufferBeforeStartTime && codecNeedsDisableDiscardPreStartInputBufferWorkaround) {
+      // Only exclude pre-start buffers so the decoder sees consecutive initial timestamps.
+      return false;
+    }
     boolean shouldDropDecoderInputBuffer = false;
     if (videoFrameReleaseEarlyTimeForecaster != null) {
       long predictedEarlyUs = videoFrameReleaseEarlyTimeForecaster.predictEarlyUs(buffer.timeUs);
@@ -3188,6 +3195,21 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
       }
     }
     return deviceNeedsSetOutputSurfaceWorkaround;
+  }
+
+  private static boolean codecNeedsDisableDiscardPreStartInputBufferWorkaround(String name) {
+    if (!MediaLibraryInfo.enableWorkarounds()) {
+      return false;
+    }
+    // Workaround for MediaTek MT9689 (mt5896) decoders that guess frame rate from early output
+    // timestamps and override KEY_FRAME_RATE when pre-start decode-only input buffers are
+    // discarded. See https://github.com/androidx/media/issues/3663.
+    boolean isAffectedDevice =
+        "mt5896".equals(Build.HARDWARE) || (SDK_INT >= 31 && "MT9689".equals(Build.SOC_MODEL));
+    if (!isAffectedDevice) {
+      return false;
+    }
+    return name.startsWith("c2.mtk.avc.decoder") || name.startsWith("c2.mtk.hevc.decoder");
   }
 
   /** Returns the output surface. */

@@ -160,6 +160,7 @@ import org.robolectric.RobolectricTestParameterInjector;
 import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.MediaCodecInfoBuilder;
+import org.robolectric.shadows.ShadowBuild;
 import org.robolectric.shadows.ShadowDisplay;
 import org.robolectric.shadows.ShadowLooper;
 import org.robolectric.shadows.ShadowMediaCodec;
@@ -1026,6 +1027,156 @@ public class MediaCodecVideoRendererTest {
     assertThat(argumentDecoderCounters.getValue().skippedInputBufferCount).isEqualTo(1);
     // Last frame is rendered.
     assertThat(argumentDecoderCounters.getValue().renderedOutputBufferCount).isEqualTo(1);
+  }
+
+  @Test
+  public void render_withoutSampleDependenciesOnMt5896AvcDecoder_skipsNoDecoderInputBuffers()
+      throws Exception {
+    ShadowBuild.setHardware("mt5896");
+
+    DecoderCounters decoderCounters =
+        renderPreStartNonReferenceSamples(
+            "c2.mtk.avc.decoder", VIDEO_H264, AVCProfileHigh, CodecProfileLevel.AVCLevel4);
+
+    assertThat(decoderCounters.skippedInputBufferCount).isEqualTo(0);
+    assertThat(decoderCounters.skippedOutputBufferCount).isEqualTo(2);
+    assertThat(decoderCounters.renderedOutputBufferCount).isEqualTo(1);
+  }
+
+  @Test
+  @Config(minSdk = 31)
+  public void render_withoutSampleDependenciesOnMt9689HevcDecoder_skipsNoDecoderInputBuffers()
+      throws Exception {
+    ShadowBuild.setSystemOnChipModel("MT9689");
+    Format hevcFormat = VIDEO_H264.buildUpon().setSampleMimeType(MimeTypes.VIDEO_H265).build();
+
+    DecoderCounters decoderCounters =
+        renderPreStartNonReferenceSamples(
+            "c2.mtk.hevc.decoder", hevcFormat, HEVCProfileMain, HEVCMainTierLevel41);
+
+    assertThat(decoderCounters.skippedInputBufferCount).isEqualTo(0);
+    assertThat(decoderCounters.skippedOutputBufferCount).isEqualTo(2);
+    assertThat(decoderCounters.renderedOutputBufferCount).isEqualTo(1);
+  }
+
+  @Test
+  @Config(minSdk = 31)
+  public void render_withoutSampleDependenciesOnMt9689HevcSecureDecoder_skipsNoDecoderInputBuffers()
+      throws Exception {
+    ShadowBuild.setSystemOnChipModel("MT9689");
+    Format hevcFormat = VIDEO_H264.buildUpon().setSampleMimeType(MimeTypes.VIDEO_H265).build();
+
+    DecoderCounters decoderCounters =
+        renderPreStartNonReferenceSamples(
+            "c2.mtk.hevc.decoder.secure", hevcFormat, HEVCProfileMain, HEVCMainTierLevel41);
+
+    assertThat(decoderCounters.skippedInputBufferCount).isEqualTo(0);
+    assertThat(decoderCounters.skippedOutputBufferCount).isEqualTo(2);
+    assertThat(decoderCounters.renderedOutputBufferCount).isEqualTo(1);
+  }
+
+  @Test
+  public void render_withoutSampleDependenciesOnOtherDeviceMtkDecoder_skipsDecoderInputBuffers()
+      throws Exception {
+    ShadowBuild.setHardware("other");
+
+    DecoderCounters decoderCounters =
+        renderPreStartNonReferenceSamples(
+            "c2.mtk.avc.decoder", VIDEO_H264, AVCProfileHigh, CodecProfileLevel.AVCLevel4);
+
+    assertThat(decoderCounters.skippedInputBufferCount).isEqualTo(1);
+    assertThat(decoderCounters.skippedOutputBufferCount).isEqualTo(1);
+    assertThat(decoderCounters.renderedOutputBufferCount).isEqualTo(1);
+  }
+
+  @Test
+  public void render_withoutSampleDependenciesOnMt5896OtherDecoder_skipsDecoderInputBuffers()
+      throws Exception {
+    ShadowBuild.setHardware("mt5896");
+
+    DecoderCounters decoderCounters =
+        renderPreStartNonReferenceSamples(
+            "other.avc.decoder", VIDEO_H264, AVCProfileHigh, CodecProfileLevel.AVCLevel4);
+
+    assertThat(decoderCounters.skippedInputBufferCount).isEqualTo(1);
+    assertThat(decoderCounters.skippedOutputBufferCount).isEqualTo(1);
+    assertThat(decoderCounters.renderedOutputBufferCount).isEqualTo(1);
+  }
+
+  private DecoderCounters renderPreStartNonReferenceSamples(
+      String codecName, Format format, int profile, int level) throws Exception {
+    ShadowMediaCodec.addDecoder(
+        codecName,
+        new ShadowMediaCodec.CodecConfig(
+            /* inputBufferSize= */ 100_000,
+            /* outputBufferSize= */ 100_000,
+            /* codec= */ (in, out) -> {}));
+    String mimeType = checkNotNull(format.sampleMimeType);
+    MediaCodecInfo codecInfo =
+        MediaCodecInfo.newInstance(
+            codecName,
+            mimeType,
+            mimeType,
+            /* capabilities= */ createCodecCapabilities(profile, level),
+            /* hardwareAccelerated= */ true,
+            /* softwareOnly= */ false,
+            /* vendor= */ true);
+    MediaCodecSelector customCodecSelector =
+        (requestedMimeType, requiresSecureDecoder, requiresTunnelingDecoder) ->
+            ImmutableList.of(codecInfo);
+    ArgumentCaptor<DecoderCounters> argumentDecoderCounters =
+        ArgumentCaptor.forClass(DecoderCounters.class);
+    FakeSampleStream fakeSampleStream =
+        new FakeSampleStream(
+            new DefaultAllocator(/* trimOnReset= */ true, /* individualAllocationSize= */ 1024),
+            /* mediaSourceEventDispatcher= */ null,
+            DrmSessionManager.DRM_UNSUPPORTED,
+            new DrmSessionEventListener.EventDispatcher(),
+            /* initialFormat= */ format,
+            ImmutableList.of(
+                oneByteSample(/* timeUs= */ 0, C.BUFFER_FLAG_KEY_FRAME),
+                oneByteSample(/* timeUs= */ 10_000, C.BUFFER_FLAG_NOT_DEPENDED_ON),
+                oneByteSample(/* timeUs= */ 20_000, C.BUFFER_FLAG_NOT_DEPENDED_ON),
+                END_OF_STREAM_ITEM));
+    fakeSampleStream.writeData(/* startPositionUs= */ 0);
+    fakeSampleStream.seekToUs(30_000, /* allowTimeBeyondBuffer= */ true);
+    mediaCodecVideoRenderer =
+        new MediaCodecVideoRenderer.Builder(ApplicationProvider.getApplicationContext())
+            .setCodecAdapterFactory(
+                new ForwardingSynchronousMediaCodecAdapterWithBufferLimit.Factory(
+                    /* bufferLimit= */ 3))
+            .setMediaCodecSelector(customCodecSelector)
+            .setEventHandler(new Handler(testMainLooper))
+            .setEventListener(eventListener)
+            .setMaxDroppedFramesToNotify(1)
+            .build();
+    mediaCodecVideoRenderer.init(/* index= */ 0, PlayerId.UNSET, Clock.DEFAULT);
+    mediaCodecVideoRenderer.handleMessage(Renderer.MSG_SET_VIDEO_OUTPUT, surface);
+    FakeTimeline fakeTimeline = new FakeTimeline();
+    mediaCodecVideoRenderer.setTimeline(fakeTimeline);
+    mediaCodecVideoRenderer.enable(
+        RendererConfiguration.DEFAULT,
+        new Format[] {format},
+        fakeSampleStream,
+        /* positionUs= */ 0,
+        /* joining= */ false,
+        /* mayRenderStartOfStream= */ true,
+        /* startPositionUs= */ 30_000,
+        /* offsetUs= */ 0,
+        new MediaSource.MediaPeriodId(fakeTimeline.getUidOfPeriod(0)));
+
+    mediaCodecVideoRenderer.start();
+    mediaCodecVideoRenderer.setCurrentStreamFinal();
+    int posUs = 30_000;
+    while (!mediaCodecVideoRenderer.isEnded()) {
+      mediaCodecVideoRenderer.render(posUs, SystemClock.elapsedRealtime() * 1000);
+      posUs += 40_000;
+    }
+    shadowOf(testMainLooper).idle();
+
+    verify(eventListener).onRenderedFirstFrame(eq(surface), /* renderTimeMs= */ anyLong());
+    verify(eventListener).onVideoEnabled(argumentDecoderCounters.capture());
+    return argumentDecoderCounters.getValue();
   }
 
   @Test
