@@ -24,8 +24,8 @@ import android.database.Cursor;
 import android.net.Uri;
 import android.os.Environment;
 import android.provider.MediaStore;
-import androidx.media3.common.C;
 import androidx.media3.common.Format;
+import androidx.media3.transformer.TestUtil.NoOpMuxerListenerImpl;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import java.io.File;
@@ -272,24 +272,5 @@ public final class TransformerOutputResolverTest {
       assertThat(cursor).isNotNull();
       assertThat(cursor.getCount()).isEqualTo(0);
     }
-  }
-
-  private static final class NoOpMuxerListenerImpl implements MuxerWrapper.Listener {
-
-    @Override
-    public void onTrackEnded(
-        @C.TrackType int trackType, Format format, int averageBitrate, int sampleCount) {}
-
-    @Override
-    public void onSampleWrittenOrDropped() {}
-
-    @Override
-    public void onEnded(long approximateDurationMs) {}
-
-    @Override
-    public void onFileSizeBytesAvailable(long fileSizeBytes) {}
-
-    @Override
-    public void onError(ExportException exportException) {}
   }
 }

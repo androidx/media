@@ -52,6 +52,7 @@ import androidx.media3.test.utils.FakeHardwareBufferJniWrapper;
 import androidx.media3.test.utils.robolectric.ShadowMediaCodecConfig;
 import androidx.media3.transformer.PacketConsumerVideoSampleExporter.FrameWriterEncoderFactory;
 import androidx.media3.transformer.PacketConsumerVideoSampleExporter.MetadataRecordingFrameWriter;
+import androidx.media3.transformer.TestUtil.NoOpMuxerListenerImpl;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.google.common.collect.ImmutableList;
@@ -579,25 +580,6 @@ public final class PacketConsumerVideoSampleExporterTest {
         return contentTimeUs;
       }
     };
-  }
-
-  private static final class NoOpMuxerListenerImpl implements MuxerWrapper.Listener {
-
-    @Override
-    public void onTrackEnded(
-        @C.TrackType int trackType, Format format, int averageBitrate, int sampleCount) {}
-
-    @Override
-    public void onSampleWrittenOrDropped() {}
-
-    @Override
-    public void onEnded(long approximateDurationMs) {}
-
-    @Override
-    public void onFileSizeBytesAvailable(long fileSizeBytes) {}
-
-    @Override
-    public void onError(ExportException exportException) {}
   }
 
   private static final class FakeEncoderFactory implements Codec.EncoderFactory {

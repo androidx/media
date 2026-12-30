@@ -16,18 +16,21 @@
 package androidx.media3.transformer;
 
 import static androidx.media3.common.MimeTypes.VIDEO_H264;
+import static androidx.media3.common.util.CodecSpecificDataUtil.buildDolbyVisionCodecString;
 import static androidx.media3.test.utils.TestUtil.createByteArray;
 import static androidx.media3.transformer.EditedMediaItemSequence.withAudioAndVideoFrom;
 import static androidx.media3.transformer.EditedMediaItemSequence.withAudioFrom;
 import static androidx.media3.transformer.MuxerWrapper.MUXER_MODE_DEFAULT;
 import static androidx.media3.transformer.TestUtil.ASSET_URI_PREFIX;
 import static androidx.media3.transformer.TestUtil.FILE_AUDIO_VIDEO;
+import static androidx.media3.transformer.TransformerUtil.getAlternativeTransmuxMimeType;
 import static androidx.media3.transformer.TransformerUtil.shouldTranscodeAudio;
 import static androidx.media3.transformer.TransformerUtil.shouldTranscodeVideo;
 import static androidx.test.core.app.ApplicationProvider.getApplicationContext;
 import static com.google.common.truth.Truth.assertThat;
 
 import androidx.media3.common.C;
+import androidx.media3.common.ColorInfo;
 import androidx.media3.common.Effect;
 import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
@@ -43,17 +46,21 @@ import androidx.media3.effect.ScaleAndRotateTransformation;
 import androidx.media3.exoplayer.source.MediaSource;
 import androidx.media3.test.utils.FakeTimeline;
 import androidx.media3.test.utils.FakeTimeline.TimelineWindowDefinition;
-import androidx.test.ext.junit.runners.AndroidJUnit4;
+import androidx.media3.transformer.TestUtil.NoOpMuxerListenerImpl;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
+import com.google.testing.junit.testparameterinjector.TestParameter;
+import com.google.testing.junit.testparameterinjector.TestParameterValuesProvider;
 import java.nio.ByteBuffer;
+import org.jspecify.annotations.Nullable;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestParameterInjector;
 
 /** Unit tests for {@link TransformerUtil}. */
-@RunWith(AndroidJUnit4.class)
+@RunWith(RobolectricTestParameterInjector.class)
 public final class TransformerUtilTest {
   @Rule public final TemporaryFolder temporaryFolder = new TemporaryFolder();
 
@@ -176,6 +183,36 @@ public final class TransformerUtilTest {
   }
 
   @Test
+  public void shouldTranscodeVideo_alternativeTransmuxMimeType_returnsExpected(
+      @TestParameter(valuesProvider = TransmuxCompatibilityCaseProvider.class)
+          TransmuxCompatibilityCase testCase) {
+    MediaItem mediaItem = MediaItem.fromUri(ASSET_URI_PREFIX + FILE_AUDIO_VIDEO);
+    EditedMediaItem editedMediaItem = new EditedMediaItem.Builder(mediaItem).build();
+    Composition composition =
+        new Composition.Builder(withAudioAndVideoFrom(ImmutableList.of(editedMediaItem))).build();
+    // Support only base-layer MIME types so Dolby Vision, MV-HEVC, and DivX all exercise the
+    // alternative transmux MIME type lookup rather than matching the muxer directly.
+    NoWriteMuxer.Factory muxerFactory =
+        new NoWriteMuxer.Factory(
+            /* audioMimeTypes= */ ImmutableList.of(),
+            /* videoMimeTypes= */ ImmutableList.of(MimeTypes.VIDEO_H265, MimeTypes.VIDEO_MP4V));
+
+    boolean shouldTranscode =
+        shouldTranscodeVideo(
+            testCase.inputFormat,
+            composition,
+            /* sequenceIndex= */ 0,
+            new TransformationRequest.Builder()
+                .setVideoMimeType(testCase.requestedVideoMimeType)
+                .build(),
+            new DefaultEncoderFactory.Builder(getApplicationContext()).build(),
+            muxerFactory,
+            /* hasFrameProcessorFactory= */ false);
+
+    assertThat(shouldTranscode).isEqualTo(testCase.expectedShouldTranscode);
+  }
+
+  @Test
   public void shouldTranscodeVideo_irregularRotationAndPresentation_returnsTrue() throws Exception {
     MediaItem mediaItem = MediaItem.fromUri(ASSET_URI_PREFIX + FILE_AUDIO_VIDEO);
     GlEffect irregularRotation =
@@ -295,6 +332,15 @@ public final class TransformerUtilTest {
                 muxerWrapper,
                 /* hasFrameProcessorFactory= */ true))
         .isTrue();
+  }
+
+  @Test
+  public void getAlternativeTransmuxMimeType_forFormat_returnsExpected(
+      @TestParameter(valuesProvider = AlternativeTransmuxMimeTypeCaseProvider.class)
+          AlternativeTransmuxMimeTypeCase testCase) {
+    @Nullable String alternativeMimeType = getAlternativeTransmuxMimeType(testCase.inputFormat);
+
+    assertThat(alternativeMimeType).isEqualTo(testCase.expectedMimeType);
   }
 
   @Test
@@ -425,6 +471,31 @@ public final class TransformerUtilTest {
         .isEqualTo(233_331);
   }
 
+  private static Format createDolbyVisionFormat(int profile, int level) {
+    return new Format.Builder()
+        .setSampleMimeType(MimeTypes.VIDEO_DOLBY_VISION)
+        .setCodecs(buildDolbyVisionCodecString(profile, level))
+        .build();
+  }
+
+  private static Format createDolbyVisionFormat(
+      int profile,
+      int level,
+      @C.ColorSpace int colorSpace,
+      @C.ColorTransfer int colorTransfer,
+      @C.ColorRange int colorRange) {
+    return new Format.Builder()
+        .setSampleMimeType(MimeTypes.VIDEO_DOLBY_VISION)
+        .setCodecs(buildDolbyVisionCodecString(profile, level))
+        .setColorInfo(
+            new ColorInfo.Builder()
+                .setColorSpace(colorSpace)
+                .setColorTransfer(colorTransfer)
+                .setColorRange(colorRange)
+                .build())
+        .build();
+  }
+
   private static DecoderInputBuffer createBufferWithSupplementalData(byte[] supplementalData) {
     DecoderInputBuffer buffer =
         new DecoderInputBuffer(DecoderInputBuffer.BUFFER_REPLACEMENT_MODE_NORMAL);
@@ -433,22 +504,247 @@ public final class TransformerUtilTest {
     return buffer;
   }
 
-  private static final class NoOpMuxerListenerImpl implements MuxerWrapper.Listener {
+  private static final class TransmuxCompatibilityCase {
+    final Format inputFormat;
+    final @Nullable String requestedVideoMimeType;
+    final boolean expectedShouldTranscode;
 
-    @Override
-    public void onTrackEnded(
-        @C.TrackType int trackType, Format format, int averageBitrate, int sampleCount) {}
+    TransmuxCompatibilityCase(
+        Format inputFormat,
+        @Nullable String requestedVideoMimeType,
+        boolean expectedShouldTranscode) {
+      this.inputFormat = inputFormat;
+      this.requestedVideoMimeType = requestedVideoMimeType;
+      this.expectedShouldTranscode = expectedShouldTranscode;
+    }
+  }
 
+  private static final class TransmuxCompatibilityCaseProvider extends TestParameterValuesProvider {
     @Override
-    public void onSampleWrittenOrDropped() {}
+    protected ImmutableList<?> provideValues(TestParameterValuesProvider.Context context) {
+      Format dolbyVisionProfile8Format = createDolbyVisionFormat(/* profile= */ 8, /* level= */ 2);
+      Format divxFormat = new Format.Builder().setSampleMimeType(MimeTypes.VIDEO_DIVX).build();
+      return ImmutableList.of(
+          value(
+                  new TransmuxCompatibilityCase(
+                      dolbyVisionProfile8Format,
+                      /* requestedVideoMimeType= */ null,
+                      /* expectedShouldTranscode= */ false))
+              .withName("dolbyVisionProfile8"),
+          value(
+                  new TransmuxCompatibilityCase(
+                      dolbyVisionProfile8Format,
+                      /* requestedVideoMimeType= */ MimeTypes.VIDEO_H265,
+                      /* expectedShouldTranscode= */ false))
+              .withName("dolbyVisionProfile8RequestedHevc"),
+          value(
+                  new TransmuxCompatibilityCase(
+                      createDolbyVisionFormat(/* profile= */ 5, /* level= */ 1),
+                      /* requestedVideoMimeType= */ null,
+                      /* expectedShouldTranscode= */ true))
+              .withName("dolbyVisionProfile5"),
+          value(
+                  new TransmuxCompatibilityCase(
+                      new Format.Builder().setSampleMimeType(MimeTypes.VIDEO_MV_HEVC).build(),
+                      /* requestedVideoMimeType= */ null,
+                      /* expectedShouldTranscode= */ false))
+              .withName("mvHevc"),
+          value(
+                  new TransmuxCompatibilityCase(
+                      divxFormat,
+                      /* requestedVideoMimeType= */ null,
+                      /* expectedShouldTranscode= */ true))
+              .withName("divx"),
+          value(
+                  new TransmuxCompatibilityCase(
+                      divxFormat,
+                      /* requestedVideoMimeType= */ MimeTypes.VIDEO_MP4V,
+                      /* expectedShouldTranscode= */ true))
+              .withName("divxRequestedMp4v"));
+    }
+  }
 
-    @Override
-    public void onEnded(long approximateDurationMs) {}
+  private static final class AlternativeTransmuxMimeTypeCase {
+    final Format inputFormat;
+    final @Nullable String expectedMimeType;
 
-    @Override
-    public void onFileSizeBytesAvailable(long fileSizeBytes) {}
+    AlternativeTransmuxMimeTypeCase(Format inputFormat, @Nullable String expectedMimeType) {
+      this.inputFormat = inputFormat;
+      this.expectedMimeType = expectedMimeType;
+    }
+  }
 
+  private static final class AlternativeTransmuxMimeTypeCaseProvider
+      extends TestParameterValuesProvider {
     @Override
-    public void onError(ExportException exportException) {}
+    protected ImmutableList<?> provideValues(TestParameterValuesProvider.Context context) {
+      return ImmutableList.of(
+          value(
+                  new AlternativeTransmuxMimeTypeCase(
+                      new Format.Builder().setSampleMimeType(MimeTypes.VIDEO_MV_HEVC).build(),
+                      /* expectedMimeType= */ MimeTypes.VIDEO_H265))
+              .withName("mvHevc"),
+          value(
+                  new AlternativeTransmuxMimeTypeCase(
+                      createDolbyVisionFormat(/* profile= */ 4, /* level= */ 1),
+                      /* expectedMimeType= */ MimeTypes.VIDEO_H265))
+              .withName("dolbyVisionProfile4"),
+          value(
+                  new AlternativeTransmuxMimeTypeCase(
+                      createDolbyVisionFormat(/* profile= */ 8, /* level= */ 2),
+                      /* expectedMimeType= */ MimeTypes.VIDEO_H265))
+              .withName("dolbyVisionProfile8"),
+          value(
+                  new AlternativeTransmuxMimeTypeCase(
+                      createDolbyVisionFormat(/* profile= */ 9, /* level= */ 1),
+                      /* expectedMimeType= */ MimeTypes.VIDEO_H264))
+              .withName("dolbyVisionProfile9"),
+          value(
+                  new AlternativeTransmuxMimeTypeCase(
+                      createDolbyVisionFormat(
+                          /* profile= */ 7,
+                          /* level= */ 6,
+                          C.COLOR_SPACE_BT2020,
+                          C.COLOR_TRANSFER_ST2084,
+                          C.COLOR_RANGE_LIMITED),
+                      /* expectedMimeType= */ MimeTypes.VIDEO_H265))
+              .withName("dolbyVisionProfile7LimitedRangePq"),
+          value(
+                  new AlternativeTransmuxMimeTypeCase(
+                      createDolbyVisionFormat(/* profile= */ 7, /* level= */ 6),
+                      /* expectedMimeType= */ MimeTypes.VIDEO_H265))
+              .withName("dolbyVisionProfile7NoColorInfo"),
+          value(
+                  new AlternativeTransmuxMimeTypeCase(
+                      createDolbyVisionFormat(
+                          /* profile= */ 7,
+                          /* level= */ 6,
+                          C.COLOR_SPACE_BT2020,
+                          C.COLOR_TRANSFER_HLG,
+                          C.COLOR_RANGE_FULL),
+                      /* expectedMimeType= */ MimeTypes.VIDEO_H265))
+              .withName("dolbyVisionProfile7FullRangeHlg"),
+          value(
+                  new AlternativeTransmuxMimeTypeCase(
+                      createDolbyVisionFormat(
+                          /* profile= */ 7,
+                          /* level= */ 6,
+                          C.COLOR_SPACE_BT2020,
+                          C.COLOR_TRANSFER_ST2084,
+                          C.COLOR_RANGE_FULL),
+                      /* expectedMimeType= */ null))
+              .withName("dolbyVisionProfile7FullRangePq"),
+          value(
+                  new AlternativeTransmuxMimeTypeCase(
+                      createDolbyVisionFormat(
+                          /* profile= */ 7,
+                          /* level= */ 6,
+                          /* colorSpace= */ Format.NO_VALUE,
+                          /* colorTransfer= */ Format.NO_VALUE,
+                          C.COLOR_RANGE_FULL),
+                      /* expectedMimeType= */ null))
+              .withName("dolbyVisionProfile7FullRangeUnspecifiedTransfer"),
+          value(
+                  new AlternativeTransmuxMimeTypeCase(
+                      createDolbyVisionFormat(
+                          /* profile= */ 10,
+                          /* level= */ 1,
+                          C.COLOR_SPACE_BT2020,
+                          C.COLOR_TRANSFER_ST2084,
+                          C.COLOR_RANGE_LIMITED),
+                      /* expectedMimeType= */ MimeTypes.VIDEO_AV1))
+              .withName("dolbyVisionProfile10LimitedRangePq"),
+          value(
+                  new AlternativeTransmuxMimeTypeCase(
+                      createDolbyVisionFormat(/* profile= */ 10, /* level= */ 1),
+                      /* expectedMimeType= */ MimeTypes.VIDEO_AV1))
+              .withName("dolbyVisionProfile10NoColorInfo"),
+          value(
+                  new AlternativeTransmuxMimeTypeCase(
+                      createDolbyVisionFormat(
+                          /* profile= */ 10,
+                          /* level= */ 1,
+                          C.COLOR_SPACE_BT2020,
+                          C.COLOR_TRANSFER_HLG,
+                          C.COLOR_RANGE_FULL),
+                      /* expectedMimeType= */ MimeTypes.VIDEO_AV1))
+              .withName("dolbyVisionProfile10FullRangeHlg"),
+          value(
+                  new AlternativeTransmuxMimeTypeCase(
+                      createDolbyVisionFormat(
+                          /* profile= */ 10,
+                          /* level= */ 1,
+                          C.COLOR_SPACE_BT2020,
+                          C.COLOR_TRANSFER_ST2084,
+                          C.COLOR_RANGE_FULL),
+                      /* expectedMimeType= */ null))
+              .withName("dolbyVisionProfile10FullRangePq"),
+          value(
+                  new AlternativeTransmuxMimeTypeCase(
+                      createDolbyVisionFormat(
+                          /* profile= */ 10,
+                          /* level= */ 1,
+                          /* colorSpace= */ Format.NO_VALUE,
+                          /* colorTransfer= */ Format.NO_VALUE,
+                          C.COLOR_RANGE_FULL),
+                      /* expectedMimeType= */ null))
+              .withName("dolbyVisionProfile10FullRangeUnspecifiedTransfer"),
+          value(
+                  new AlternativeTransmuxMimeTypeCase(
+                      createDolbyVisionFormat(/* profile= */ 5, /* level= */ 1),
+                      /* expectedMimeType= */ null))
+              .withName("dolbyVisionProfile5"),
+          value(
+                  new AlternativeTransmuxMimeTypeCase(
+                      createDolbyVisionFormat(/* profile= */ 20, /* level= */ 1),
+                      /* expectedMimeType= */ null))
+              .withName("dolbyVisionProfile20"),
+          value(
+                  new AlternativeTransmuxMimeTypeCase(
+                      new Format.Builder().setSampleMimeType(MimeTypes.VIDEO_DOLBY_VISION).build(),
+                      /* expectedMimeType= */ null))
+              .withName("dolbyVisionNullCodecs"),
+          value(
+                  new AlternativeTransmuxMimeTypeCase(
+                      new Format.Builder()
+                          .setSampleMimeType(MimeTypes.VIDEO_DOLBY_VISION)
+                          .setCodecs("dvhe.invalid")
+                          .build(),
+                      /* expectedMimeType= */ null))
+              .withName("dolbyVisionMalformedCodecs"),
+          value(
+                  new AlternativeTransmuxMimeTypeCase(
+                      new Format.Builder().setSampleMimeType(MimeTypes.VIDEO_DIVX).build(),
+                      /* expectedMimeType= */ null))
+              .withName("divx"),
+          value(
+                  new AlternativeTransmuxMimeTypeCase(
+                      new Format.Builder().setSampleMimeType(MimeTypes.AUDIO_E_AC3_JOC).build(),
+                      /* expectedMimeType= */ null))
+              .withName("eac3Joc"),
+          value(
+                  new AlternativeTransmuxMimeTypeCase(
+                      new Format.Builder().setSampleMimeType(MimeTypes.AUDIO_DTS_HD).build(),
+                      /* expectedMimeType= */ null))
+              .withName("dtsHd"),
+          value(
+                  new AlternativeTransmuxMimeTypeCase(
+                      new Format.Builder().setSampleMimeType(MimeTypes.AUDIO_DTS_UHD_P2).build(),
+                      /* expectedMimeType= */ null))
+              .withName("dtsUhdP2"),
+          // H.264 High 10 uses CodecProfileLevel constant 0x10, matching DolbyVisionProfileDvheDtr.
+          value(
+                  new AlternativeTransmuxMimeTypeCase(
+                      new Format.Builder()
+                          .setSampleMimeType(MimeTypes.VIDEO_H264)
+                          .setCodecs("avc1.6E001F")
+                          .build(),
+                      /* expectedMimeType= */ null))
+              .withName("h264High10"),
+          value(
+                  new AlternativeTransmuxMimeTypeCase(
+                      new Format.Builder().build(), /* expectedMimeType= */ null))
+              .withName("nullMimeType"));
+    }
   }
 }

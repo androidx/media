@@ -17,9 +17,9 @@
 package androidx.media3.transformer;
 
 import static androidx.media3.common.ColorInfo.isTransferHdr;
-import static androidx.media3.exoplayer.mediacodec.MediaCodecUtil.getAlternativeCodecMimeType;
 import static androidx.media3.transformer.EncoderUtil.getSupportedEncoders;
 import static androidx.media3.transformer.EncoderUtil.getSupportedEncodersForHdrEditing;
+import static androidx.media3.transformer.TransformerUtil.getAlternativeTransmuxMimeType;
 import static androidx.media3.transformer.TransformerUtil.getProcessedTrackType;
 import static com.google.common.base.Preconditions.checkNotNull;
 
@@ -110,7 +110,7 @@ import org.jspecify.annotations.Nullable;
         inputFormat = inputFormat.buildUpon().setMetadata(metadata).build();
       }
       if (!muxerWrapper.supportsSampleMimeType(inputFormat.sampleMimeType)) {
-        String alternativeSampleMimeType = getAlternativeCodecMimeType(inputFormat);
+        @Nullable String alternativeSampleMimeType = getAlternativeTransmuxMimeType(inputFormat);
         if (muxerWrapper.supportsSampleMimeType(alternativeSampleMimeType)) {
           inputFormat =
               inputFormat.buildUpon().setSampleMimeType(alternativeSampleMimeType).build();

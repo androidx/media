@@ -16,6 +16,7 @@
 package androidx.media3.transformer;
 
 import static androidx.media3.common.C.BUFFER_FLAG_END_OF_STREAM;
+import static androidx.media3.common.util.CodecSpecificDataUtil.buildDolbyVisionCodecString;
 import static androidx.media3.transformer.EditedMediaItemSequence.withAudioFrom;
 import static androidx.media3.transformer.EncodedSampleExporter.ALLOCATION_SIZE_TARGET_BYTES;
 import static androidx.media3.transformer.EncodedSampleExporter.MAX_INPUT_BUFFER_COUNT;
@@ -25,6 +26,7 @@ import static com.google.common.truth.Truth.assertThat;
 import static org.mockito.Mockito.mock;
 
 import android.os.Looper;
+import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
@@ -32,17 +34,21 @@ import androidx.media3.common.util.Clock;
 import androidx.media3.common.util.HandlerWrapper;
 import androidx.media3.common.util.ListenerSet;
 import androidx.media3.decoder.DecoderInputBuffer;
-import androidx.test.ext.junit.runners.AndroidJUnit4;
+import androidx.media3.transformer.TestUtil.NoOpMuxerListenerImpl;
 import com.google.common.collect.ImmutableList;
+import com.google.testing.junit.testparameterinjector.TestParameter;
+import com.google.testing.junit.testparameterinjector.TestParameterValuesProvider;
 import java.nio.ByteBuffer;
 import org.jspecify.annotations.Nullable;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.Mock;
+import org.robolectric.RobolectricTestParameterInjector;
+import org.robolectric.shadows.ShadowBuild;
 
 /** Unit tests for {@link EncodedSampleExporter}. */
-@RunWith(AndroidJUnit4.class)
+@RunWith(RobolectricTestParameterInjector.class)
 public final class EncodedSampleExporterTest {
 
   private EditedMediaItem emptyEditedMediaItem;
@@ -56,27 +62,16 @@ public final class EncodedSampleExporterTest {
   public void setUp() {
     emptyEditedMediaItem = new EditedMediaItem.Builder(MediaItem.EMPTY).build();
     format = new Format.Builder().setSampleMimeType(MimeTypes.AUDIO_AAC).build();
-    Looper looper = checkNotNull(Looper.myLooper());
-    FallbackListener fallbackListener =
-        new FallbackListener(
-            new Composition.Builder(withAudioFrom(ImmutableList.of(emptyEditedMediaItem))).build(),
-            new ListenerSet<>(looper, Clock.DEFAULT, mockIterationFinishedEvent),
-            mockHandlerWrapper,
-            new TransformationRequest.Builder().build());
-    fallbackListener.setTrackCount(1);
     encodedSampleExporter =
-        new EncodedSampleExporter(
+        createEncodedSampleExporter(
             format,
-            new TransformationRequest.Builder().build(),
             new MuxerWrapper(
                 /* outputPath= */ "unused",
                 new InAppMp4Muxer.Factory(),
                 mock(MuxerWrapper.Listener.class),
                 MuxerWrapper.MUXER_MODE_DEFAULT,
                 /* dropSamplesBeforeFirstVideoSample= */ false,
-                /* appendVideoFormat= */ null),
-            fallbackListener,
-            /* initialTimestampOffsetUs= */ 0);
+                /* appendVideoFormat= */ null));
   }
 
   @Test
@@ -237,6 +232,58 @@ public final class EncodedSampleExporterTest {
     assertThat(encodedSampleExporter.isMuxerInputEnded()).isTrue();
   }
 
+  @Test
+  public void processData_unsupportedMimeType_setsExpectedMuxerMimeType(
+      @TestParameter(valuesProvider = SampleMimeTypeRewriteCaseProvider.class)
+          SampleMimeTypeRewriteCase testCase)
+      throws Exception {
+    // Non-Google manufacturer triggers E-AC-3 JOC decoder fallback in MediaCodecUtil.
+    ShadowBuild.setManufacturer("Samsung");
+    @C.TrackType int trackType = MimeTypes.getTrackType(testCase.inputFormat.sampleMimeType);
+    NoWriteMuxer.Factory muxerFactory =
+        trackType == C.TRACK_TYPE_AUDIO
+            ? new NoWriteMuxer.Factory(
+                /* audioMimeTypes= */ ImmutableList.of(testCase.muxerSupportedMimeType),
+                /* videoMimeTypes= */ ImmutableList.of())
+            : new NoWriteMuxer.Factory(
+                /* audioMimeTypes= */ ImmutableList.of(),
+                /* videoMimeTypes= */ ImmutableList.of(testCase.muxerSupportedMimeType));
+    MuxerWrapper muxerWrapper =
+        new MuxerWrapper(
+            /* outputPath= */ "unused",
+            muxerFactory,
+            new NoOpMuxerListenerImpl(),
+            MuxerWrapper.MUXER_MODE_DEFAULT,
+            /* dropSamplesBeforeFirstVideoSample= */ false,
+            /* appendVideoFormat= */ null);
+    muxerWrapper.setTrackCount(1);
+    encodedSampleExporter = createEncodedSampleExporter(testCase.inputFormat, muxerWrapper);
+
+    boolean unused = encodedSampleExporter.processData();
+
+    assertThat(muxerWrapper.getTrackFormat(trackType).sampleMimeType)
+        .isEqualTo(testCase.expectedMuxerMimeType);
+  }
+
+  private EncodedSampleExporter createEncodedSampleExporter(
+      Format inputFormat, MuxerWrapper muxerWrapper) {
+    Looper looper = checkNotNull(Looper.myLooper());
+    TransformationRequest transformationRequest = new TransformationRequest.Builder().build();
+    FallbackListener fallbackListener =
+        new FallbackListener(
+            new Composition.Builder(withAudioFrom(ImmutableList.of(emptyEditedMediaItem))).build(),
+            new ListenerSet<>(looper, Clock.DEFAULT, mockIterationFinishedEvent),
+            mockHandlerWrapper,
+            transformationRequest);
+    fallbackListener.setTrackCount(1);
+    return new EncodedSampleExporter(
+        inputFormat,
+        transformationRequest,
+        muxerWrapper,
+        fallbackListener,
+        /* initialTimestampOffsetUs= */ 0);
+  }
+
   private long fillInputAndGetTotalInputSize(int inputBufferSizeBytes) {
     int totalAllocatedSize = 0;
     for (int i = 0; i < MAX_INPUT_BUFFER_COUNT + 1; i++) {
@@ -249,5 +296,58 @@ public final class EncodedSampleExporterTest {
       totalAllocatedSize += inputBufferSizeBytes;
     }
     throw new IllegalStateException("Unexpectedly allocated more than MAX_INPUT_BUFFER_COUNT");
+  }
+
+  private static final class SampleMimeTypeRewriteCase {
+    final Format inputFormat;
+    final String muxerSupportedMimeType;
+    final String expectedMuxerMimeType;
+
+    SampleMimeTypeRewriteCase(
+        Format inputFormat, String muxerSupportedMimeType, String expectedMuxerMimeType) {
+      this.inputFormat = inputFormat;
+      this.muxerSupportedMimeType = muxerSupportedMimeType;
+      this.expectedMuxerMimeType = expectedMuxerMimeType;
+    }
+  }
+
+  private static final class SampleMimeTypeRewriteCaseProvider extends TestParameterValuesProvider {
+    @Override
+    protected ImmutableList<?> provideValues(TestParameterValuesProvider.Context context) {
+      return ImmutableList.of(
+          value(
+                  new SampleMimeTypeRewriteCase(
+                      new Format.Builder()
+                          .setSampleMimeType(MimeTypes.VIDEO_DOLBY_VISION)
+                          .setCodecs(buildDolbyVisionCodecString(/* profile= */ 8, /* level= */ 2))
+                          .build(),
+                      /* muxerSupportedMimeType= */ MimeTypes.VIDEO_H265,
+                      /* expectedMuxerMimeType= */ MimeTypes.VIDEO_H265))
+              .withName("dolbyVisionProfile8"),
+          value(
+                  new SampleMimeTypeRewriteCase(
+                      new Format.Builder().setSampleMimeType(MimeTypes.VIDEO_MV_HEVC).build(),
+                      /* muxerSupportedMimeType= */ MimeTypes.VIDEO_H265,
+                      /* expectedMuxerMimeType= */ MimeTypes.VIDEO_H265))
+              .withName("mvHevc"),
+          value(
+                  new SampleMimeTypeRewriteCase(
+                      new Format.Builder().setSampleMimeType(MimeTypes.VIDEO_DIVX).build(),
+                      /* muxerSupportedMimeType= */ MimeTypes.VIDEO_MP4V,
+                      /* expectedMuxerMimeType= */ MimeTypes.VIDEO_DIVX))
+              .withName("divx"),
+          value(
+                  new SampleMimeTypeRewriteCase(
+                      new Format.Builder().setSampleMimeType(MimeTypes.AUDIO_E_AC3_JOC).build(),
+                      /* muxerSupportedMimeType= */ MimeTypes.AUDIO_E_AC3,
+                      /* expectedMuxerMimeType= */ MimeTypes.AUDIO_E_AC3_JOC))
+              .withName("eac3Joc"),
+          value(
+                  new SampleMimeTypeRewriteCase(
+                      new Format.Builder().setSampleMimeType(MimeTypes.AUDIO_DTS_HD).build(),
+                      /* muxerSupportedMimeType= */ MimeTypes.AUDIO_DTS,
+                      /* expectedMuxerMimeType= */ MimeTypes.AUDIO_DTS_HD))
+              .withName("dtsHd"));
+    }
   }
 }

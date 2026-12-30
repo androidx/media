@@ -18,17 +18,18 @@ package androidx.media3.transformer;
 
 import static androidx.media3.common.ColorInfo.SDR_BT709_LIMITED;
 import static androidx.media3.common.ColorInfo.isTransferHdr;
-import static androidx.media3.exoplayer.mediacodec.MediaCodecUtil.getAlternativeCodecMimeType;
 import static androidx.media3.transformer.Composition.HDR_MODE_KEEP_HDR;
 import static androidx.media3.transformer.Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL;
 import static androidx.media3.transformer.EncoderUtil.getSupportedEncodersForHdrEditing;
 import static com.google.common.base.Preconditions.checkState;
 import static java.lang.Math.round;
 
+import android.annotation.SuppressLint;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
+import android.media.MediaCodecInfo.CodecProfileLevel;
 import android.media.MediaFormat;
 import android.media.metrics.LogSessionId;
 import android.util.Pair;
@@ -45,6 +46,7 @@ import androidx.media3.common.audio.AudioProcessor;
 import androidx.media3.common.audio.SpeedChangingAudioProcessor;
 import androidx.media3.common.audio.SpeedProvider;
 import androidx.media3.common.util.CodecSpecificDataUtil;
+import androidx.media3.common.util.CodecSpecificDataUtil.MediaCodecProfileAndLevel;
 import androidx.media3.common.util.Log;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.video.AsyncFrame;
@@ -236,7 +238,7 @@ public final class TransformerUtil {
     if (requestedMimeType != null) {
       boolean requestedMimeTypeEqualsPrimaryOrAlternativeMimeType =
           requestedMimeType.equals(inputFormat.sampleMimeType)
-              || requestedMimeType.equals(getAlternativeCodecMimeType(inputFormat));
+              || requestedMimeType.equals(getAlternativeTransmuxMimeType(inputFormat));
       if (!requestedMimeTypeEqualsPrimaryOrAlternativeMimeType) {
         return true;
       }
@@ -247,7 +249,7 @@ public final class TransformerUtil {
     }
     if (requestedMimeType == null
         && !(supportsSampleMimeType(muxerFactory, inputFormat.sampleMimeType)
-            || supportsSampleMimeType(muxerFactory, getAlternativeCodecMimeType(inputFormat)))) {
+            || supportsSampleMimeType(muxerFactory, getAlternativeTransmuxMimeType(inputFormat)))) {
       return true;
     }
     if (inputFormat.pixelWidthHeightRatio != 1f) {
@@ -269,6 +271,56 @@ public final class TransformerUtil {
     }
     return !combinedEffects.isEmpty()
         && maybeCalculateTotalRotationDegreesAppliedInEffects(combinedEffects, inputFormat) == -1;
+  }
+
+  /**
+   * Returns an alternative backwards-compatible sample MIME type for transmuxing the provided
+   * {@link Format}, or {@code null} if no such alternative exists.
+   *
+   * <p>This intentionally only allows container-compatible base-layer mappings rather than
+   * arbitrary decoder fallbacks, because decoder compatibility does not guarantee container
+   * transmux compatibility.
+   */
+  @SuppressLint("InlinedApi")
+  /* package */ static @Nullable String getAlternativeTransmuxMimeType(Format format) {
+    if (Objects.equals(format.sampleMimeType, MimeTypes.VIDEO_MV_HEVC)) {
+      // MV-HEVC streams have a backwards-compatible single-layer HEVC base layer.
+      return MimeTypes.VIDEO_H265;
+    }
+    if (!Objects.equals(format.sampleMimeType, MimeTypes.VIDEO_DOLBY_VISION)) {
+      return null;
+    }
+    // Only Dolby Vision profiles with a backwards-compatible base layer can be transmuxed by
+    // relabeling the MIME type. Profile 5 (DolbyVisionProfileDvheStn) is not backwards compatible,
+    // and Profiles 7 (DolbyVisionProfileDvheDtb) and 10 (DolbyVisionProfileDvav110) are not
+    // backwards compatible when using the IPTPQc2 color format (full range with ST2084 or
+    // unspecified transfer).
+    @Nullable MediaCodecProfileAndLevel codecProfileAndLevel =
+        CodecSpecificDataUtil.getMediaCodecProfileAndLevel(format);
+    if (codecProfileAndLevel == null || !codecProfileAndLevel.isSupportableByMediaCodec()) {
+      return null;
+    }
+    int profile = codecProfileAndLevel.getProfile();
+    switch (profile) {
+      case CodecProfileLevel.DolbyVisionProfileDvheDtr:
+      case CodecProfileLevel.DolbyVisionProfileDvheSt:
+        return MimeTypes.VIDEO_H265;
+      case CodecProfileLevel.DolbyVisionProfileDvavSe:
+        return MimeTypes.VIDEO_H264;
+      case CodecProfileLevel.DolbyVisionProfileDvheDtb:
+      case CodecProfileLevel.DolbyVisionProfileDvav110:
+        if (format.colorInfo != null
+            && (format.colorInfo.colorTransfer == C.COLOR_TRANSFER_ST2084
+                || format.colorInfo.colorTransfer == Format.NO_VALUE)
+            && format.colorInfo.colorRange == C.COLOR_RANGE_FULL) {
+          return null;
+        }
+        return profile == CodecProfileLevel.DolbyVisionProfileDvheDtb
+            ? MimeTypes.VIDEO_H265
+            : MimeTypes.VIDEO_AV1;
+      default:
+        return null;
+    }
   }
 
   private static boolean supportsSampleMimeType(

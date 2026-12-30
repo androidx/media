@@ -704,4 +704,24 @@ public final class TestUtil {
       exception.set(exportException);
     }
   }
+
+  /** A no-op {@link MuxerWrapper.Listener}. */
+  public static final class NoOpMuxerListenerImpl implements MuxerWrapper.Listener {
+
+    @Override
+    public void onTrackEnded(
+        @C.TrackType int trackType, Format format, int averageBitrate, int sampleCount) {}
+
+    @Override
+    public void onSampleWrittenOrDropped() {}
+
+    @Override
+    public void onEnded(long approximateDurationMs) {}
+
+    @Override
+    public void onFileSizeBytesAvailable(long fileSizeBytes) {}
+
+    @Override
+    public void onError(ExportException exportException) {}
+  }
 }
