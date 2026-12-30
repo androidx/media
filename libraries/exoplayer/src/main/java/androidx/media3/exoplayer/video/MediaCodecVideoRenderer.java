@@ -253,6 +253,7 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
   private @MonotonicNonNull CodecMaxValues codecMaxValues;
   private boolean codecNeedsSetOutputSurfaceWorkaround;
   private boolean codecNeedsStripNonHdr10PlusT35Workaround;
+  private @Nullable H264TrailingParameterSetRemover h264TrailingParameterSetRemover;
   private boolean codecHandlesHdr10PlusOutOfBandMetadata;
   private boolean isApplyingContainerHagcMetadata;
   private @MonotonicNonNull VideoSink videoSink;
@@ -1805,6 +1806,10 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
         SDK_INT < 37
             && (checkNotNull(getCodecInfo()).mimeType.equals(MimeTypes.VIDEO_AV1)
                 || checkNotNull(getCodecInfo()).mimeType.equals(MimeTypes.VIDEO_H265));
+    h264TrailingParameterSetRemover =
+        codecNeedsRemoveTrailingParameterSetsWorkaround(name)
+            ? new H264TrailingParameterSetRemover()
+            : null;
     maybeSetupTunnelingForFirstFrame();
     @Nullable VideoExtensionCodecAdapter videoExtensionCodec =
         VideoExtensionCodecAdapter.maybeUnwrap(getCodec());
@@ -1939,6 +1944,14 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
             codecParameters.putByteArray(MediaFormat.KEY_HDR_ST2094_50_INFO, hagcData);
             checkNotNull(getCodec()).setParameters(codecParameters);
           }
+        }
+      }
+      if (h264TrailingParameterSetRemover != null) {
+        if (buffer.isEncrypted() || buffer.format == null) {
+          h264TrailingParameterSetRemover.onUnreadableSample();
+        } else {
+          h264TrailingParameterSetRemover.processSample(
+              bufferData, buffer.format.initializationData);
         }
       }
       if (isAv1 && buffer.isKeyFrame()) {
@@ -3188,6 +3201,22 @@ public class MediaCodecVideoRenderer extends MediaCodecRenderer
       }
     }
     return deviceNeedsSetOutputSurfaceWorkaround;
+  }
+
+  /**
+   * Returns whether the codec fails when a sample ends with parameter sets that follow its last
+   * slice.
+   *
+   * <p>If true is returned then redundant trailing parameter sets are removed from samples before
+   * they are queued.
+   *
+   * <p>See https://github.com/androidx/media/issues/3648.
+   */
+  private static boolean codecNeedsRemoveTrailingParameterSetsWorkaround(String name) {
+    return MediaLibraryInfo.enableWorkarounds()
+        && name.equals("OMX.MTK.VIDEO.DECODER.AVC")
+        && Build.MANUFACTURER.equals("Amazon")
+        && Build.MODEL.startsWith("AFT");
   }
 
   /** Returns the output surface. */
