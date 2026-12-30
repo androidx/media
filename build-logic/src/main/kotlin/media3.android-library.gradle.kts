@@ -31,9 +31,6 @@ android {
 
   defaultConfig {
     file("proguard-rules.txt").takeIf { it.exists() }?.let { consumerProguardFiles(it) }
-    aarMetadata {
-      minCompileSdk = libs.findVersion("compileSdkVersion").get().requiredVersion.toInt()
-    }
   }
 
   testOptions.targetSdk = libs.findVersion("libTestTargetSdkVersion").get().requiredVersion.toInt()
