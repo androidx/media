@@ -516,6 +516,7 @@ import org.jspecify.annotations.Nullable;
       if (events.containsAny(
           Player.EVENT_PLAYBACK_STATE_CHANGED,
           Player.EVENT_PLAY_WHEN_READY_CHANGED,
+          Player.EVENT_PLAYBACK_SUPPRESSION_REASON_CHANGED,
           Player.EVENT_MEDIA_METADATA_CHANGED,
           Player.EVENT_TIMELINE_CHANGED)) {
         mediaSessionService.onUpdateNotificationInternal(

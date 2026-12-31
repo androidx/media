@@ -18,6 +18,7 @@ package androidx.media3.ui;
 import static androidx.media3.test.utils.FakeMultiPeriodLiveTimeline.AD_PERIOD_DURATION_MS;
 import static androidx.media3.test.utils.FakeMultiPeriodLiveTimeline.PERIOD_DURATION_MS;
 import static androidx.media3.test.utils.robolectric.TestPlayerRunHelper.advance;
+import static com.google.common.base.Preconditions.checkState;
 import static com.google.common.truth.Truth.assertThat;
 import static org.robolectric.Shadows.shadowOf;
 
@@ -33,16 +34,19 @@ import android.view.WindowManager;
 import android.widget.PopupWindow;
 import androidx.media3.common.Player;
 import androidx.media3.common.SimpleBasePlayer;
+import androidx.media3.common.SimpleBasePlayer.MediaItemData;
 import androidx.media3.common.Timeline;
 import androidx.media3.common.Tracks;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.test.utils.FakeMediaSource;
 import androidx.media3.test.utils.FakeMultiPeriodLiveTimeline;
+import androidx.media3.test.utils.FakePlayer;
 import androidx.media3.test.utils.FakeTimeline;
 import androidx.media3.test.utils.FakeTimeline.TimelineWindowDefinition;
 import androidx.media3.test.utils.TestExoPlayerBuilder;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
+import com.google.common.collect.ImmutableList;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.After;
@@ -410,6 +414,39 @@ public final class PlayerControlViewTest {
     } finally {
       player.release();
     }
+  }
+
+  @Test
+  public void playPauseButton_playbackSuppressionChanges_updatesButton() {
+    Activity activity = createActivity();
+    PlayerControlView playerControlView = new PlayerControlView(activity);
+    FakePlayer player =
+        new FakePlayer.Builder()
+            .setPlaylist(ImmutableList.of(new MediaItemData.Builder("uid").build()))
+            .setPlayWhenReady(true)
+            .setPlaybackState(Player.STATE_READY)
+            .build();
+    playerControlView.setPlayer(player);
+    activity.setContentView(playerControlView);
+    shadowOf(Looper.getMainLooper()).idle();
+    View playPauseButton = playerControlView.findViewById(R.id.exo_play_pause);
+    checkState(
+        activity
+            .getString(R.string.exo_controls_pause_description)
+            .equals(String.valueOf(playPauseButton.getContentDescription())));
+
+    player.setPlaybackSuppressionReason(
+        Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS);
+    shadowOf(Looper.getMainLooper()).idle();
+    String suppressedDescription = String.valueOf(playPauseButton.getContentDescription());
+    player.setPlaybackSuppressionReason(Player.PLAYBACK_SUPPRESSION_REASON_NONE);
+    shadowOf(Looper.getMainLooper()).idle();
+    String resumedDescription = String.valueOf(playPauseButton.getContentDescription());
+
+    assertThat(suppressedDescription)
+        .isEqualTo(activity.getString(R.string.exo_controls_play_description));
+    assertThat(resumedDescription)
+        .isEqualTo(activity.getString(R.string.exo_controls_pause_description));
   }
 
   private static void preparePlayer(ExoPlayer player, long durationUs) throws Exception {

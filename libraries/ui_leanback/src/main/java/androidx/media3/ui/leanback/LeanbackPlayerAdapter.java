@@ -298,11 +298,15 @@ public final class LeanbackPlayerAdapter extends PlayerAdapter implements Runnab
       getCallback().onVideoSizeChanged(LeanbackPlayerAdapter.this, scaledWidth, videoSize.height);
     }
 
+    // dereference of possibly-null reference getCallback()
+    @SuppressWarnings("nullness:dereference.of.nullable")
     @Override
     public void onEvents(Player player, Player.Events events) {
       if (events.containsAny(
           Player.EVENT_PLAY_WHEN_READY_CHANGED, Player.EVENT_PLAYBACK_STATE_CHANGED)) {
         notifyStateChanged();
+      } else if (events.contains(Player.EVENT_PLAYBACK_SUPPRESSION_REASON_CHANGED)) {
+        getCallback().onPlayStateChanged(LeanbackPlayerAdapter.this);
       }
     }
   }

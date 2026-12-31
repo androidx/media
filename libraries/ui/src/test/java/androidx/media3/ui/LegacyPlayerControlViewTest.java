@@ -18,30 +18,53 @@ package androidx.media3.ui;
 import static androidx.media3.test.utils.FakeMultiPeriodLiveTimeline.AD_PERIOD_DURATION_MS;
 import static androidx.media3.test.utils.FakeMultiPeriodLiveTimeline.PERIOD_DURATION_MS;
 import static androidx.media3.test.utils.robolectric.TestPlayerRunHelper.advance;
+import static com.google.common.base.Preconditions.checkState;
 import static com.google.common.truth.Truth.assertThat;
+import static org.robolectric.Shadows.shadowOf;
 
+import android.app.Activity;
 import android.content.Context;
 import android.os.Looper;
 import android.view.KeyEvent;
+import android.view.View;
 import androidx.media3.common.ForwardingPlayer;
 import androidx.media3.common.Player;
 import androidx.media3.common.SimpleBasePlayer;
+import androidx.media3.common.SimpleBasePlayer.MediaItemData;
 import androidx.media3.common.Timeline;
 import androidx.media3.common.Tracks;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.test.utils.FakeMediaSource;
 import androidx.media3.test.utils.FakeMultiPeriodLiveTimeline;
+import androidx.media3.test.utils.FakePlayer;
 import androidx.media3.test.utils.FakeTimeline;
 import androidx.media3.test.utils.FakeTimeline.TimelineWindowDefinition;
 import androidx.media3.test.utils.TestExoPlayerBuilder;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
+import com.google.common.collect.ImmutableList;
+import java.util.ArrayList;
+import java.util.List;
+import org.junit.After;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
+import org.robolectric.android.controller.ActivityController;
 
 /** Tests for {@link LegacyPlayerControlView}. */
 @RunWith(AndroidJUnit4.class)
 public final class LegacyPlayerControlViewTest {
+
+  private final List<ActivityController<Activity>> activityControllers = new ArrayList<>();
+
+  @After
+  public void tearDown() {
+    for (ActivityController<Activity> activityController : activityControllers) {
+      activityController.destroy();
+    }
+    activityControllers.clear();
+    shadowOf(Looper.getMainLooper()).idle();
+  }
 
   @Test
   public void
@@ -222,5 +245,46 @@ public final class LegacyPlayerControlViewTest {
 
     assertThat(handled).isTrue();
     assertThat(seekBackCalled[0]).isFalse();
+  }
+
+  @Test
+  public void playPauseButton_playbackSuppressionChanges_updatesVisibility() {
+    Activity activity = createActivity();
+    LegacyPlayerControlView playerControlView = new LegacyPlayerControlView(activity);
+    FakePlayer player =
+        new FakePlayer.Builder()
+            .setPlaylist(ImmutableList.of(new MediaItemData.Builder("uid").build()))
+            .setPlayWhenReady(true)
+            .setPlaybackState(Player.STATE_READY)
+            .build();
+    playerControlView.setPlayer(player);
+    activity.setContentView(playerControlView);
+    shadowOf(Looper.getMainLooper()).idle();
+    View playButton = playerControlView.findViewById(R.id.exo_play);
+    View pauseButton = playerControlView.findViewById(R.id.exo_pause);
+    checkState(playButton.getVisibility() == View.GONE);
+    checkState(pauseButton.getVisibility() == View.VISIBLE);
+
+    player.setPlaybackSuppressionReason(
+        Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS);
+    shadowOf(Looper.getMainLooper()).idle();
+    int suppressedPlayVisibility = playButton.getVisibility();
+    int suppressedPauseVisibility = pauseButton.getVisibility();
+    player.setPlaybackSuppressionReason(Player.PLAYBACK_SUPPRESSION_REASON_NONE);
+    shadowOf(Looper.getMainLooper()).idle();
+    int resumedPlayVisibility = playButton.getVisibility();
+    int resumedPauseVisibility = pauseButton.getVisibility();
+
+    assertThat(suppressedPlayVisibility).isEqualTo(View.VISIBLE);
+    assertThat(suppressedPauseVisibility).isEqualTo(View.GONE);
+    assertThat(resumedPlayVisibility).isEqualTo(View.GONE);
+    assertThat(resumedPauseVisibility).isEqualTo(View.VISIBLE);
+  }
+
+  private Activity createActivity() {
+    ActivityController<Activity> activityController =
+        Robolectric.buildActivity(Activity.class).setup();
+    activityControllers.add(activityController);
+    return activityController.get();
   }
 }

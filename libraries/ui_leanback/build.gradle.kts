@@ -18,4 +18,6 @@ android { namespace = "androidx.media3.ui.leanback" }
 dependencies {
   api(project(":lib-common"))
   implementation(libs.androidx.leanback)
+  testImplementation(libs.robolectric)
+  testImplementation(project(":test-utils"))
 }

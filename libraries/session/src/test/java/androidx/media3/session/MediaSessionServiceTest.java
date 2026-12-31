@@ -18,6 +18,7 @@ package androidx.media3.session;
 import static android.os.Build.VERSION.SDK_INT;
 import static androidx.media3.test.utils.robolectric.RobolectricUtil.runMainLooperUntil;
 import static com.google.common.base.Preconditions.checkNotNull;
+import static com.google.common.base.Preconditions.checkState;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.util.concurrent.Futures.immediateFuture;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
@@ -29,6 +30,7 @@ import static org.mockito.Mockito.verify;
 import static org.robolectric.Shadows.shadowOf;
 
 import android.app.Application;
+import android.app.Notification;
 import android.app.NotificationManager;
 import android.content.ComponentName;
 import android.content.Context;
@@ -56,6 +58,7 @@ import androidx.media3.session.MediaLibraryService.LibraryParams;
 import androidx.media3.session.MediaLibraryService.MediaLibrarySession;
 import androidx.media3.session.legacy.MediaBrowserServiceCompat;
 import androidx.media3.session.legacy.MediaSessionManager.RemoteUserInfo;
+import androidx.media3.test.utils.FakePlayer;
 import androidx.media3.test.utils.TestExoPlayerBuilder;
 import androidx.test.core.app.ApplicationProvider;
 import com.google.common.collect.ImmutableList;
@@ -1584,6 +1587,68 @@ public class MediaSessionServiceTest {
     assertThat(controllersManager.getConnectedControllers()).isEmpty();
     assertThat(pendingFutureRef.get().isDone()).isTrue();
     serviceController.destroy();
+  }
+
+  @Test
+  public void notification_playbackSuppressionChanges_updatesActionAndChronometer() {
+    FakePlayer player =
+        new FakePlayer.Builder()
+            .setPlaylist(
+                ImmutableList.of(new SimpleBasePlayer.MediaItemData.Builder("uid").build()))
+            .setPlayWhenReady(true)
+            .setPlaybackState(Player.STATE_READY)
+            .build();
+    player.removeCommands(Player.COMMAND_SEEK_TO_PREVIOUS);
+    MediaSession session = new MediaSession.Builder(context, player).build();
+    ServiceController<TestService> serviceController = Robolectric.buildService(TestService.class);
+    TestService service = serviceController.create().get();
+    String pauseTitle = context.getString(R.string.media3_controls_pause_description);
+    String playTitle = context.getString(R.string.media3_controls_play_description);
+    try {
+      service.addSession(session);
+      ShadowLooper.idleMainLooper();
+      StatusBarNotification initialNotification =
+          getStatusBarNotification(DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID);
+      checkState(initialNotification != null);
+      checkState(
+          getActionTitles(initialNotification.getNotification())
+              .equals(ImmutableList.of(pauseTitle)));
+      checkState(NotificationCompat.getUsesChronometer(initialNotification.getNotification()));
+
+      player.setPlaybackSuppressionReason(
+          Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS);
+      ShadowLooper.idleMainLooper();
+      StatusBarNotification suppressedNotification =
+          getStatusBarNotification(DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID);
+      player.setPlaybackSuppressionReason(Player.PLAYBACK_SUPPRESSION_REASON_NONE);
+      ShadowLooper.idleMainLooper();
+      StatusBarNotification resumedNotification =
+          getStatusBarNotification(DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID);
+
+      assertThat(suppressedNotification).isNotNull();
+      assertThat(getActionTitles(suppressedNotification.getNotification()))
+          .containsExactly(playTitle);
+      assertThat(NotificationCompat.getUsesChronometer(suppressedNotification.getNotification()))
+          .isFalse();
+      assertThat(resumedNotification).isNotNull();
+      assertThat(getActionTitles(resumedNotification.getNotification()))
+          .containsExactly(pauseTitle);
+      assertThat(NotificationCompat.getUsesChronometer(resumedNotification.getNotification()))
+          .isTrue();
+    } finally {
+      session.release();
+      serviceController.destroy();
+    }
+  }
+
+  private static ImmutableList<String> getActionTitles(Notification notification) {
+    ImmutableList.Builder<String> titles = ImmutableList.builder();
+    if (notification.actions != null) {
+      for (Notification.Action action : notification.actions) {
+        titles.add(String.valueOf(action.title));
+      }
+    }
+    return titles.build();
   }
 
   private void installPackage(String packageName, int uid) {
