@@ -3122,30 +3122,6 @@ public final class Util {
   }
 
   /**
-   * @deprecated This method is no longer used by the media3 library, it does not work well and
-   *     should be avoided. There is no direct replacement.
-   */
-  @UnstableApi
-  @Deprecated
-  public static @C.AudioContentType int getAudioContentTypeForStreamType(
-      @C.StreamType int streamType) {
-    switch (streamType) {
-      case C.STREAM_TYPE_ALARM:
-      case C.STREAM_TYPE_DTMF:
-      case C.STREAM_TYPE_NOTIFICATION:
-      case C.STREAM_TYPE_RING:
-      case C.STREAM_TYPE_SYSTEM:
-        return C.AUDIO_CONTENT_TYPE_SONIFICATION;
-      case C.STREAM_TYPE_VOICE_CALL:
-      case C.STREAM_TYPE_ACCESSIBILITY:
-        return C.AUDIO_CONTENT_TYPE_SPEECH;
-      case C.STREAM_TYPE_MUSIC:
-      default:
-        return C.AUDIO_CONTENT_TYPE_MUSIC;
-    }
-  }
-
-  /**
    * @deprecated Use {@link AudioAttributes#getStreamType()} instead.
    */
   @Deprecated
