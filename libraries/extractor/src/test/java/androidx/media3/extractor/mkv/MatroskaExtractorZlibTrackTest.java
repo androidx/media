@@ -25,6 +25,7 @@ import static org.junit.Assert.assertThrows;
 import androidx.media3.common.C;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.ParserException;
+import androidx.media3.common.util.Util;
 import androidx.media3.extractor.PositionHolder;
 import androidx.media3.extractor.text.CueDecoder;
 import androidx.media3.extractor.text.CuesWithTiming;
@@ -150,6 +151,40 @@ public final class MatroskaExtractorZlibTrackTest {
     FakeExtractorOutput output = extract(data, new DefaultSubtitleParserFactory());
 
     assertCue(output, /* timeUs= */ 250_000);
+  }
+
+  @Test
+  public void read_zlibPgs_preservesBlockDurationOnlyForTimedBlock() throws Exception {
+    byte[] pgs =
+        deflate(
+            Util.getBytesFromHexString(
+                "16001300100008100000800000010000000000020001"
+                    + "140007000001FF8080FF"
+                    + "15000E000000C000000700010001010000"
+                    + "800000"));
+    byte[] data =
+        matroska(
+            subtitleTrack("S_HDMV/PGS", /* explicitAlgorithm= */ true, /* settings= */ null),
+            subtitleBlock(/* timecode= */ 250, pgs),
+            element(
+                ID_SIMPLE_BLOCK,
+                TestUtil.createByteArray(VINT_TRACK_2, 1, 244, BLOCK_FLAG_KEYFRAME),
+                pgs));
+
+    FakeTrackOutput track = textTrack(extract(data, new DefaultSubtitleParserFactory()));
+
+    assertThat(track.getSampleCount()).isEqualTo(2);
+    CueDecoder decoder = new CueDecoder();
+    byte[] first = track.getSampleData(0);
+    CuesWithTiming timed = decoder.decode(track.getSampleTimeUs(0), first, 0, first.length);
+    assertThat(timed.cues).hasSize(1);
+    assertThat(timed.startTimeUs).isEqualTo(250_000);
+    assertThat(timed.durationUs).isEqualTo(875_000);
+    byte[] second = track.getSampleData(1);
+    CuesWithTiming untimed = decoder.decode(track.getSampleTimeUs(1), second, 0, second.length);
+    assertThat(untimed.cues).hasSize(1);
+    assertThat(untimed.startTimeUs).isEqualTo(500_000);
+    assertThat(untimed.durationUs).isEqualTo(C.TIME_UNSET);
   }
 
   @Test

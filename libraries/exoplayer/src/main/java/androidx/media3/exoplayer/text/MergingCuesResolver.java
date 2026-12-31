@@ -32,8 +32,8 @@ import java.util.List;
 /**
  * A {@link CuesResolver} which merges possibly-overlapping {@link CuesWithTiming} instances.
  *
- * <p>This implementation only accepts with {@link CuesWithTiming} with a set {@link
- * CuesWithTiming#durationUs}.
+ * <p>By default, durations must be known. With implicit ends enabled, only a sample without a
+ * duration is replaced by samples with a later start time.
  */
 // TODO: b/181312195 - Add memoization
 /* package */ final class MergingCuesResolver implements CuesResolver {
@@ -53,24 +53,62 @@ import java.util.List;
   /** Sorted by {@link CuesWithTiming#startTimeUs} ascending. */
   private final List<CuesWithTiming> cuesWithTimingList;
 
+  private final boolean allowImplicitEnds;
+
   public MergingCuesResolver() {
+    this(/* allowImplicitEnds= */ false);
+  }
+
+  public MergingCuesResolver(boolean allowImplicitEnds) {
+    this.allowImplicitEnds = allowImplicitEnds;
     cuesWithTimingList = new ArrayList<>();
   }
 
   @Override
   public boolean addCues(CuesWithTiming cues, long currentPositionUs) {
     checkArgument(cues.startTimeUs != C.TIME_UNSET);
-    checkArgument(cues.durationUs != C.TIME_UNSET);
-    boolean cuesAreShownAtCurrentTime =
-        cues.startTimeUs <= currentPositionUs && currentPositionUs < cues.endTimeUs;
-    for (int i = cuesWithTimingList.size() - 1; i >= 0; i--) {
-      if (cues.startTimeUs >= cuesWithTimingList.get(i).startTimeUs) {
-        cuesWithTimingList.add(i + 1, cues);
-        return cuesAreShownAtCurrentTime;
+    checkArgument(allowImplicitEnds || cues.durationUs != C.TIME_UNSET);
+    int index = cuesWithTimingList.size();
+    while (index > 0 && cues.startTimeUs < cuesWithTimingList.get(index - 1).startTimeUs) {
+      index--;
+    }
+    // A late, expired sample can still end the previous group of untimed samples.
+    boolean replacesVisibleCues =
+        allowImplicitEnds
+            && cues.endTimeUs != C.TIME_UNSET
+            && cues.endTimeUs <= currentPositionUs
+            && endsUntimedGroup(index, cues.startTimeUs, currentPositionUs);
+    cuesWithTimingList.add(index, cues);
+    return replacesVisibleCues
+        || (cues.startTimeUs <= currentPositionUs && currentPositionUs < getEndTimeUs(index));
+  }
+
+  private boolean endsUntimedGroup(int index, long startTimeUs, long positionUs) {
+    // Only the most recent untimed group before the insertion can still be visible.
+    for (int i = index - 1; i >= 0; i--) {
+      CuesWithTiming previous = cuesWithTimingList.get(i);
+      if (previous.endTimeUs == C.TIME_UNSET) {
+        return previous.startTimeUs < startTimeUs && positionUs < getEndTimeUs(i);
       }
     }
-    cuesWithTimingList.add(0, cues);
-    return cuesAreShownAtCurrentTime;
+    return false;
+  }
+
+  // Resolve lazily so out-of-order insertions also shorten the previous untimed sample.
+  // The next start is already a change event, so no separate end event is needed for it.
+  private long getEndTimeUs(int index) {
+    long endTimeUs = cuesWithTimingList.get(index).endTimeUs;
+    if (endTimeUs != C.TIME_UNSET) {
+      return endTimeUs;
+    }
+    long startTimeUs = cuesWithTimingList.get(index).startTimeUs;
+    for (int i = index + 1; i < cuesWithTimingList.size(); i++) {
+      long nextStartUs = cuesWithTimingList.get(i).startTimeUs;
+      if (nextStartUs > startTimeUs) {
+        return nextStartUs;
+      }
+    }
+    return Long.MAX_VALUE;
   }
 
   @Override
@@ -82,7 +120,7 @@ import java.util.List;
     List<CuesWithTiming> visibleCues = new ArrayList<>();
     for (int i = 0; i < cuesWithTimingList.size(); i++) {
       CuesWithTiming cues = cuesWithTimingList.get(i);
-      if (timeUs >= cues.startTimeUs && timeUs < cues.endTimeUs) {
+      if (timeUs >= cues.startTimeUs && timeUs < getEndTimeUs(i)) {
         visibleCues.add(cues);
       }
       if (timeUs < cues.startTimeUs) {
@@ -103,7 +141,7 @@ import java.util.List;
     for (int i = 0; i < cuesWithTimingList.size(); i++) {
       CuesWithTiming cue = cuesWithTimingList.get(i);
       long startTimeUs = cue.startTimeUs;
-      if (timeUs > startTimeUs && timeUs >= cue.endTimeUs) {
+      if (timeUs > startTimeUs && timeUs >= getEndTimeUs(i)) {
         // In most cases only a single item will be removed in each invocation of this method, so
         // the inefficiency of removing items one-by-one inside a loop is mitigated.
         cuesWithTimingList.remove(i);
@@ -123,7 +161,7 @@ import java.util.List;
     for (int i = 0; i < cuesWithTimingList.size(); i++) {
       long startTimeUs = cuesWithTimingList.get(i).startTimeUs;
       long endTimeUs = cuesWithTimingList.get(i).endTimeUs;
-      if (endTimeUs <= timeUs) {
+      if (endTimeUs != C.TIME_UNSET && endTimeUs <= timeUs) {
         result = max(result, endTimeUs);
       } else if (startTimeUs <= timeUs) {
         result = max(result, startTimeUs);

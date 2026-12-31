@@ -28,6 +28,7 @@ import androidx.media3.common.util.Log;
 import androidx.media3.common.util.ParsableByteArray;
 import androidx.media3.common.util.Util;
 import androidx.media3.extractor.TrackOutput;
+import androidx.media3.extractor.text.pgs.PgsParser;
 import java.io.EOFException;
 import java.io.IOException;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
@@ -97,9 +98,14 @@ import org.jspecify.annotations.Nullable;
     if (currentSubtitleParser == null) {
       delegate.format(format);
     } else {
+      // Matroska PGS can mix timed BlockGroups with untimed display sets and clear commands.
       delegate.format(
           SubtitleFormatUtil.getOutputFormat(
-              format, subtitleParserFactory.getCueReplacementBehavior(format)));
+              format,
+              currentSubtitleParser instanceof PgsParser
+                      && MimeTypes.VIDEO_MATROSKA.equals(format.containerMimeType)
+                  ? Format.CUE_REPLACEMENT_BEHAVIOR_MERGE_WITH_IMPLICIT_END
+                  : subtitleParserFactory.getCueReplacementBehavior(format)));
     }
   }
 
@@ -142,6 +148,17 @@ import org.jspecify.annotations.Nullable;
       int size,
       int offset,
       @Nullable CryptoData cryptoData) {
+    sampleMetadata(timeUs, flags, size, offset, cryptoData, C.TIME_UNSET);
+  }
+
+  @Override
+  public void sampleMetadata(
+      long timeUs,
+      @C.BufferFlags int flags,
+      int size,
+      int offset,
+      @Nullable CryptoData cryptoData,
+      long durationUs) {
     if (currentSubtitleParser == null) {
       delegate.sampleMetadata(timeUs, flags, size, offset, cryptoData);
       return;
@@ -155,7 +172,7 @@ import org.jspecify.annotations.Nullable;
           sampleStart,
           size,
           SubtitleParser.OutputOptions.allCues(),
-          cuesWithTiming -> outputSample(cuesWithTiming, timeUs, flags));
+          cuesWithTiming -> outputSample(cuesWithTiming, timeUs, flags, durationUs));
     } catch (RuntimeException e) {
       if (shouldSuppressParsingErrors) {
         // TODO: b/391362063 - Propagate this error out in a non-fatal way.
@@ -172,11 +189,15 @@ import org.jspecify.annotations.Nullable;
     }
   }
 
-  private void outputSample(CuesWithTiming cuesWithTiming, long timeUs, @C.BufferFlags int flags) {
+  private void outputSample(
+      CuesWithTiming cuesWithTiming, long timeUs, @C.BufferFlags int flags, long sampleDurationUs) {
     // format() must be called before sampleMetadata()
     checkNotNull(currentFormat);
-    byte[] cuesWithDurationBytes =
-        cueEncoder.encode(cuesWithTiming.cues, cuesWithTiming.durationUs);
+    long durationUs = cuesWithTiming.durationUs;
+    if (durationUs == C.TIME_UNSET && currentSubtitleParser instanceof PgsParser) {
+      durationUs = sampleDurationUs;
+    }
+    byte[] cuesWithDurationBytes = cueEncoder.encode(cuesWithTiming.cues, durationUs);
     parsableScratch.reset(cuesWithDurationBytes);
     delegate.sampleData(parsableScratch, cuesWithDurationBytes.length);
     long outputSampleTimeUs;

@@ -42,12 +42,12 @@ public class CuesWithTiming {
    * The duration for which {@link #cues} should be shown on screen, in microseconds, or {@link
    * C#TIME_UNSET} if not known.
    *
-   * <p>If {@link Format#cueReplacementBehavior} is {@link Format#CUE_REPLACEMENT_BEHAVIOR_MERGE}
-   * then cues from multiple instances will be shown on screen simultaneously if their start times
-   * and durations overlap.
+   * <p>Both merge behaviors of {@link Format#cueReplacementBehavior} display overlapping cues
+   * simultaneously.
    *
-   * <p>{@link C#TIME_UNSET} is only permitted if the {@link Format#cueReplacementBehavior} of the
-   * current track is {@link Format#CUE_REPLACEMENT_BEHAVIOR_REPLACE}.
+   * <p>{@link C#TIME_UNSET} is not permitted for {@link Format#CUE_REPLACEMENT_BEHAVIOR_MERGE}.
+   * With {@link Format#CUE_REPLACEMENT_BEHAVIOR_MERGE_WITH_IMPLICIT_END}, an unset duration means
+   * the cues end at the next strictly later sample start.
    */
   public final long durationUs;
 
@@ -57,12 +57,7 @@ public class CuesWithTiming {
    *
    * <p>The time base of this is the same as {@link #startTimeUs}.
    *
-   * <p>If {@link Format#cueReplacementBehavior} is {@link Format#CUE_REPLACEMENT_BEHAVIOR_MERGE}
-   * then cues from multiple instances will be shown on screen simultaneously if their start and
-   * times overlap.
-   *
-   * <p>{@link C#TIME_UNSET} is only permitted if the {@link Format#cueReplacementBehavior} of the
-   * current track is {@link Format#CUE_REPLACEMENT_BEHAVIOR_REPLACE}.
+   * <p>See {@link #durationUs} for how overlapping cues and unset durations are handled.
    */
   public final long endTimeUs;
 
