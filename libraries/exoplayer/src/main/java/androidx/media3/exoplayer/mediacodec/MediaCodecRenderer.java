@@ -359,6 +359,7 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
   private float codecOperatingRate;
   private @Nullable ArrayDeque<MediaCodecInfo> availableCodecInfos;
   private @Nullable DecoderInitializationException preferredDecoderInitializationException;
+  private final Set<String> decoderNamesThatFailedDuringDecoding = new HashSet<>();
   private @Nullable MediaCodecInfo codecInfo;
   private boolean codecNeedsAdaptationWorkaround;
   private boolean codecNeedsSosFlushWorkaround;
@@ -407,8 +408,9 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
    * @param codecAdapterFactory A factory for {@link MediaCodecAdapter} instances.
    * @param mediaCodecSelector A decoder selector.
    * @param enableDecoderFallback Whether to enable fallback to lower-priority decoders if decoder
-   *     initialization fails. This may result in using a decoder that is less efficient or slower
-   *     than the primary decoder.
+   *     initialization fails, or if a decoder that already initialized successfully fails while
+   *     decoding and another decoder is available for the format. This may result in using a
+   *     decoder that is less efficient or slower than the primary decoder.
    * @param assumedMinimumCodecOperatingRate A codec operating rate that all codecs instantiated by
    *     this renderer are assumed to meet implicitly (i.e. without the operating rate being set
    *     explicitly using {@link MediaFormat#KEY_OPERATING_RATE}).
@@ -572,10 +574,7 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
     if (codecDrmSession == null || initMediaCryptoIfDrmSessionReady()) {
       try {
         boolean mediaCryptoRequiresSecureDecoder =
-            codecDrmSession != null
-                && (codecDrmSession.getState() == DrmSession.STATE_OPENED
-                    || codecDrmSession.getState() == DrmSession.STATE_OPENED_WITH_KEYS)
-                && codecDrmSession.requiresSecureDecoder(checkNotNull(inputFormat.sampleMimeType));
+            requiresSecureDecoder(codecDrmSession, inputFormat);
         maybeInitCodecWithFallback(mediaCrypto, mediaCryptoRequiresSecureDecoder);
       } catch (DecoderInitializationException e) {
         throw createRendererException(
@@ -720,6 +719,9 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
               + offsetUs);
     }
 
+    // A decoder that failed while decoding one stream may still be able to decode the next one.
+    decoderNamesThatFailedDuringDecoding.clear();
+
     long durationUs = getStreamEndPositionUs();
     @SampleStream.Flags int streamFlags = checkNotNull(getStream()).getFlags();
     if (outputStreamInfo.streamOffsetUs == C.TIME_UNSET) {
@@ -825,6 +827,7 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
     inputFormat = null;
     setOutputStreamInfo(OutputStreamInfo.UNSET);
     pendingOutputStreamChanges.clear();
+    decoderNamesThatFailedDuringDecoding.clear();
     if (bypassEnabled) {
       disableBypass();
     } else {
@@ -988,9 +991,16 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
           releaseCodec();
         }
         MediaCodecDecoderException exception = createDecoderException(e, getCodecInfo());
+        boolean resourcesReclaimed = exception.errorCode == CodecException.ERROR_RECLAIMED;
+        // Only fall back for failures that would otherwise end playback because of the decoder. A
+        // recoverable error is reported so that it can be retried with the same decoder, and
+        // reclaimed resources say nothing about whether the decoder can handle the stream.
+        if (!isRecoverable && !resourcesReclaimed && maybeFallBackToOtherDecoder()) {
+          return;
+        }
         @PlaybackException.ErrorCode
         int errorCode =
-            exception.errorCode == CodecException.ERROR_RECLAIMED
+            resourcesReclaimed
                 ? PlaybackException.ERROR_CODE_DECODING_RESOURCES_RECLAIMED
                 : PlaybackException.ERROR_CODE_DECODING_FAILED;
         throw createRendererException(exception, inputFormat, isRecoverable, errorCode);
@@ -1292,6 +1302,16 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
       try {
         List<MediaCodecInfo> allAvailableCodecInfos =
             getAvailableCodecInfos(mediaCryptoRequiresSecureDecoder);
+        if (!decoderNamesThatFailedDuringDecoding.isEmpty()) {
+          List<MediaCodecInfo> codecInfosExcludingRuntimeFailures = new ArrayList<>();
+          for (int i = 0; i < allAvailableCodecInfos.size(); i++) {
+            MediaCodecInfo candidate = allAvailableCodecInfos.get(i);
+            if (!decoderNamesThatFailedDuringDecoding.contains(candidate.name)) {
+              codecInfosExcludingRuntimeFailures.add(candidate);
+            }
+          }
+          allAvailableCodecInfos = codecInfosExcludingRuntimeFailures;
+        }
         availableCodecInfos = new ArrayDeque<>();
         if (enableDecoderFallback) {
           availableCodecInfos.addAll(allAvailableCodecInfos);
@@ -1351,6 +1371,63 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
     }
 
     this.availableCodecInfos = null;
+  }
+
+  /**
+   * Attempts to recover from a failure of the current decoder while decoding, by excluding and
+   * releasing it so that a different decoder is selected by the next initialization.
+   *
+   * <p>Nothing is changed if decoder fallback is disabled, or if no other decoder is available for
+   * the current format, so that the original failure can be reported instead.
+   *
+   * @return Whether another decoder will be tried.
+   */
+  private boolean maybeFallBackToOtherDecoder() {
+    @Nullable MediaCodecInfo failedCodecInfo = codecInfo;
+    if (!enableDecoderFallback || failedCodecInfo == null || !hasOtherDecoder(failedCodecInfo)) {
+      return false;
+    }
+    decoderNamesThatFailedDuringDecoding.add(failedCodecInfo.name);
+    try {
+      releaseCodec();
+    } catch (IllegalStateException e) {
+      // The codec has already failed, so failing again while being released is expected.
+      // releaseCodec() clears the codec state before this propagates, so the renderer is left in a
+      // valid state to initialize a different decoder.
+    }
+    return true;
+  }
+
+  /**
+   * Returns whether the next initialization would find a decoder for the current format other than
+   * the given one, ignoring decoders that already failed while decoding.
+   */
+  private boolean hasOtherDecoder(MediaCodecInfo failedCodecInfo) {
+    @Nullable Format inputFormat = this.inputFormat;
+    if (inputFormat == null) {
+      return false;
+    }
+    try {
+      List<MediaCodecInfo> codecInfos =
+          getAvailableCodecInfos(requiresSecureDecoder(sourceDrmSession, inputFormat));
+      for (int i = 0; i < codecInfos.size(); i++) {
+        String name = codecInfos.get(i).name;
+        if (!name.equals(failedCodecInfo.name)
+            && !decoderNamesThatFailedDuringDecoding.contains(name)) {
+          return true;
+        }
+      }
+    } catch (DecoderQueryException e) {
+      // Report the decoding failure rather than the failure to query for another decoder.
+    }
+    return false;
+  }
+
+  private static boolean requiresSecureDecoder(@Nullable DrmSession drmSession, Format format) {
+    return drmSession != null
+        && (drmSession.getState() == DrmSession.STATE_OPENED
+            || drmSession.getState() == DrmSession.STATE_OPENED_WITH_KEYS)
+        && drmSession.requiresSecureDecoder(checkNotNull(format.sampleMimeType));
   }
 
   private List<MediaCodecInfo> getAvailableCodecInfos(boolean mediaCryptoRequiresSecureDecoder)
