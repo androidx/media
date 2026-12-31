@@ -926,14 +926,13 @@ public final class DefaultGlFrameProcessorTest {
           .isTrue();
 
       assertThat(fakeFrameWriterGlTextureFrameConsumer.framesReceived).isEqualTo(3);
-      // frame1C and frame2C bypass the preprocessor chain (no effects) and were initially rejected
-      // by the aggregator because it was holding pending Batch B frames. Their GL resources are
-      // preserved in convertedGlTextureFrames for retry. Now, after the wakeup retry, they are
-      // successfully processed and onFrameProcessed invoked. Note onFrameProcessed is invoked by
-      // HardwareBufferToGlTextureConverted.
+      assertThat(glTextureFramesReleased.get()).isEqualTo(9);
+      // Input frames are released via onFrameProcessed as soon as they are converted to internal GL
+      // textures, while their GlTextureFrames remain buffered for wakeup retries until downstream
+      // drains them.
       assertThat(completedFrames)
           .containsExactly(
-              frame0A, frame1A, frame2A, frame0B, frame0C, frame1B, frame2B, frame1C, frame2C)
+              frame0A, frame1A, frame2A, frame0B, frame1B, frame2B, frame0C, frame1C, frame2C)
           .inOrder();
     }
   }

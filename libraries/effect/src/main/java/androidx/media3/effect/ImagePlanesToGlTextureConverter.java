@@ -51,11 +51,8 @@ import java.nio.ByteBuffer;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.Executor;
-import java.util.function.Consumer;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 import org.jspecify.annotations.Nullable;
 
@@ -71,8 +68,8 @@ import org.jspecify.annotations.Nullable;
   private final Context context;
   private final HardwareBufferJniWrapper hardwareBufferJniWrapper;
   private final ColorInfo outputColorInfo;
-  private final Consumer<VideoFrameProcessingException> errorConsumer;
-  private final Map<ImagePlanesFrame, GlTextureInfo> activeOutputTextures;
+  // Accessed only on the GL thread.
+  private final List<GlTextureInfo> activeOutputTextures;
   private final Deque<GlTextureInfo> availableOutputTextures;
 
   private @MonotonicNonNull PlaneRenderer rgbaRenderer;
@@ -84,13 +81,11 @@ import org.jspecify.annotations.Nullable;
   /* package */ ImagePlanesToGlTextureConverter(
       Context context,
       HardwareBufferJniWrapper hardwareBufferJniWrapper,
-      ColorInfo outputColorInfo,
-      Consumer<VideoFrameProcessingException> errorConsumer) {
+      ColorInfo outputColorInfo) {
     this.context = context;
     this.hardwareBufferJniWrapper = hardwareBufferJniWrapper;
     this.outputColorInfo = outputColorInfo;
-    this.errorConsumer = errorConsumer;
-    this.activeOutputTextures = new HashMap<>();
+    this.activeOutputTextures = new ArrayList<>();
     this.availableOutputTextures = new ArrayDeque<>();
     this.fboId = C.INDEX_UNSET;
   }
@@ -116,11 +111,13 @@ import org.jspecify.annotations.Nullable;
     @Nullable GlTextureInfo outputTexture = null;
     try {
       outputTexture = setupOutputTextureAndFbo(outputWidth, outputHeight);
-      activeOutputTextures.put(imagePlanesFrame, outputTexture);
+      activeOutputTextures.add(outputTexture);
       planeRenderer.render(imagePlanesFrame, outputWidth, outputHeight);
     } catch (GlException | IOException e) {
-      activeOutputTextures.remove(imagePlanesFrame);
+      // Do not notify onFrameProcessed on failure; the caller remains responsible for releasing the
+      // input frame.
       if (outputTexture != null) {
+        activeOutputTextures.remove(outputTexture);
         try {
           outputTexture.release();
         } catch (GlException ex) {
@@ -130,8 +127,13 @@ import org.jspecify.annotations.Nullable;
       throw VideoFrameProcessingException.from(e);
     }
 
-    return buildGlTextureFrame(
-        imagePlanesFrame, outputTexture, glExecutor, listenerExecutor, listener);
+    GlTextureFrame glTextureFrame =
+        buildGlTextureFrame(imagePlanesFrame, outputTexture, glExecutor);
+    // glTexSubImage2D copied the CPU plane bytes synchronously during render(), so the input frame
+    // can be released immediately without waiting for downstream consumers.
+    listenerExecutor.execute(
+        () -> listener.onFrameProcessed(imagePlanesFrame, /* onCompleteFence= */ null));
+    return glTextureFrame;
   }
 
   @Override
@@ -149,7 +151,8 @@ import org.jspecify.annotations.Nullable;
     if (semiPlanarYuvRenderer != null) {
       cleanupActions.add(semiPlanarYuvRenderer::release);
     }
-    for (GlTextureInfo outputTexture : activeOutputTextures.values()) {
+    for (int i = 0; i < activeOutputTextures.size(); i++) {
+      GlTextureInfo outputTexture = activeOutputTextures.get(i);
       cleanupActions.add(outputTexture::release);
     }
     activeOutputTextures.clear();
@@ -253,32 +256,16 @@ import org.jspecify.annotations.Nullable;
   }
 
   private GlTextureFrame buildGlTextureFrame(
-      ImagePlanesFrame inputFrame,
-      GlTextureInfo outputTexture,
-      Executor glExecutor,
-      Executor listenerExecutor,
-      FrameProcessor.Listener listener) {
+      ImagePlanesFrame inputFrame, GlTextureInfo outputTexture, Executor glExecutor) {
     return new GlTextureFrame.Builder(
             outputTexture,
             /* releaseTextureExecutor= */ glExecutor,
             /* releaseTextureCallback= */ info -> {
-              @Nullable GlTextureInfo activeTexture = activeOutputTextures.remove(inputFrame);
-              if (activeTexture == null) {
-                // The frame's GL resources were already reclaimed by close(). Notifying the
-                // listener here would falsely signal that processing succeeded.
+              if (!activeOutputTextures.remove(info)) {
+                // The texture was already reclaimed by close().
                 return;
               }
-              if (isClosed) {
-                try {
-                  activeTexture.release();
-                } catch (GlException e) {
-                  errorConsumer.accept(VideoFrameProcessingException.from(e));
-                }
-              } else {
-                availableOutputTextures.addLast(activeTexture);
-              }
-              listenerExecutor.execute(
-                  () -> listener.onFrameProcessed(inputFrame, /* onCompleteFence= */ null));
+              availableOutputTextures.addLast(info);
             })
         .setPresentationTimeUs(inputFrame.getContentTimeUs())
         .setFormat(

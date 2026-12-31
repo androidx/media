@@ -66,26 +66,10 @@ public final class FrameProcessorUtils {
     final int texId;
     final int fboId;
 
-    /**
-     * The texture ID passed to downstream pipeline consumers. This is identical to {@link #texId}
-     * unless an internal 2D texture copy was generated (e.g. when sampling from an external
-     * texture).
-     */
-    final int outputTexId;
-
     EglImageTextureWrapper(long eglImage, int texId, int fboId) {
-      this(eglImage, texId, fboId, /* outputTexId= */ texId);
-    }
-
-    private EglImageTextureWrapper(long eglImage, int texId, int fboId, int outputTexId) {
       this.eglImage = eglImage;
       this.texId = texId;
       this.fboId = fboId;
-      this.outputTexId = outputTexId;
-    }
-
-    public EglImageTextureWrapper withOutputTexId(int outputTexId) {
-      return new EglImageTextureWrapper(eglImage, texId, fboId, outputTexId);
     }
   }
 
@@ -226,9 +210,6 @@ public final class FrameProcessorUtils {
             .getNativeHandle();
     if (eglImageTextureWrapper.fboId != C.INDEX_UNSET) {
       GlUtil.deleteFbo(eglImageTextureWrapper.fboId);
-    }
-    if (eglImageTextureWrapper.outputTexId != eglImageTextureWrapper.texId) {
-      GlUtil.deleteTexture(eglImageTextureWrapper.outputTexId);
     }
     GlUtil.deleteTexture(eglImageTextureWrapper.texId);
     boolean unused = jniWrapper.nativeDestroyEGLImage(eglDisplay, eglImageTextureWrapper.eglImage);

@@ -42,7 +42,12 @@ public interface FrameProcessor extends AutoCloseable {
     void onError(VideoFrameProcessingException exception);
 
     /**
-     * Notifies the {@link Listener} that a frame has been fully processed.
+     * Notifies the {@link Listener} that the input {@code frame} may be reused or released once
+     * {@code onCompleteFence} signals.
+     *
+     * <p>This indicates that the {@link FrameProcessor} will not read from {@code frame} after
+     * {@code onCompleteFence} signals (or immediately if it is {@code null}). It does not guarantee
+     * that all processing or output to the {@link FrameWriter} has completed.
      *
      * @param frame The queued {@link Frame}.
      * @param onCompleteFence A {@link SyncFenceWrapper} that will signal when the processor has
@@ -77,8 +82,8 @@ public interface FrameProcessor extends AutoCloseable {
    * Listener#onWakeup()} will be invoked when capacity becomes available.
    *
    * <p>If this method returns {@code true}, {@link FrameProcessor.Listener#onFrameProcessed} must
-   * be called once with every input {@link AsyncFrame#frame} instance queued, once the {@link
-   * FrameProcessor} has finished processing the {@code frames}.
+   * be called once for each queued input {@link AsyncFrame#frame} once the {@link FrameProcessor}
+   * no longer needs to read from it.
    *
    * @param frames The frames to queue.
    * @return {@code true} if the frames were queued, {@code false} if the consumer is at capacity.

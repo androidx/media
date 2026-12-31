@@ -334,25 +334,22 @@ public final class GlFrameProcessorTestUtil {
         Executor listenerExecutor,
         FrameProcessor.Listener listener) {
       framesReceived++;
-      return new GlTextureFrame.Builder(
-              new GlTextureInfo(
-                  /* texId= */ 1,
-                  /* fboId= */ -1,
-                  /* rboId= */ -1,
-                  /* width= */ 100,
-                  /* height= */ 100),
-              /* releaseTextureExecutor= */ directExecutor(),
-              /* releaseTextureCallback= */ info -> {
-                releaseListener.run();
-                if (listener != null) {
-                  listenerExecutor.execute(
-                      () -> listener.onFrameProcessed(frame, /* onCompleteFence= */ null));
-                }
-              })
-          .setPresentationTimeUs(frame.getContentTimeUs())
-          .setFormat(frame.getFormat())
-          .setMetadata(frame.getMetadata())
-          .build();
+      GlTextureFrame glTextureFrame =
+          new GlTextureFrame.Builder(
+                  new GlTextureInfo(
+                      /* texId= */ 1,
+                      /* fboId= */ -1,
+                      /* rboId= */ -1,
+                      /* width= */ 100,
+                      /* height= */ 100),
+                  /* releaseTextureExecutor= */ directExecutor(),
+                  /* releaseTextureCallback= */ info -> releaseListener.run())
+              .setPresentationTimeUs(frame.getContentTimeUs())
+              .setFormat(frame.getFormat())
+              .setMetadata(frame.getMetadata())
+              .build();
+      listenerExecutor.execute(() -> listener.onFrameProcessed(frame, /* onCompleteFence= */ null));
+      return glTextureFrame;
     }
 
     @Override

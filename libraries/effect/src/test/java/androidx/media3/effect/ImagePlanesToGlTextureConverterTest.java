@@ -72,10 +72,7 @@ public final class ImagePlanesToGlTextureConverterTest {
   public void setUp() {
     converter =
         new ImagePlanesToGlTextureConverter(
-            getApplicationContext(),
-            new FakeHardwareBufferJniWrapper(),
-            BT709_SRGB,
-            /* errorConsumer= */ error -> {});
+            getApplicationContext(), new FakeHardwareBufferJniWrapper(), BT709_SRGB);
   }
 
   @Test

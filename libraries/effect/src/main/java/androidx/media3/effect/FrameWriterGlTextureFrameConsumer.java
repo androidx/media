@@ -30,6 +30,7 @@ import static androidx.media3.effect.FrameProcessorUtils.validateRgba8888Planes;
 import static androidx.media3.effect.FrameProcessorUtils.waitAndCloseFence;
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
+import static com.google.common.collect.Iterables.getFirst;
 
 import android.content.Context;
 import android.graphics.ImageFormat;
@@ -174,7 +175,6 @@ import org.jspecify.annotations.Nullable;
     HardwareBuffer outputHardwareBuffer = outputHardwareBufferFrame.getHardwareBuffer();
 
     @Nullable SyncFenceWrapper glWriteCompleteFence = null;
-    @Nullable SyncFenceWrapper glReadCompleteFence = null;
     @Nullable EglImageTextureWrapper eglImageTextureWrapper = null;
     try {
       if (eglDisplay == null) {
@@ -189,12 +189,11 @@ import org.jspecify.annotations.Nullable;
               /* writesToBoundImage= */ true);
 
       drawFrameToFocusedFramebuffer(inputFrame);
-      ImmutableList<SyncFenceWrapper> fences =
-          GlUtil.createSyncFences(/* count= */ 2, hardwareBufferJniWrapper);
-      if (fences.size() == 2) {
-        glReadCompleteFence = fences.get(0);
-        glWriteCompleteFence = fences.get(1);
-      }
+      // createSyncFences falls back to glFinish() when native sync fences are unsupported.
+      glWriteCompleteFence =
+          getFirst(
+              GlUtil.createSyncFences(/* count= */ 1, hardwareBufferJniWrapper),
+              /* defaultValue= */ null);
     } catch (GlException | VideoFrameProcessingException e) {
       if (eglImageTextureWrapper != null) {
         try {
@@ -211,11 +210,10 @@ import org.jspecify.annotations.Nullable;
             .setContentTimeUs(inputFrame.presentationTimeUs)
             .setMetadata(getOutputMetadata(inputFrame))
             .build();
-    if (glWriteCompleteFence == null || glReadCompleteFence == null) {
-      GLES20.glFinish();
-    }
     frameWriter.queueInputFrame(outputHardwareBufferFrame, glWriteCompleteFence);
-    inputFrame.release(/* releaseFence= */ glReadCompleteFence);
+    // No release fence is needed because inputFrame's texture release runs after this draw on the
+    // same GL command stream.
+    inputFrame.release(/* releaseFence= */ null);
     try {
       releaseEglImageTexture(eglImageTextureWrapper, hardwareBufferJniWrapper);
     } catch (GlException e) {

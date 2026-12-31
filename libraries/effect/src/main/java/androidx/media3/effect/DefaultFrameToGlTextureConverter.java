@@ -77,8 +77,7 @@ import org.jspecify.annotations.Nullable;
     if (frame instanceof ImagePlanesFrame) {
       if (imagePlanesConverter == null) {
         imagePlanesConverter =
-            new ImagePlanesToGlTextureConverter(
-                context, hardwareBufferJniWrapper, outputColorInfo, errorConsumer);
+            new ImagePlanesToGlTextureConverter(context, hardwareBufferJniWrapper, outputColorInfo);
       }
       return imagePlanesConverter.convert(frame, glExecutor, listenerExecutor, listener);
     }

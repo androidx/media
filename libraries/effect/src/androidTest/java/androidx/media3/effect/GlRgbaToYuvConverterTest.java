@@ -172,12 +172,7 @@ public final class GlRgbaToYuvConverterTest {
       throws Exception {
     ImagePlanesToGlTextureConverter yuvToGlConverter =
         new ImagePlanesToGlTextureConverter(
-            context,
-            HardwareBufferJni.INSTANCE,
-            ColorInfo.SDR_BT709_LIMITED,
-            /* errorConsumer= */ e -> {
-              throw new AssertionError(e);
-            });
+            context, HardwareBufferJni.INSTANCE, ColorInfo.SDR_BT709_LIMITED);
     try {
       Format yuvFormat =
           new Format.Builder()

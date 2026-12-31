@@ -82,6 +82,7 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.Arrays;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 import org.jspecify.annotations.Nullable;
@@ -1154,6 +1155,53 @@ public final class HardwareBufferToGlTextureConverterTest {
     assertUltraHdrConversion(BT709_SRGB);
   }
 
+  @Test
+  public void convert_withHardwareBuffer_notifiesListener() throws Exception {
+    Bitmap inputBitmap =
+        createArgb8888BitmapWithSolidColor(
+            SOLID_COLOR_BITMAP_SIZE, SOLID_COLOR_BITMAP_SIZE, Color.GREEN);
+    try (HardwareBuffer hardwareBuffer =
+        HardwareBuffer.create(
+            SOLID_COLOR_BITMAP_SIZE,
+            SOLID_COLOR_BITMAP_SIZE,
+            HardwareBuffer.RGBA_8888,
+            /* layers= */ 1,
+            HardwareBuffer.USAGE_CPU_WRITE_OFTEN | HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE)) {
+      assertThat(
+              HardwareBufferJni.INSTANCE.nativeCopyBitmapToHardwareBuffer(
+                  inputBitmap, hardwareBuffer))
+          .isTrue();
+      HardwareBufferFrame inputHardwareBufferFrame =
+          new DefaultHardwareBufferFrame.Builder(hardwareBuffer)
+              .setFormat(
+                  new Format.Builder()
+                      .setWidth(SOLID_COLOR_BITMAP_SIZE)
+                      .setHeight(SOLID_COLOR_BITMAP_SIZE)
+                      .setColorInfo(ColorInfo.SDR_BT709_LIMITED)
+                      .build())
+              .build();
+      TestFrameProcessorListener listener = new TestFrameProcessorListener();
+
+      GlTextureFrame glTextureFrame =
+          glExecutorService
+              .submit(() -> {
+                int unused = setupOpenGl(checkNotNull(glObjectsProvider));
+                return converter.convert(
+                    inputHardwareBufferFrame,
+                    glExecutorService,
+                    /* listenerExecutor= */ directExecutor(),
+                    listener);
+              })
+              .get(TEST_TIMEOUT_MS, MILLISECONDS);
+
+      assertThat(listener.completedFrame.get()).isSameInstanceAs(inputHardwareBufferFrame);
+      assertThat(listener.completedFrameCount.get()).isEqualTo(1);
+      glTextureFrame.release(/* releaseFence= */ null);
+      glExecutorService.submit(() -> {}).get(TEST_TIMEOUT_MS, MILLISECONDS);
+      assertThat(listener.completedFrameCount.get()).isEqualTo(1);
+    }
+  }
+
   private Bitmap convertAndCaptureBitmap(
       HardwareBufferFrame hardwareBufferFrame, FrameProcessor.Listener listener) throws Exception {
     AtomicReference<Bitmap> actualBitmap = new AtomicReference<>();
@@ -1194,9 +1242,7 @@ public final class HardwareBufferToGlTextureConverterTest {
           }
         })
         .get(TEST_TIMEOUT_MS, MILLISECONDS);
-    // glTextureFrame.release() posts releaseTextureCallback (which invokes
-    // listener.onFrameProcessed directly) onto glExecutorService. Wait for that queued
-    // task to finish.
+    // Wait for the releaseTextureCallback posted by glTextureFrame.release() to finish.
     glExecutorService.submit(() -> {}).get(TEST_TIMEOUT_MS, MILLISECONDS);
 
     return checkNotNull(actualBitmap.get());
@@ -1383,6 +1429,7 @@ public final class HardwareBufferToGlTextureConverterTest {
 
   private static final class TestFrameProcessorListener implements FrameProcessor.Listener {
     final AtomicReference<Frame> completedFrame = new AtomicReference<>();
+    final AtomicInteger completedFrameCount = new AtomicInteger();
     private final AutoCloseable[] closeables;
 
     TestFrameProcessorListener(AutoCloseable... closeables) {
@@ -1411,6 +1458,7 @@ public final class HardwareBufferToGlTextureConverterTest {
         }
       }
       completedFrame.set(frame);
+      completedFrameCount.incrementAndGet();
     }
   }
 }

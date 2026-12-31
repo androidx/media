@@ -73,7 +73,8 @@ import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 import java.nio.ByteBuffer;
-import java.util.concurrent.CountDownLatch;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicReference;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
@@ -220,8 +221,7 @@ public final class ImagePlanesToGlTextureConverterTest {
         .submit(() -> setupOpenGl(glObjectsProvider))
         .get(TEST_TIMEOUT_MS, MILLISECONDS);
     converter =
-        new ImagePlanesToGlTextureConverter(
-            context, HardwareBufferJni.INSTANCE, BT709_SRGB, /* errorConsumer= */ e -> {});
+        new ImagePlanesToGlTextureConverter(context, HardwareBufferJni.INSTANCE, BT709_SRGB);
   }
 
   @After
@@ -408,12 +408,7 @@ public final class ImagePlanesToGlTextureConverterTest {
         createYuvFrame(DEFAULT_COLOR, /* yuvColorInfo= */ COLOR_INFO_BT601_LIMITED, layout);
     converter =
         new ImagePlanesToGlTextureConverter(
-            context,
-            HardwareBufferJni.INSTANCE,
-            COLOR_INFO_BT601_LIMITED,
-            /* errorConsumer= */ e -> {
-              throw new AssertionError(e);
-            });
+            context, HardwareBufferJni.INSTANCE, COLOR_INFO_BT601_LIMITED);
 
     GlTextureFrame glTextureFrame = convert(yuvFrame);
 
@@ -432,12 +427,7 @@ public final class ImagePlanesToGlTextureConverterTest {
         createYuvFrame(DEFAULT_COLOR, /* yuvColorInfo= */ COLOR_INFO_BT601_FULL, layout);
     converter =
         new ImagePlanesToGlTextureConverter(
-            context,
-            HardwareBufferJni.INSTANCE,
-            COLOR_INFO_BT601_FULL,
-            /* errorConsumer= */ e -> {
-              throw new AssertionError(e);
-            });
+            context, HardwareBufferJni.INSTANCE, COLOR_INFO_BT601_FULL);
 
     GlTextureFrame glTextureFrame = convert(yuvFrame);
 
@@ -668,8 +658,7 @@ public final class ImagePlanesToGlTextureConverterTest {
             expectedLinearChannel);
     ImagePlanesFrame rgbaFrame = createRgbaFrame(srgbMidTone);
     converter =
-        new ImagePlanesToGlTextureConverter(
-            context, HardwareBufferJni.INSTANCE, BT709_LINEAR, /* errorConsumer= */ e -> {});
+        new ImagePlanesToGlTextureConverter(context, HardwareBufferJni.INSTANCE, BT709_LINEAR);
 
     GlTextureFrame glTextureFrame = convert(rgbaFrame);
 
@@ -697,13 +686,7 @@ public final class ImagePlanesToGlTextureConverterTest {
     ImagePlanesFrame yuvFrame =
         createYuvFrame(srgbMidTone, /* yuvColorInfo= */ ColorInfo.SDR_BT709_LIMITED, layout);
     converter =
-        new ImagePlanesToGlTextureConverter(
-            context,
-            HardwareBufferJni.INSTANCE,
-            BT709_LINEAR,
-            /* errorConsumer= */ e -> {
-              throw new AssertionError(e);
-            });
+        new ImagePlanesToGlTextureConverter(context, HardwareBufferJni.INSTANCE, BT709_LINEAR);
 
     GlTextureFrame glTextureFrame = convert(yuvFrame);
 
@@ -714,16 +697,17 @@ public final class ImagePlanesToGlTextureConverterTest {
   }
 
   @Test
-  public void release_validFrame_notifiesListener() throws Exception {
+  public void convert_withValidFrame_notifiesListener() throws Exception {
     ImagePlanesFrame frame = createRgbaFrame(DEFAULT_COLOR);
     CapturingFrameProcessorListener listener = new CapturingFrameProcessorListener();
 
     GlTextureFrame glTextureFrame = convert(frame, listener);
-    glTextureFrame.release(/* releaseFence= */ null);
 
-    assertThat(listener.frameProcessed.await(TEST_TIMEOUT_MS, MILLISECONDS)).isTrue();
-    assertThat(listener.processedFrame.get()).isSameInstanceAs(frame);
+    assertThat(listener.processedFrames).containsExactly(frame);
     assertThat(listener.onCompleteFence.get()).isNull();
+    glTextureFrame.release(/* releaseFence= */ null);
+    glExecutorService.submit(() -> {}).get(TEST_TIMEOUT_MS, MILLISECONDS);
+    assertThat(listener.processedFrames).containsExactly(frame);
   }
 
   private GlTextureFrame convert(ImagePlanesFrame frame) throws Exception {
@@ -1047,8 +1031,7 @@ public final class ImagePlanesToGlTextureConverterTest {
   }
 
   private static final class CapturingFrameProcessorListener implements FrameProcessor.Listener {
-    final CountDownLatch frameProcessed = new CountDownLatch(1);
-    final AtomicReference<Frame> processedFrame = new AtomicReference<>();
+    final List<Frame> processedFrames = new ArrayList<>();
     final AtomicReference<SyncFenceWrapper> onCompleteFence = new AtomicReference<>();
 
     @Override
@@ -1061,9 +1044,8 @@ public final class ImagePlanesToGlTextureConverterTest {
 
     @Override
     public void onFrameProcessed(Frame frame, @Nullable SyncFenceWrapper onCompleteFence) {
-      this.processedFrame.set(frame);
+      this.processedFrames.add(frame);
       this.onCompleteFence.set(onCompleteFence);
-      this.frameProcessed.countDown();
     }
   }
 }

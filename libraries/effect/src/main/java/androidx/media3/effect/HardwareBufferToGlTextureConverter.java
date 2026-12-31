@@ -41,7 +41,6 @@ import androidx.media3.common.VideoFrameProcessingException;
 import androidx.media3.common.util.ExperimentalApi;
 import androidx.media3.common.util.GlUtil;
 import androidx.media3.common.util.GlUtil.GlException;
-import androidx.media3.common.util.Log;
 import androidx.media3.common.util.ThrowingRunnable;
 import androidx.media3.common.video.DefaultHardwareBufferFrame;
 import androidx.media3.common.video.Frame;
@@ -50,12 +49,9 @@ import androidx.media3.common.video.HardwareBufferFrame;
 import androidx.media3.common.video.SyncFenceWrapper;
 import androidx.media3.effect.FrameProcessorUtils.EglImageTextureWrapper;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.Executor;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 import org.jspecify.annotations.Nullable;
@@ -64,18 +60,16 @@ import org.jspecify.annotations.Nullable;
 @RequiresApi(26)
 /* package */ final class HardwareBufferToGlTextureConverter implements FrameToGlTextureConverter {
 
-  private static final String TAG = "HB2GLConverter";
-
   private final Context context;
   private final HardwareBufferJniWrapper hardwareBufferJniWrapper;
   private final ColorInfo outputColorInfo;
   private final Consumer<VideoFrameProcessingException> errorConsumer;
-  private final Map<HardwareBufferFrame, EglImageTextureWrapper> activeEglImageTextureWrappers;
-  private final Map<HardwareBufferFrame, Integer> activeGainmapTextures;
+  // Accessed only on the GL thread.
+  private final List<GlTextureInfo> activeOutputTextures;
+  private final float[] textureTransformMatrix;
 
   private @Nullable GlTextureCopier glTextureCopier;
   private @MonotonicNonNull EGLDisplay eglDisplay;
-  private final float[] textureTransformMatrix;
 
   HardwareBufferToGlTextureConverter(
       Context context,
@@ -86,16 +80,16 @@ import org.jspecify.annotations.Nullable;
     this.hardwareBufferJniWrapper = hardwareBufferJniWrapper;
     this.outputColorInfo = outputColorInfo;
     this.errorConsumer = errorConsumer;
-    this.activeEglImageTextureWrappers = new HashMap<>();
-    this.activeGainmapTextures = new HashMap<>();
+    this.activeOutputTextures = new ArrayList<>();
     this.textureTransformMatrix = new float[16];
   }
 
   /**
    * Converts a {@link HardwareBufferFrame} to a {@link GlTextureFrame}.
    *
-   * <p>The release callback in the returned {@link GlTextureFrame} will automatically release the
-   * underlying {@link HardwareBuffer}.
+   * <p>Notifies {@link FrameProcessor.Listener#onFrameProcessed} once the copy to an internal
+   * OpenGL texture has been submitted, with a sync fence that signals when the GPU read finishes
+   * (or {@code null} if synchronized via {@code glFinish()}).
    */
   @Override
   public GlTextureFrame convert(
@@ -107,9 +101,10 @@ import org.jspecify.annotations.Nullable;
 
     HardwareBuffer hardwareBuffer = checkNotNull(hardwareBufferFrame.getHardwareBuffer());
     boolean isExternalTexture = !isRgbHardwareBuffer(hardwareBuffer.getFormat());
-    int outputTexId;
     @Nullable EglImageTextureWrapper eglImageTextureWrapper = null;
-    int internalTexId = C.INDEX_UNSET;
+    int gainmapTexId = C.INDEX_UNSET;
+    int outputTexId = C.INDEX_UNSET;
+    @Nullable SyncFenceWrapper glReadFence = null;
     Format inputFormat = hardwareBufferFrame.getFormat();
     boolean isRotated = inputFormat.rotationDegrees == 90 || inputFormat.rotationDegrees == 270;
     int outputWidth = isRotated ? inputFormat.height : inputFormat.width;
@@ -136,7 +131,7 @@ import org.jspecify.annotations.Nullable;
         copier = new GlTextureCopier(context);
         glTextureCopier = copier;
       }
-      internalTexId =
+      outputTexId =
           GlUtil.createTexture(
               outputWidth, outputHeight, useHighPrecisionColorComponents(outputColorInfo));
 
@@ -160,13 +155,12 @@ import org.jspecify.annotations.Nullable;
       if (isUltraHdr) {
         Bitmap bitmap = (Bitmap) checkNotNull(getInternalFrame(hardwareBufferFrame));
         Gainmap gainmap = checkNotNull(bitmap.getGainmap());
-        int gainmapTexId = GlUtil.createTexture(checkNotNull(gainmap.getGainmapContents()));
-        activeGainmapTextures.put(hardwareBufferFrame, gainmapTexId);
+        gainmapTexId = GlUtil.createTexture(checkNotNull(gainmap.getGainmapContents()));
         copier.copyTextureUltraHdr(
             texId,
             gainmapTexId,
             gainmap,
-            /* outputTexId= */ internalTexId,
+            outputTexId,
             outputWidth,
             outputHeight,
             outputColorInfo,
@@ -174,7 +168,7 @@ import org.jspecify.annotations.Nullable;
       } else {
         copier.copyTexture(
             texId,
-            /* outputTexId= */ internalTexId,
+            outputTexId,
             outputWidth,
             outputHeight,
             inputColorInfo,
@@ -183,98 +177,94 @@ import org.jspecify.annotations.Nullable;
             isExternalTexture);
       }
 
-      outputTexId = internalTexId;
-      internalTexId = C.INDEX_UNSET;
-      eglImageTextureWrapper = eglImageTextureWrapper.withOutputTexId(outputTexId);
-    } catch (GlException | VideoFrameProcessingException e) {
-      Integer activeGainmapTexId = activeGainmapTextures.remove(hardwareBufferFrame);
-      if (activeGainmapTexId != null) {
-        try {
-          GlUtil.deleteTexture(activeGainmapTexId);
-        } catch (GlException exception) {
-          Log.w(TAG, "Failed to delete gainmap texture during error recovery", exception);
-          e.addSuppressed(exception);
-        }
+      // Capture a fence right after the copy draw (createSyncFences falls back to glFinish() when
+      // fences are unsupported) so the caller can recycle the HardwareBuffer once this copy
+      // completes on the GPU, without waiting for downstream consumers.
+      glReadFence =
+          getFirst(
+              GlUtil.createSyncFences(/* count= */ 1, hardwareBufferJniWrapper),
+              /* defaultValue= */ null);
+      if (gainmapTexId != C.INDEX_UNSET) {
+        GlUtil.deleteTexture(gainmapTexId);
+        gainmapTexId = C.INDEX_UNSET;
       }
-      if (eglImageTextureWrapper != null) {
-        try {
-          releaseEglImageTexture(eglImageTextureWrapper, hardwareBufferJniWrapper);
-        } catch (GlException exception) {
-          Log.w(TAG, "Failed to release EGLImage during error recovery", exception);
-          e.addSuppressed(exception);
-        }
+      releaseEglImageTexture(eglImageTextureWrapper, hardwareBufferJniWrapper);
+      eglImageTextureWrapper = null;
+    } catch (GlException | VideoFrameProcessingException | RuntimeException e) {
+      if (glReadFence != null) {
+        glReadFence.close();
       }
-      if (internalTexId != C.INDEX_UNSET) {
-        try {
-          GlUtil.deleteTexture(internalTexId);
-        } catch (GlException exception) {
-          Log.w(TAG, "Failed to delete internal texture during error recovery", exception);
-          e.addSuppressed(exception);
-        }
+      if (outputTexId != C.INDEX_UNSET) {
+        // Ensure any queued copy finishes reading the input HardwareBuffer before throwing without
+        // returning a read-complete fence.
+        GLES20.glFinish();
       }
+      int remainingGainmapTexId = gainmapTexId;
+      @Nullable EglImageTextureWrapper remainingWrapper = eglImageTextureWrapper;
+      int remainingOutputTexId = outputTexId;
+      runAllAndAccumulateExceptions(
+          /* errorConsumer= */ e::addSuppressed,
+          () -> {
+            if (remainingGainmapTexId != C.INDEX_UNSET) {
+              GlUtil.deleteTexture(remainingGainmapTexId);
+            }
+          },
+          () -> {
+            if (remainingWrapper != null) {
+              releaseEglImageTexture(remainingWrapper, hardwareBufferJniWrapper);
+            }
+          },
+          () -> {
+            if (remainingOutputTexId != C.INDEX_UNSET) {
+              GlUtil.deleteTexture(remainingOutputTexId);
+            }
+          });
       throw VideoFrameProcessingException.from(e);
     }
 
-    activeEglImageTextureWrappers.put(hardwareBufferFrame, eglImageTextureWrapper);
-    return new GlTextureFrame.Builder(
-            new GlTextureInfo(
-                outputTexId,
-                /* fboId= */ C.INDEX_UNSET,
-                /* rboId= */ C.INDEX_UNSET,
-                outputWidth,
-                outputHeight),
-            /* releaseTextureExecutor= */ glExecutor,
-            /* releaseTextureCallback= */ info -> {
-              Integer activeGainmapTexId = activeGainmapTextures.remove(hardwareBufferFrame);
-              EglImageTextureWrapper activeWrapper =
-                  activeEglImageTextureWrappers.remove(hardwareBufferFrame);
-              if (activeGainmapTexId == null && activeWrapper == null) {
-                return;
-              }
-              AtomicReference<SyncFenceWrapper> glReadFence = new AtomicReference<>();
-
-              runAllAndAccumulateExceptions(
-                  errorConsumer,
-                  () -> {
-                    if (activeGainmapTexId != null) {
-                      GlUtil.deleteTexture(activeGainmapTexId);
-                    }
-                  },
-                  () -> {
-                    if (activeWrapper != null) {
-                      releaseEglImageTexture(activeWrapper, hardwareBufferJniWrapper);
-                    }
-                  },
-                  () -> {
-                    @Nullable SyncFenceWrapper syncFence =
-                        getFirst(
-                            GlUtil.createSyncFences(/* count= */ 1, hardwareBufferJniWrapper),
-                            null);
-                    if (syncFence != null) {
-                      glReadFence.set(syncFence);
-                    } else {
-                      GLES20.glFinish();
-                    }
-                  });
-
-              listenerExecutor.execute(
-                  () -> listener.onFrameProcessed(hardwareBufferFrame, glReadFence.get()));
-            })
-        .setPresentationTimeUs(hardwareBufferFrame.getContentTimeUs())
-        .setFormat(
-            hardwareBufferFrame
-                .getFormat()
-                .buildUpon()
-                .setWidth(outputWidth)
-                .setHeight(outputHeight)
-                .setColorInfo(outputColorInfo)
-                // Reset rotation to 0 because we rotated the frame physically with OpenGL. The
-                // pipeline should always receive frames in their intended orientation.
-                .setRotationDegrees(0)
-                .setColorInfo(outputColorInfo)
-                .build())
-        .setMetadata(hardwareBufferFrame.getMetadata())
-        .build();
+    GlTextureInfo outputTexture =
+        new GlTextureInfo(
+            outputTexId,
+            /* fboId= */ C.INDEX_UNSET,
+            /* rboId= */ C.INDEX_UNSET,
+            outputWidth,
+            outputHeight);
+    activeOutputTextures.add(outputTexture);
+    GlTextureFrame glTextureFrame =
+        new GlTextureFrame.Builder(
+                outputTexture,
+                /* releaseTextureExecutor= */ glExecutor,
+                /* releaseTextureCallback= */ info -> {
+                  if (!activeOutputTextures.remove(info)) {
+                    // The texture was already reclaimed by close().
+                    return;
+                  }
+                  try {
+                    info.release();
+                  } catch (GlException e) {
+                    errorConsumer.accept(VideoFrameProcessingException.from(e));
+                  }
+                })
+            .setPresentationTimeUs(hardwareBufferFrame.getContentTimeUs())
+            .setFormat(
+                hardwareBufferFrame
+                    .getFormat()
+                    .buildUpon()
+                    .setWidth(outputWidth)
+                    .setHeight(outputHeight)
+                    .setColorInfo(outputColorInfo)
+                    // Reset rotation to 0 because we rotated the frame physically with OpenGL. The
+                    // pipeline should always receive frames in their intended orientation.
+                    .setRotationDegrees(0)
+                    .build())
+            .setMetadata(hardwareBufferFrame.getMetadata())
+            .build();
+    // Notify after building glTextureFrame so a directExecutor() listener closing the input
+    // HardwareBuffer cannot race with reading hardwareBufferFrame's properties above.
+    @Nullable SyncFenceWrapper readCompleteFence = glReadFence;
+    listenerExecutor.execute(
+        () -> listener.onFrameProcessed(hardwareBufferFrame, readCompleteFence));
+    return glTextureFrame;
   }
 
   @Override
@@ -285,14 +275,11 @@ import org.jspecify.annotations.Nullable;
       glTextureCopier = null;
       actions.add(copier::release);
     }
-    for (int gainmapTexId : activeGainmapTextures.values()) {
-      actions.add(() -> GlUtil.deleteTexture(gainmapTexId));
+    for (int i = 0; i < activeOutputTextures.size(); i++) {
+      GlTextureInfo outputTexture = activeOutputTextures.get(i);
+      actions.add(outputTexture::release);
     }
-    activeGainmapTextures.clear();
-    for (EglImageTextureWrapper wrapper : activeEglImageTextureWrappers.values()) {
-      actions.add(() -> releaseEglImageTexture(wrapper, hardwareBufferJniWrapper));
-    }
-    activeEglImageTextureWrappers.clear();
+    activeOutputTextures.clear();
     runAllAndAccumulateExceptions(actions.toArray(new ThrowingRunnable<?>[0]));
   }
 
