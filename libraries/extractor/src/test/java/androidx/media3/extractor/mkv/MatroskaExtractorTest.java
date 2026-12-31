@@ -15,6 +15,7 @@
  */
 package androidx.media3.extractor.mkv;
 
+import static androidx.media3.extractor.Extractor.RESULT_END_OF_INPUT;
 import static androidx.media3.extractor.Extractor.RESULT_SEEK;
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkState;
@@ -147,6 +148,20 @@ public class MatroskaExtractorTest {
         .isEqualTo(expectedGenericSeekPoint);
     assertThat(trackAwareSeekMap.getSeekPoints(timeStampUs, videoTrackId).first)
         .isEqualTo(expectedTrackSpecificSeekPoint);
+  }
+
+  @Test
+  public void malformedNalLength_doesNotReadPastSample() throws Exception {
+    byte[] fileBytes =
+        TestUtil.getByteArray(ApplicationProvider.getApplicationContext(), "media/mkv/sample.mkv");
+    int nalLengthOffset =
+        Bytes.indexOf(fileBytes, new byte[] {0, 0, 2, (byte) 0xAF, 6, 5, (byte) 0xFF, (byte) 0xFF});
+    assertThat(nalLengthOffset).isAtLeast(0);
+    fileBytes[nalLengthOffset + 2] = (byte) 0xFF;
+    fileBytes[nalLengthOffset + 3] = (byte) 0xFF;
+
+    MatroskaExtractor extractor = new MatroskaExtractor(SubtitleParser.Factory.UNSUPPORTED);
+    TestUtil.extractAllSamplesFromByteArray(extractor, fileBytes);
   }
 
   // https://github.com/androidx/media/issues/3562
