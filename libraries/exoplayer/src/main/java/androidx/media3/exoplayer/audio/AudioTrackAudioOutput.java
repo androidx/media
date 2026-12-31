@@ -48,6 +48,7 @@ import androidx.media3.exoplayer.analytics.PlayerId;
 import androidx.media3.exoplayer.audio.AudioOutputProvider.OutputConfig;
 import androidx.media3.exoplayer.util.ReleasableScheduledExecutor;
 import androidx.media3.exoplayer.util.SharedExecutorProvider;
+import androidx.media3.extractor.DtsUtil;
 import androidx.media3.extractor.ExtractorUtil;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -108,6 +109,7 @@ public final class AudioTrackAudioOutput implements AudioOutput {
   private @Nullable ByteBuffer avSyncHeader;
   private int bytesUntilNextAvSync;
   private int framesPerEncodedSample;
+  private int pendingDtsHdFrames;
   private int lastUnderrunCount;
 
   /**
@@ -272,6 +274,9 @@ public final class AudioTrackAudioOutput implements AudioOutput {
       // If this is the first encoded sample, calculate the sample size in frames.
       framesPerEncodedSample = ExtractorUtil.getFramesPerEncodedSample(config.encoding, buffer);
     }
+    if (pendingDtsHdFrames == 0 && config.shouldParseDtsHdSampleCount(encodedAccessUnitCount)) {
+      pendingDtsHdFrames = DtsUtil.parseDtsHdAudioSampleCount(buffer, getSampleRate());
+    }
     maybeReportUnderrun();
     int initialPosition = buffer.position();
     int bytesRemaining = buffer.remaining();
@@ -329,7 +334,11 @@ public final class AudioTrackAudioOutput implements AudioOutput {
     } else if (fullyHandled) {
       // For non-PCM we can only be sure about the number of written frames once the entire buffer
       // is submitted.
-      writtenEncodedFrames += (long) framesPerEncodedSample * encodedAccessUnitCount;
+      writtenEncodedFrames +=
+          pendingDtsHdFrames != 0
+              ? pendingDtsHdFrames
+              : (long) framesPerEncodedSample * encodedAccessUnitCount;
+      pendingDtsHdFrames = 0;
     }
     return fullyHandled;
   }
@@ -342,6 +351,7 @@ public final class AudioTrackAudioOutput implements AudioOutput {
     writtenEncodedFrames = 0;
     hasBeenStopped = false;
     framesPerEncodedSample = 0;
+    pendingDtsHdFrames = 0;
     audioTrack.flush();
     audioTrackPositionTracker.reset();
   }
