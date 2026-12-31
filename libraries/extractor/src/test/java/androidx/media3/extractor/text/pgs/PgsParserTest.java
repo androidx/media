@@ -20,6 +20,7 @@ import static com.google.common.truth.Truth.assertThat;
 
 import androidx.media3.common.Flags;
 import androidx.media3.common.text.Cue;
+import androidx.media3.common.util.Util;
 import androidx.media3.extractor.text.CuesWithTiming;
 import androidx.media3.extractor.text.SubtitleParser.OutputOptions;
 import androidx.media3.test.utils.Media3FlagsRule;
@@ -86,11 +87,11 @@ public final class PgsParserTest {
         0x00,
         0x00,
         0x00,
+        0x01, // one composition object
         0x00,
+        0x00, // object id = 0
         0x00,
-        0x00,
-        0x00,
-        0x00, // 11 skipped bytes
+        0x00, // window id and flags
         0x00,
         0x04, // bitmapX = 4
         0x00,
@@ -140,6 +141,75 @@ public final class PgsParserTest {
     assertThat(secondCue.line).isEqualTo(0.25f);
     assertThat(secondCue.size).isEqualTo(0.125f);
     assertThat(secondCue.bitmapHeight).isEqualTo(0.25f);
+  }
+
+  @Test
+  public void parse_multipleObjectsInOneDisplaySet_matchesBitmapsByIdInCompositionOrder() {
+    byte[] sample =
+        Util.getBytesFromHexString(
+            "16001B0010000810000080000002" // 16x8 plane, two objects
+                + "0101000000020001" // Object 257 at (2, 1)
+                + "0001010000080006" // Object 1 at (8, 6)
+                + "14000C000001FF8080FF02008080FF" // White and black
+                + "15000E000100C000000700010001020000" // Object 1: 1x1 black
+                + "15000F010100C00000080002000101010000" // Object 257: 2x1 white
+                + "800000");
+    List<CuesWithTiming> output = new ArrayList<>();
+
+    new PgsParser().parse(sample, OutputOptions.allCues(), output::add);
+
+    List<Cue> cues = Iterables.getOnlyElement(output).cues;
+    assertThat(cues).hasSize(2);
+    Cue first = cues.get(0);
+    assertThat(first.position).isEqualTo(0.125f);
+    assertThat(first.line).isEqualTo(0.125f);
+    assertThat(first.size).isEqualTo(0.125f);
+    assertThat(first.bitmap).isNotNull();
+    assertThat(first.bitmap.getPixel(1, 0)).isEqualTo(0xFFFFFFFF);
+    Cue second = cues.get(1);
+    assertThat(second.position).isEqualTo(0.5f);
+    assertThat(second.line).isEqualTo(0.75f);
+    assertThat(second.size).isEqualTo(0.0625f);
+    assertThat(second.bitmap).isNotNull();
+    assertThat(second.bitmap.getPixel(0, 0)).isEqualTo(0xFF000000);
+  }
+
+  @Test
+  public void parse_interleavedBitmapSections_assemblesOnlyCompleteObjects() {
+    byte[] sample =
+        Util.getBytesFromHexString(
+            "1600230010000810000080000002" // 16x8 plane, two objects
+                + "00000080000200010000000000010001" // Object 0 with a cropping rectangle
+                + "0001010000080006" // Object 1 at (8, 6)
+                + "140007000001FF8080FF" // White
+                + "15000C000100800000080002000101" // First pixel of object 1
+                + "15000C000000800000070001000101" // Incomplete object 0
+                + "15000700010040010000" // Second pixel and end of line for object 1
+                + "800000");
+    List<CuesWithTiming> output = new ArrayList<>();
+
+    new PgsParser().parse(sample, OutputOptions.allCues(), output::add);
+
+    Cue cue = Iterables.getOnlyElement(Iterables.getOnlyElement(output).cues);
+    assertThat(cue.position).isEqualTo(0.5f);
+    assertThat(cue.line).isEqualTo(0.75f);
+    assertThat(cue.bitmap).isNotNull();
+    assertThat(cue.bitmap.getPixel(1, 0)).isEqualTo(0xFFFFFFFF);
+  }
+
+  @Test
+  public void parse_noCompositionObjects_emitsNoCues() {
+    byte[] sample =
+        Util.getBytesFromHexString(
+            "16000B0010000810000080000000" // 16x8 plane, no objects
+                + "140007000001FF8080FF"
+                + "15000E000000C000000700010001010000" // Unreferenced bitmap
+                + "800000");
+    List<CuesWithTiming> output = new ArrayList<>();
+
+    new PgsParser().parse(sample, OutputOptions.allCues(), output::add);
+
+    assertThat(Iterables.getOnlyElement(output).cues).isEmpty();
   }
 
   @Test

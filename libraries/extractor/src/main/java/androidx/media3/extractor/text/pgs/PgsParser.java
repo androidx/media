@@ -18,6 +18,7 @@ package androidx.media3.extractor.text.pgs;
 import static java.lang.Math.min;
 
 import android.graphics.Bitmap;
+import android.util.SparseArray;
 import androidx.media3.common.C;
 import androidx.media3.common.Flags;
 import androidx.media3.common.Format;
@@ -30,6 +31,7 @@ import androidx.media3.extractor.text.CuesWithTiming;
 import androidx.media3.extractor.text.SubtitleParser;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.function.Consumer;
 import java.util.zip.Inflater;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
@@ -102,10 +104,7 @@ public final class PgsParser implements SubtitleParser {
     cueBuilder.reset();
     ArrayList<Cue> cues = new ArrayList<>();
     while (buffer.bytesLeft() >= 3) {
-      Cue cue = readNextSection(buffer, cueBuilder);
-      if (cue != null) {
-        cues.add(cue);
-      }
+      readNextSection(buffer, cueBuilder, cues);
     }
     buffer.reset(Util.EMPTY_BYTE_ARRAY);
     cueBuilder.reset();
@@ -113,7 +112,8 @@ public final class PgsParser implements SubtitleParser {
         new CuesWithTiming(cues, /* startTimeUs= */ C.TIME_UNSET, /* durationUs= */ C.TIME_UNSET));
   }
 
-  private static @Nullable Cue readNextSection(ParsableByteArray buffer, CueBuilder cueBuilder) {
+  private static void readNextSection(
+      ParsableByteArray buffer, CueBuilder cueBuilder, List<Cue> cues) {
     int limit = buffer.limit();
     int sectionType = buffer.readUnsignedByte();
     int sectionLength = buffer.readUnsignedShort();
@@ -121,10 +121,9 @@ public final class PgsParser implements SubtitleParser {
     int nextSectionPosition = buffer.getPosition() + sectionLength;
     if (nextSectionPosition > limit) {
       buffer.setPosition(limit);
-      return null;
+      return;
     }
 
-    Cue cue = null;
     switch (sectionType) {
       case SECTION_TYPE_PALETTE:
         cueBuilder.parsePaletteSection(buffer, sectionLength);
@@ -136,7 +135,7 @@ public final class PgsParser implements SubtitleParser {
         cueBuilder.parseIdentifierSection(buffer, sectionLength);
         break;
       case SECTION_TYPE_END:
-        cue = cueBuilder.build();
+        cueBuilder.addCues(cues);
         cueBuilder.reset();
         break;
       default:
@@ -144,24 +143,21 @@ public final class PgsParser implements SubtitleParser {
     }
 
     buffer.setPosition(nextSectionPosition);
-    return cue;
   }
 
   private static final class CueBuilder {
 
-    private final ParsableByteArray bitmapData;
+    private final List<CompositionObject> compositionObjects;
+    private final SparseArray<BitmapObject> bitmapObjects;
     private final int[] colors;
 
     private boolean colorsSet;
     private int planeWidth;
     private int planeHeight;
-    private int bitmapX;
-    private int bitmapY;
-    private int bitmapWidth;
-    private int bitmapHeight;
 
     public CueBuilder() {
-      bitmapData = new ParsableByteArray();
+      compositionObjects = new ArrayList<>();
+      bitmapObjects = new SparseArray<>();
       colors = new int[256];
     }
 
@@ -196,7 +192,8 @@ public final class PgsParser implements SubtitleParser {
       if (sectionLength < 4) {
         return;
       }
-      buffer.skipBytes(3); // Id (2 bytes), version (1 byte).
+      int objectId = buffer.readUnsignedShort();
+      buffer.skipBytes(1); // Version.
       boolean isBaseSection = (0x80 & buffer.readUnsignedByte()) != 0;
       sectionLength -= 4;
 
@@ -208,44 +205,134 @@ public final class PgsParser implements SubtitleParser {
         if (totalLength < 4) {
           return;
         }
-        bitmapWidth = buffer.readUnsignedShort();
-        bitmapHeight = buffer.readUnsignedShort();
-        bitmapData.reset(totalLength - 4);
+        int width = buffer.readUnsignedShort();
+        int height = buffer.readUnsignedShort();
+        bitmapObjects.put(objectId, new BitmapObject(width, height, totalLength - 4));
         sectionLength -= 7;
       }
 
-      int position = bitmapData.getPosition();
-      int limit = bitmapData.limit();
-      if (position < limit && sectionLength > 0) {
-        int bytesToRead = min(sectionLength, limit - position);
-        buffer.readBytes(bitmapData.getData(), position, bytesToRead);
-        bitmapData.setPosition(position + bytesToRead);
+      BitmapObject object = bitmapObjects.get(objectId);
+      if (object != null) {
+        object.append(buffer, sectionLength);
       }
     }
 
     private void parseIdentifierSection(ParsableByteArray buffer, int sectionLength) {
-      if (sectionLength < 19) {
+      compositionObjects.clear();
+      if (sectionLength < 11) {
         return;
       }
       planeWidth = buffer.readUnsignedShort();
       planeHeight = buffer.readUnsignedShort();
-      buffer.skipBytes(11);
-      bitmapX = buffer.readUnsignedShort();
-      bitmapY = buffer.readUnsignedShort();
+      buffer.skipBytes(6); // Frame rate, composition number and state, palette update flag and id.
+      int objectCount = buffer.readUnsignedByte();
+      sectionLength -= 11;
+      for (int i = 0; i < objectCount; i++) {
+        if (sectionLength < 8) {
+          return;
+        }
+        int objectId = buffer.readUnsignedShort();
+        buffer.skipBytes(1); // Window id.
+        boolean cropped = (buffer.readUnsignedByte() & 0x80) != 0;
+        int x = buffer.readUnsignedShort();
+        int y = buffer.readUnsignedShort();
+        sectionLength -= 8;
+        if (cropped) {
+          if (sectionLength < 8) {
+            return;
+          }
+          buffer.skipBytes(8); // Cropping rectangle.
+          sectionLength -= 8;
+        }
+        compositionObjects.add(new CompositionObject(objectId, x, y));
+      }
     }
 
-    public @Nullable Cue build() {
-      if (planeWidth == 0
-          || planeHeight == 0
-          || bitmapWidth == 0
+    public void addCues(List<Cue> cues) {
+      if (planeWidth == 0 || planeHeight == 0 || !colorsSet) {
+        return;
+      }
+      // Bitmap sections may arrive in a different order from the composition objects.
+      for (int i = 0; i < compositionObjects.size(); i++) {
+        CompositionObject object = compositionObjects.get(i);
+        BitmapObject bitmapObject = bitmapObjects.get(object.id);
+        if (bitmapObject == null) {
+          continue;
+        }
+        Bitmap bitmap = bitmapObject.getBitmap(colors);
+        if (bitmap == null) {
+          continue;
+        }
+        cues.add(
+            new Cue.Builder()
+                .setBitmap(bitmap)
+                .setPosition((float) object.x / planeWidth)
+                .setPositionAnchor(Cue.ANCHOR_TYPE_START)
+                .setLine((float) object.y / planeHeight, Cue.LINE_TYPE_FRACTION)
+                .setLineAnchor(Cue.ANCHOR_TYPE_START)
+                .setSize((float) bitmap.getWidth() / planeWidth)
+                .setBitmapHeight((float) bitmap.getHeight() / planeHeight)
+                .build());
+      }
+    }
+
+    public void reset() {
+      planeWidth = 0;
+      planeHeight = 0;
+      compositionObjects.clear();
+      bitmapObjects.clear();
+      colorsSet = false;
+    }
+  }
+
+  private static final class CompositionObject {
+    public final int id;
+    public final int x;
+    public final int y;
+
+    public CompositionObject(int id, int x, int y) {
+      this.id = id;
+      this.x = x;
+      this.y = y;
+    }
+  }
+
+  private static final class BitmapObject {
+    private final int bitmapWidth;
+    private final int bitmapHeight;
+    private final int dataLength;
+    private final ParsableByteArray bitmapData;
+    private @MonotonicNonNull Bitmap bitmap;
+
+    public BitmapObject(int width, int height, int dataLength) {
+      bitmapWidth = width;
+      bitmapHeight = height;
+      this.dataLength = dataLength;
+      bitmapData = new ParsableByteArray();
+    }
+
+    public void append(ParsableByteArray buffer, int length) {
+      // Allocate only for data received, as several objects may be incomplete at once.
+      int offset = bitmapData.limit();
+      int bytesToRead = min(length, dataLength - offset);
+      int newLimit = offset + bytesToRead;
+      if (newLimit > bitmapData.capacity()) {
+        bitmapData.ensureCapacity(min(dataLength, Math.max(newLimit, 2 * offset)));
+      }
+      buffer.readBytes(bitmapData.getData(), offset, bytesToRead);
+      bitmapData.setLimit(newLimit);
+    }
+
+    public @Nullable Bitmap getBitmap(int[] colors) {
+      if (bitmap != null) {
+        return bitmap;
+      }
+      if (bitmapWidth == 0
           || bitmapHeight == 0
-          || bitmapData.limit() == 0
-          || bitmapData.getPosition() != bitmapData.limit()
-          || !colorsSet) {
+          || dataLength == 0
+          || bitmapData.limit() != dataLength) {
         return null;
       }
-      // Build the bitmapData.
-      bitmapData.setPosition(0);
       int[] argbBitmapData = new int[bitmapWidth * bitmapHeight];
       int argbBitmapDataIndex = 0;
       while (argbBitmapDataIndex < argbBitmapData.length) {
@@ -267,29 +354,9 @@ public final class PgsParser implements SubtitleParser {
           }
         }
       }
-      Bitmap bitmap =
+      bitmap =
           Bitmap.createBitmap(argbBitmapData, bitmapWidth, bitmapHeight, Bitmap.Config.ARGB_8888);
-      // Build the cue.
-      return new Cue.Builder()
-          .setBitmap(bitmap)
-          .setPosition((float) bitmapX / planeWidth)
-          .setPositionAnchor(Cue.ANCHOR_TYPE_START)
-          .setLine((float) bitmapY / planeHeight, Cue.LINE_TYPE_FRACTION)
-          .setLineAnchor(Cue.ANCHOR_TYPE_START)
-          .setSize((float) bitmapWidth / planeWidth)
-          .setBitmapHeight((float) bitmapHeight / planeHeight)
-          .build();
-    }
-
-    public void reset() {
-      planeWidth = 0;
-      planeHeight = 0;
-      bitmapX = 0;
-      bitmapY = 0;
-      bitmapWidth = 0;
-      bitmapHeight = 0;
-      bitmapData.reset(Util.EMPTY_BYTE_ARRAY);
-      colorsSet = false;
+      return bitmap;
     }
   }
 }
