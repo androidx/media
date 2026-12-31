@@ -1872,7 +1872,7 @@ public final class MediaItem {
       }
 
       /**
-       * Sets the optional end position in milliseconds which must be a value larger than or equal
+       * Sets the optional end position in microseconds which must be a value larger than or equal
        * to zero, or {@link C#TIME_END_OF_SOURCE} to end when playback reaches the end of media
        * (Default: {@link C#TIME_END_OF_SOURCE}).
        */
