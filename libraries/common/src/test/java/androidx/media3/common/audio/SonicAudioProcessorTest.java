@@ -15,6 +15,7 @@
  */
 package androidx.media3.common.audio;
 
+import static androidx.media3.test.utils.TestUtil.createByteBuffer;
 import static androidx.media3.test.utils.TestUtil.getPeriodicSamplesBuffer;
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
@@ -111,6 +112,31 @@ public final class SonicAudioProcessorTest {
         new SonicAudioProcessor(/* keepActiveWithDefaultParameters= */ true);
     processor.configure(AUDIO_FORMAT_44100_HZ);
     assertThat(processor.isActive()).isTrue();
+  }
+
+  @Test
+  public void queueEndOfStream_calledTwice_onlyProducesOutputOnceUntilFlush() throws Exception {
+    sonicAudioProcessor.setPitch(0.3f);
+    sonicAudioProcessor.configure(AUDIO_FORMAT_44100_HZ);
+    sonicAudioProcessor.flush(StreamMetadata.DEFAULT);
+    ByteBuffer silentFrame = createByteBuffer(new short[] {0, 0});
+    sonicAudioProcessor.queueInput(silentFrame);
+    sonicAudioProcessor.queueEndOfStream();
+    assertThat(sonicAudioProcessor.getOutput().hasRemaining()).isTrue();
+    assertThat(sonicAudioProcessor.isEnded()).isTrue();
+
+    sonicAudioProcessor.queueEndOfStream();
+
+    assertThat(sonicAudioProcessor.getOutput().remaining()).isEqualTo(0);
+    assertThat(sonicAudioProcessor.isEnded()).isTrue();
+
+    sonicAudioProcessor.flush(StreamMetadata.DEFAULT);
+    assertThat(sonicAudioProcessor.isEnded()).isFalse();
+    silentFrame.rewind();
+    sonicAudioProcessor.queueInput(silentFrame);
+    sonicAudioProcessor.queueEndOfStream();
+    assertThat(sonicAudioProcessor.getOutput().hasRemaining()).isTrue();
+    assertThat(sonicAudioProcessor.isEnded()).isTrue();
   }
 
   @Test
