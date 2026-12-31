@@ -67,6 +67,7 @@ import androidx.media3.exoplayer.source.MediaSource;
 import androidx.media3.exoplayer.text.TextOutput;
 import androidx.media3.exoplayer.upstream.DefaultAllocator;
 import androidx.media3.exoplayer.video.VideoRendererEventListener;
+import androidx.media3.test.utils.FakeClock;
 import androidx.media3.test.utils.FakeSampleStream;
 import androidx.media3.test.utils.FakeSampleStream.FakeSampleStreamItem;
 import androidx.media3.test.utils.FakeTimeline;
@@ -422,7 +423,8 @@ public final class SequenceRenderersFactoryTest {
         getApplicationContext(),
         new PlaybackAudioGraphWrapper(
             new DefaultAudioMixer.Factory(),
-            new DefaultAudioSink.Builder(getApplicationContext()).build()),
+            new DefaultAudioSink.Builder(getApplicationContext()).build(),
+            new FakeClock(/* isAutoAdvancing= */ true)),
         new ExternallyLoadedImageDecoder.Factory(request ->
             immediateFuture(
                 Bitmap.createBitmap(/* width= */ 1, /* height= */ 1, Bitmap.Config.ARGB_8888))),

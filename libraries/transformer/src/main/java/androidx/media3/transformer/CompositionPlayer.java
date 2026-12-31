@@ -736,7 +736,8 @@ public final class CompositionPlayer extends SimpleBasePlayer {
     audioFocusManager =
         new AudioFocusManager(
             context, applicationHandler.getLooper(), /* playerControl= */ internalListener);
-    playbackAudioGraphWrapper = new PlaybackAudioGraphWrapper(audioMixerFactory, finalAudioSink);
+    playbackAudioGraphWrapper =
+        new PlaybackAudioGraphWrapper(audioMixerFactory, finalAudioSink, clock);
     hardwareBufferJniWrapper = builder.hardwareBufferJniWrapper;
     frameProcessorFactory = builder.frameProcessorFactory;
     useSurfaceViewFrameWriter =
@@ -1474,7 +1475,8 @@ public final class CompositionPlayer extends SimpleBasePlayer {
   private void prepareCompositionPlayerInternal(Composition composition) {
     if (compositionPlayerInternalPrepared) {
       // PlaybackAudioGraphWrapper needs to be recreated every time a new composition is set.
-      playbackAudioGraphWrapper = new PlaybackAudioGraphWrapper(audioMixerFactory, finalAudioSink);
+      playbackAudioGraphWrapper =
+          new PlaybackAudioGraphWrapper(audioMixerFactory, finalAudioSink, clock);
       checkNotNull(compositionPlayerInternal)
           .replacePlaybackAudioGraphWrapper(playbackAudioGraphWrapper);
     } else {

@@ -25,6 +25,7 @@ import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.audio.AudioProcessor;
 import androidx.media3.common.audio.AudioProcessor.AudioFormat;
+import androidx.media3.common.util.Clock;
 import androidx.media3.common.util.Util;
 import androidx.media3.exoplayer.audio.AudioSink;
 import com.google.common.base.Supplier;
@@ -65,10 +66,13 @@ import org.jspecify.annotations.Nullable;
    * @param mixerFactory The {@linkplain AudioMixer.Factory factory} used to {@linkplain
    *     AudioMixer.Factory#create() create} the underlying {@link AudioMixer}.
    * @param finalAudioSink The {@linkplain AudioSink sink} for processed output audio.
+   * @param clock The {@link Clock} to be used by the audio pipeline.
    */
-  public PlaybackAudioGraphWrapper(AudioMixer.Factory mixerFactory, AudioSink finalAudioSink) {
+  public PlaybackAudioGraphWrapper(
+      AudioMixer.Factory mixerFactory, AudioSink finalAudioSink, Clock clock) {
     this.finalAudioSink = finalAudioSink;
     this.mixerFactory = mixerFactory;
+    this.finalAudioSink.setClock(clock);
     outputAudioFormat = AudioFormat.NOT_SET;
     effects = ImmutableList.of();
     thread = Suppliers.memoize(Thread::currentThread);

@@ -96,7 +96,6 @@ import androidx.media3.common.audio.SpeedChangingAudioProcessor;
 import androidx.media3.common.audio.SpeedProvider;
 import androidx.media3.common.util.Clock;
 import androidx.media3.common.util.ConditionVariable;
-import androidx.media3.common.util.HandlerWrapper;
 import androidx.media3.common.util.Log;
 import androidx.media3.common.util.Size;
 import androidx.media3.common.video.AsyncFrame;
@@ -4301,6 +4300,28 @@ public class CompositionPlayerTest {
     assertThat(secondaryImageFrames).isGreaterThan(0);
   }
 
+  @Test
+  public void setClock_setsFinalAudioSinkClock() {
+    Clock customClock = new FakeClock(/* isAutoAdvancing= */ true);
+    AtomicReference<Clock> sinkClock = new AtomicReference<>();
+    ForwardingAudioSink sink =
+        new ForwardingAudioSink(new DefaultAudioSink.Builder(getApplicationContext()).build()) {
+          @Override
+          public void setClock(Clock clock) {
+            super.setClock(clock);
+            sinkClock.set(clock);
+          }
+        };
+
+    player =
+        new CompositionPlayer.Builder(getApplicationContext())
+            .setClock(customClock)
+            .setAudioSink(sink)
+            .build();
+
+    assertThat(sinkClock.get()).isSameInstanceAs(customClock);
+  }
+
   private static void assertPrimarySequenceFrames(
       CapturingFrameProcessor frameProcessor,
       ImmutableList<Integer> expectedItemFrameCounts,
@@ -4407,17 +4428,20 @@ public class CompositionPlayerTest {
         new Composition.Builder(
                 EditedMediaItemSequence.withAudioAndVideoFrom(
                     assetInfos.stream()
-                        .map(asset -> asset.getEditedMediaItem())
+                        .map(EditedMediaItemAssetInfo::getEditedMediaItem)
                         .collect(toImmutableList())))
             .build();
-    // Allow manually setting the audio position to control which frames are output from the
-    // release control.
+    // Control which frames are output from the release control by allowing AudioSink progress until
+    // a specific position. AudioSink position dictates player position.
     MaxPositionAudioSink customAudioSink =
         new MaxPositionAudioSink(new DefaultAudioSink.Builder(getApplicationContext()).build());
+
+    // Hold audio at position 0 until playback starts and VideoFrameReleaseControl sets
+    // initialPositionUs = 0. This prevents audio from advancing to playToPositionUs before the
+    // first frame is evaluated to avoid VideoFrameReleaseControl setting initialPositionUs =
+    // playToPositionUs.
     customAudioSink.maxPositionUs.set(0);
-    // Control the position of the clock to avoid deadlocks when the FakeClock increments time
-    // before frames are output.
-    ManualPositionClock clock = new ManualPositionClock(new FakeClock(/* isAutoAdvancing= */ true));
+
     // Force release every frame.
     AutomaticOutputFrameTimingEvaluator frameTimingEvaluator =
         new AutomaticOutputFrameTimingEvaluator();
@@ -4425,7 +4449,6 @@ public class CompositionPlayerTest {
     player =
         createTestHardwareBufferCompositionPlayerBuilder(frameProcessorFactory)
             .setAudioSink(customAudioSink)
-            .setClock(clock)
             .setFrameTimingEvaluator(frameTimingEvaluator)
             .build();
 
@@ -4448,9 +4471,14 @@ public class CompositionPlayerTest {
     advance(player).untilBackgroundThreadCondition(player::isPlaying);
     advance(player).untilPendingCommandsAreFullyHandled();
 
-    // Advance position to playToPositionUs.
+    // Wait for VideoFrameReleaseControl to evaluate a frame while started at position 0
+    // (setting initialPositionUs = 0) before allowing AudioSink to jump to playToPositionUs. Clear
+    // frameEvaluated because a frame might have been evaluated before during #prepare().
+    frameTimingEvaluator.frameEvaluated.set(false);
+    advance(player).untilBackgroundThreadCondition(frameTimingEvaluator.frameEvaluated::get);
+
+    // Allow progress until playToPositionUs.
     customAudioSink.maxPositionUs.set(playToPositionUs);
-    clock.advanceElapsedRealtime(playToPositionUs / 1000);
 
     advance(player)
         .untilBackgroundThreadCondition(() ->
@@ -4465,7 +4493,6 @@ public class CompositionPlayerTest {
 
     // Allow the player to play to the end.
     customAudioSink.maxPositionUs.set(C.TIME_UNSET);
-    clock.setManualMode(false);
     advance(player).untilPendingCommandsAreFullyHandled();
     advance(player)
         .untilBackgroundThreadCondition(() ->
@@ -4760,6 +4787,8 @@ public class CompositionPlayerTest {
 
   /** A {@link FrameTimingEvaluator} that always force releases frames. */
   private static final class AutomaticOutputFrameTimingEvaluator implements FrameTimingEvaluator {
+    private final AtomicBoolean frameEvaluated = new AtomicBoolean();
+
     @Override
     public boolean shouldForceReleaseFrame(long earlyUs, long elapsedSinceLastReleaseUs) {
       return true;
@@ -4767,6 +4796,7 @@ public class CompositionPlayerTest {
 
     @Override
     public boolean shouldDropFrame(long earlyUs, long elapsedRealtimeUs, boolean isLastFrame) {
+      frameEvaluated.set(true);
       return false;
     }
 
@@ -4778,117 +4808,6 @@ public class CompositionPlayerTest {
         boolean isLastFrame,
         boolean treatDroppedBuffersAsSkipped) {
       return false;
-    }
-  }
-
-  // TODO: b/545016809 - Consider moving this functionality into FakeClock.
-  /**
-   * A {@link Clock} implementation that allows manual control of the elapsed realtime, while
-   * delegating other clock operations to a {@link FakeClock}.
-   *
-   * <p>It can operate in either manual mode or auto-advancing mode.
-   *
-   * <ul>
-   *   <li>In manual mode, elapsed realtime only advances when explicitly requested via {@link
-   *       #advanceElapsedRealtime(long)}.
-   *   <li>In auto-advancing mode, elapsed realtime advances in sync with the underlying {@link
-   *       FakeClock}.
-   * </ul>
-   */
-  public static final class ManualPositionClock implements Clock {
-    private final FakeClock delegate;
-    private boolean isManualMode;
-    private long manualElapsedRealtimeMs;
-    private long delegateElapsedRealtimeAtSync;
-
-    /**
-     * Creates a new {@code ManualPositionClock} in manual mode.
-     *
-     * @param delegate The underlying {@link FakeClock} to delegate to.
-     */
-    public ManualPositionClock(FakeClock delegate) {
-      this(delegate, /* isManualMode= */ true);
-    }
-
-    /**
-     * Creates a new {@code ManualPositionClock}.
-     *
-     * @param delegate The underlying {@link FakeClock} to delegate to.
-     * @param isManualMode Whether the clock should start in manual mode.
-     */
-    public ManualPositionClock(FakeClock delegate, boolean isManualMode) {
-      this.delegate = delegate;
-      this.isManualMode = isManualMode;
-      this.manualElapsedRealtimeMs = delegate.elapsedRealtime();
-      this.delegateElapsedRealtimeAtSync = delegate.elapsedRealtime();
-    }
-
-    @Override
-    public synchronized long elapsedRealtime() {
-      if (isManualMode) {
-        return manualElapsedRealtimeMs;
-      }
-      return manualElapsedRealtimeMs + (delegate.elapsedRealtime() - delegateElapsedRealtimeAtSync);
-    }
-
-    @Override
-    public synchronized long nanoTime() {
-      return elapsedRealtime() * 1_000_000L;
-    }
-
-    @Override
-    public long uptimeMillis() {
-      return delegate.uptimeMillis();
-    }
-
-    @Override
-    public long currentTimeMillis() {
-      return delegate.currentTimeMillis();
-    }
-
-    @Override
-    public HandlerWrapper createHandler(Looper looper, Handler.@Nullable Callback callback) {
-      return delegate.createHandler(looper, callback);
-    }
-
-    @Override
-    public void onThreadBlocked() {
-      delegate.onThreadBlocked();
-    }
-
-    /**
-     * Advances the elapsed realtime by the specified duration.
-     *
-     * <p>This also advances the underlying {@link FakeClock} by the same duration.
-     *
-     * @param timeDiffMs The duration to advance by, in milliseconds.
-     */
-    public synchronized void advanceElapsedRealtime(long timeDiffMs) {
-      manualElapsedRealtimeMs += timeDiffMs;
-      delegate.advanceTime(timeDiffMs);
-    }
-
-    /**
-     * Sets whether the clock should operate in manual mode.
-     *
-     * <p>When switching from manual to auto-advancing mode, the current time of the delegate clock
-     * is recorded to sync future time advancement.
-     *
-     * <p>When switching from auto-advancing to manual mode, the manual elapsed realtime is updated
-     * to the current elapsed realtime.
-     *
-     * @param isManualMode Whether to enable manual mode.
-     */
-    public synchronized void setManualMode(boolean isManualMode) {
-      if (this.isManualMode == isManualMode) {
-        return;
-      }
-      if (!isManualMode) {
-        delegateElapsedRealtimeAtSync = delegate.elapsedRealtime();
-      } else {
-        manualElapsedRealtimeMs = elapsedRealtime();
-      }
-      this.isManualMode = isManualMode;
     }
   }
 }

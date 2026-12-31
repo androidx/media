@@ -33,6 +33,7 @@ import androidx.media3.exoplayer.audio.DefaultAudioSink;
 import androidx.media3.exoplayer.audio.ForwardingAudioSink;
 import androidx.media3.exoplayer.source.ConcatenatingMediaSource2;
 import androidx.media3.exoplayer.source.MediaSource.MediaPeriodId;
+import androidx.media3.test.utils.FakeClock;
 import androidx.media3.test.utils.FakeTimeline;
 import androidx.media3.transformer.AudioGraphInputAudioSink.Controller;
 import androidx.media3.transformer.CompositionPlayer.CompositionForwardingTimeline;
@@ -364,7 +365,10 @@ public class AudioGraphInputAudioSinkTest {
     AudioSink audibleFinalSink =
         new DefaultAudioSink.Builder(ApplicationProvider.getApplicationContext()).build();
     PlaybackAudioGraphWrapper audibleWrapper =
-        new PlaybackAudioGraphWrapper(new DefaultAudioMixer.Factory(), audibleFinalSink);
+        new PlaybackAudioGraphWrapper(
+            new DefaultAudioMixer.Factory(),
+            audibleFinalSink,
+            new FakeClock(/* isAutoAdvancing= */ true));
     AudioGraphInputAudioSink audibleInputSink = audibleWrapper.createInput(/* inputIndex= */ 0);
 
     AudioSink nonAudibleFinalSink =
@@ -375,7 +379,10 @@ public class AudioGraphInputAudioSinkTest {
           }
         };
     PlaybackAudioGraphWrapper nonAudibleWrapper =
-        new PlaybackAudioGraphWrapper(new DefaultAudioMixer.Factory(), nonAudibleFinalSink);
+        new PlaybackAudioGraphWrapper(
+            new DefaultAudioMixer.Factory(),
+            nonAudibleFinalSink,
+            new FakeClock(/* isAutoAdvancing= */ true));
     AudioGraphInputAudioSink nonAudibleInputSink =
         nonAudibleWrapper.createInput(/* inputIndex= */ 0);
 
