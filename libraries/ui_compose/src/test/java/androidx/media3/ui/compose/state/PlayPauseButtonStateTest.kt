@@ -75,6 +75,25 @@ class PlayPauseButtonStateTest {
   }
 
   @Test
+  fun playbackSuppressedAndResumed_playIconShowingOnlyWhileSuppressed() = runComposeUiTest {
+    val player = createReadyPlayerWithTwoItems()
+    lateinit var state: PlayPauseButtonState
+    setContent { state = rememberPlayPauseButtonState(player = player) }
+
+    runOnIdle { assertThat(state.showPlay).isFalse() }
+
+    player.setPlaybackSuppressionReason(
+      Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS
+    )
+
+    runOnIdle { assertThat(state.showPlay).isTrue() }
+
+    player.setPlaybackSuppressionReason(Player.PLAYBACK_SUPPRESSION_REASON_NONE)
+
+    runOnIdle { assertThat(state.showPlay).isFalse() }
+  }
+
+  @Test
   fun noMediaToPlay_buttonStateIsDisabled() {
     val player = FakePlayer()
     val state = PlayPauseButtonState(player)
@@ -421,6 +440,42 @@ class PlayPauseButtonStateTest {
 
     assertThat(state.showPlay).isTrue()
     assertThat(state.showBuffering).isFalse()
+  }
+
+  @Test
+  fun showBuffering_modeWhenPlayingAndSuppressed_togglesOnSuppressionChange() = runComposeUiTest {
+    val player =
+      FakePlayer(
+        playbackState = Player.STATE_BUFFERING,
+        playWhenReady = true,
+        playlist = listOf(MediaItemData.Builder("item").build()),
+      )
+    lateinit var state: PlayPauseButtonState
+    setContent {
+      state =
+        rememberPlayPauseButtonState(player = player, displayMode = SHOW_BUFFERING_WHEN_PLAYING)
+    }
+
+    runOnIdle {
+      assertThat(state.showPlay).isFalse()
+      assertThat(state.showBuffering).isTrue()
+    }
+
+    player.setPlaybackSuppressionReason(
+      Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS
+    )
+
+    runOnIdle {
+      assertThat(state.showPlay).isTrue()
+      assertThat(state.showBuffering).isFalse()
+    }
+
+    player.setPlaybackSuppressionReason(Player.PLAYBACK_SUPPRESSION_REASON_NONE)
+
+    runOnIdle {
+      assertThat(state.showPlay).isFalse()
+      assertThat(state.showBuffering).isTrue()
+    }
   }
 
   @Test
