@@ -1647,17 +1647,23 @@ public final class HlsPlaylistParser implements ParsingLoadable.Parser<HlsPlayli
     }
     String[] characteristics = Util.split(concatenatedCharacteristics, ",");
     @C.RoleFlags int roleFlags = 0;
-    if (Util.contains(characteristics, "public.accessibility.describes-video")) {
-      roleFlags |= C.ROLE_FLAG_DESCRIBES_VIDEO;
-    }
-    if (Util.contains(characteristics, "public.accessibility.transcribes-spoken-dialog")) {
-      roleFlags |= C.ROLE_FLAG_TRANSCRIBES_DIALOG;
-    }
-    if (Util.contains(characteristics, "public.accessibility.describes-music-and-sound")) {
-      roleFlags |= C.ROLE_FLAG_DESCRIBES_MUSIC_AND_SOUND;
-    }
-    if (Util.contains(characteristics, "public.easy-to-read")) {
-      roleFlags |= C.ROLE_FLAG_EASY_TO_READ;
+    for (String characteristic : characteristics) {
+      switch (characteristic.trim()) {
+        case "public.accessibility.describes-video":
+          roleFlags |= C.ROLE_FLAG_DESCRIBES_VIDEO;
+          break;
+        case "public.accessibility.transcribes-spoken-dialog":
+          roleFlags |= C.ROLE_FLAG_TRANSCRIBES_DIALOG;
+          break;
+        case "public.accessibility.describes-music-and-sound":
+          roleFlags |= C.ROLE_FLAG_DESCRIBES_MUSIC_AND_SOUND;
+          break;
+        case "public.easy-to-read":
+          roleFlags |= C.ROLE_FLAG_EASY_TO_READ;
+          break;
+        default:
+          break;
+      }
     }
     return roleFlags;
   }

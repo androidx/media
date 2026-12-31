@@ -1043,6 +1043,60 @@ public class HlsMultivariantPlaylistParserTest {
     assertThat(playlist.variants.get(1).format.selectionPriority).isEqualTo(4.5f);
   }
 
+  @Test
+  public void parseMultivariantPlaylist_characteristics_setsRoleFlags() throws IOException {
+    String playlistString =
+        "#EXTM3U\n"
+            + "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"Desc\",URI=\"aud.m3u8\","
+            + "CHARACTERISTICS=\"public.accessibility.describes-video\"\n"
+            + "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"sub\",NAME=\"Sdh\",URI=\"sdh.m3u8\","
+            + "CHARACTERISTICS=\"public.accessibility.transcribes-spoken-dialog,"
+            + "public.accessibility.describes-music-and-sound\"\n"
+            + "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"sub\",NAME=\"Easy\",URI=\"easy.m3u8\","
+            + "CHARACTERISTICS=\"public.easy-to-read,com.example.custom,"
+            + "public.accessibility.transcribes-spoken-dialog\"\n"
+            + "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"sub\",NAME=\"Empty\",URI=\"empty.m3u8\","
+            + "CHARACTERISTICS=\"\"\n"
+            + "#EXT-X-STREAM-INF:BANDWIDTH=1280000,AUDIO=\"aud\",SUBTITLES=\"sub\"\n"
+            + "http://example.com/low.m3u8\n";
+
+    HlsMultivariantPlaylist playlist = parseMultivariantPlaylist(PLAYLIST_URI, playlistString);
+
+    assertThat(playlist.audios.get(0).format.roleFlags).isEqualTo(C.ROLE_FLAG_DESCRIBES_VIDEO);
+    assertThat(playlist.subtitles.get(0).format.roleFlags)
+        .isEqualTo(C.ROLE_FLAG_TRANSCRIBES_DIALOG | C.ROLE_FLAG_DESCRIBES_MUSIC_AND_SOUND);
+    assertThat(playlist.subtitles.get(1).format.roleFlags)
+        .isEqualTo(C.ROLE_FLAG_EASY_TO_READ | C.ROLE_FLAG_TRANSCRIBES_DIALOG);
+    assertThat(playlist.subtitles.get(2).format.roleFlags).isEqualTo(0);
+  }
+
+  @Test
+  public void parseMultivariantPlaylist_characteristicsWithWhitespace_setsRoleFlags()
+      throws IOException {
+    String playlistString =
+        "#EXTM3U\n"
+            + "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"Desc\",URI=\"aud.m3u8\","
+            + "CHARACTERISTICS=\" public.accessibility.describes-video , "
+            + "com.example.custom \"\n"
+            + "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"sub\",NAME=\"Sdh\",URI=\"sdh.m3u8\","
+            + "CHARACTERISTICS=\"public.accessibility.transcribes-spoken-dialog, "
+            + "public.accessibility.describes-music-and-sound\"\n"
+            + "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"sub\",NAME=\"Tabs\",URI=\"tabs.m3u8\","
+            + "CHARACTERISTICS=\"\tpublic.easy-to-read\t\"\n"
+            + "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"sub\",NAME=\"Blank\",URI=\"blank.m3u8\","
+            + "CHARACTERISTICS=\"   \"\n"
+            + "#EXT-X-STREAM-INF:BANDWIDTH=1280000,AUDIO=\"aud\",SUBTITLES=\"sub\"\n"
+            + "http://example.com/low.m3u8\n";
+
+    HlsMultivariantPlaylist playlist = parseMultivariantPlaylist(PLAYLIST_URI, playlistString);
+
+    assertThat(playlist.audios.get(0).format.roleFlags).isEqualTo(C.ROLE_FLAG_DESCRIBES_VIDEO);
+    assertThat(playlist.subtitles.get(0).format.roleFlags)
+        .isEqualTo(C.ROLE_FLAG_TRANSCRIBES_DIALOG | C.ROLE_FLAG_DESCRIBES_MUSIC_AND_SOUND);
+    assertThat(playlist.subtitles.get(1).format.roleFlags).isEqualTo(C.ROLE_FLAG_EASY_TO_READ);
+    assertThat(playlist.subtitles.get(2).format.roleFlags).isEqualTo(0);
+  }
+
   private static Metadata createExtXStreamInfMetadata(HlsTrackMetadataEntry.VariantInfo... infos) {
     return new Metadata(
         new HlsTrackMetadataEntry(/* groupId= */ null, /* name= */ null, Arrays.asList(infos)));
