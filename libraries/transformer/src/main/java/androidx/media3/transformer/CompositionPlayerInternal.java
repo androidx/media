@@ -307,13 +307,9 @@ import org.jspecify.annotations.Nullable;
       switch (message.what) {
         case MSG_START_RENDERING:
           startRenderingInternal();
-          replayAllowed = false;
           break;
         case MSG_STOP_RENDERING:
           stopRenderingInternal();
-          // If seeked when paused, replay will still be allowed, but videoPacketReleaseControl
-          // ignores the replay.
-          replayAllowed = true;
           break;
         case MSG_SET_VOLUME:
           checkNotNull(playbackAudioGraphWrapper).setVolume(/* volume= */ (float) message.obj);
@@ -436,6 +432,7 @@ import org.jspecify.annotations.Nullable;
     } else {
       checkNotNull(videoPacketReleaseControl).onStarted();
     }
+    replayAllowed = false;
   }
 
   private void stopRenderingInternal() {
@@ -446,6 +443,9 @@ import org.jspecify.annotations.Nullable;
     } else {
       checkNotNull(videoPacketReleaseControl).onStopped();
     }
+    // If seeked when paused, replay will still be allowed, but videoPacketReleaseControl ignores
+    // the replay.
+    replayAllowed = true;
   }
 
   private void replacePlaybackAudioGraphWrapperInternal(
