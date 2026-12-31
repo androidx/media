@@ -184,66 +184,6 @@ public final class MediaItem {
       return this;
     }
 
-    /**
-     * @deprecated Use {@link #setClippingConfiguration(ClippingConfiguration)} and {@link
-     *     ClippingConfiguration.Builder#setStartPositionMs(long)} instead.
-     */
-    @CanIgnoreReturnValue
-    @UnstableApi
-    @Deprecated
-    public Builder setClipStartPositionMs(@IntRange(from = 0) long startPositionMs) {
-      clippingConfiguration.setStartPositionMs(startPositionMs);
-      return this;
-    }
-
-    /**
-     * @deprecated Use {@link #setClippingConfiguration(ClippingConfiguration)} and {@link
-     *     ClippingConfiguration.Builder#setEndPositionMs(long)} instead.
-     */
-    @CanIgnoreReturnValue
-    @UnstableApi
-    @Deprecated
-    public Builder setClipEndPositionMs(long endPositionMs) {
-      clippingConfiguration.setEndPositionMs(endPositionMs);
-      return this;
-    }
-
-    /**
-     * @deprecated Use {@link #setClippingConfiguration(ClippingConfiguration)} and {@link
-     *     ClippingConfiguration.Builder#setRelativeToLiveWindow(boolean)} instead.
-     */
-    @CanIgnoreReturnValue
-    @UnstableApi
-    @Deprecated
-    public Builder setClipRelativeToLiveWindow(boolean relativeToLiveWindow) {
-      clippingConfiguration.setRelativeToLiveWindow(relativeToLiveWindow);
-      return this;
-    }
-
-    /**
-     * @deprecated Use {@link #setClippingConfiguration(ClippingConfiguration)} and {@link
-     *     ClippingConfiguration.Builder#setRelativeToDefaultPosition(boolean)} instead.
-     */
-    @CanIgnoreReturnValue
-    @UnstableApi
-    @Deprecated
-    public Builder setClipRelativeToDefaultPosition(boolean relativeToDefaultPosition) {
-      clippingConfiguration.setRelativeToDefaultPosition(relativeToDefaultPosition);
-      return this;
-    }
-
-    /**
-     * @deprecated Use {@link #setClippingConfiguration(ClippingConfiguration)} and {@link
-     *     ClippingConfiguration.Builder#setStartsAtKeyFrame(boolean)} instead.
-     */
-    @CanIgnoreReturnValue
-    @UnstableApi
-    @Deprecated
-    public Builder setClipStartsAtKeyFrame(boolean startsAtKeyFrame) {
-      clippingConfiguration.setStartsAtKeyFrame(startsAtKeyFrame);
-      return this;
-    }
-
     /** Sets the optional DRM configuration. */
     // Using deprecated DrmConfiguration.Builder to support deprecated methods.
     @SuppressWarnings("deprecation")

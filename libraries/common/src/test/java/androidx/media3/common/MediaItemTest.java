@@ -578,69 +578,6 @@ public class MediaItemTest {
   }
 
   @Test
-  @SuppressWarnings("deprecation") // Testing deprecated setter.
-  public void builderSetStartPositionMs_setsStartPositionMs() {
-    MediaItem mediaItem =
-        new MediaItem.Builder().setUri(URI_STRING).setClipStartPositionMs(1000L).build();
-
-    assertThat(mediaItem.clippingConfiguration.startPositionMs).isEqualTo(1000L);
-  }
-
-  @Test
-  @SuppressWarnings({"deprecation", "Range"}) // Testing deprecated setter with invalid value.
-  public void builderSetStartPositionMs_negativeValue_throws() {
-    MediaItem.Builder builder = new MediaItem.Builder();
-
-    assertThrows(IllegalArgumentException.class, () -> builder.setClipStartPositionMs(-1));
-  }
-
-  @Test
-  @SuppressWarnings("deprecation") // Testing deprecated setter.
-  public void builderSetEndPositionMs_setsEndPositionMs() {
-    MediaItem mediaItem =
-        new MediaItem.Builder().setUri(URI_STRING).setClipEndPositionMs(1000L).build();
-
-    assertThat(mediaItem.clippingConfiguration.endPositionMs).isEqualTo(1000L);
-  }
-
-  @Test
-  @SuppressWarnings("deprecation") // Testing deprecated setter.
-  public void builderSetEndPositionMs_timeEndOfSource_setsEndPositionMs() {
-    MediaItem mediaItem =
-        new MediaItem.Builder()
-            .setUri(URI_STRING)
-            .setClipEndPositionMs(1000)
-            .setClipEndPositionMs(C.TIME_END_OF_SOURCE)
-            .build();
-
-    assertThat(mediaItem.clippingConfiguration.endPositionMs).isEqualTo(C.TIME_END_OF_SOURCE);
-  }
-
-  @Test
-  @SuppressWarnings("deprecation") // Testing deprecated setter.
-  public void builderSetEndPositionMs_negativeValue_throws() {
-    MediaItem.Builder builder = new MediaItem.Builder();
-
-    assertThrows(IllegalArgumentException.class, () -> builder.setClipEndPositionMs(-1));
-  }
-
-  @Test
-  @SuppressWarnings("deprecation") // Testing deprecated setter.
-  public void builderSetClippingFlags_setsClippingFlags() {
-    MediaItem mediaItem =
-        new MediaItem.Builder()
-            .setUri(URI_STRING)
-            .setClipRelativeToDefaultPosition(true)
-            .setClipRelativeToLiveWindow(true)
-            .setClipStartsAtKeyFrame(true)
-            .build();
-
-    assertThat(mediaItem.clippingConfiguration.relativeToDefaultPosition).isTrue();
-    assertThat(mediaItem.clippingConfiguration.relativeToLiveWindow).isTrue();
-    assertThat(mediaItem.clippingConfiguration.startsAtKeyFrame).isTrue();
-  }
-
-  @Test
   public void builderSetAdsConfiguration_justUri() {
     Uri adTagUri = Uri.parse(URI_STRING + "/ad");
 
@@ -904,11 +841,6 @@ public class MediaItemTest {
     MediaItem mediaItem =
         new MediaItem.Builder()
             .setAdTagUri(URI_STRING)
-            .setClipEndPositionMs(1000)
-            .setClipRelativeToDefaultPosition(true)
-            .setClipRelativeToLiveWindow(true)
-            .setClipStartPositionMs(100)
-            .setClipStartsAtKeyFrame(true)
             .setCustomCacheKey("key")
             .setDrmUuid(C.WIDEVINE_UUID)
             .setDrmLicenseUri(URI_STRING + "/license")
