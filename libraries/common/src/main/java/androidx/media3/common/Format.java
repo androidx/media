@@ -954,8 +954,8 @@ public final class Format {
   @UnstableApi public static final int CUE_REPLACEMENT_BEHAVIOR_REPLACE = 2;
 
   /**
-   * Merge cues with explicit durations. A cue with no duration ends at the next sample's start, or
-   * at the end of playback if there is no next sample.
+   * Merge cues with explicit durations. Cues with no duration sharing a start time end together at
+   * the next strictly later sample start, or at the end of playback.
    */
   @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
   public static final int CUE_REPLACEMENT_BEHAVIOR_MERGE_WITH_IMPLICIT_END = 3;

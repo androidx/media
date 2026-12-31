@@ -47,7 +47,7 @@ public class CuesWithTiming {
    *
    * <p>{@link C#TIME_UNSET} is not permitted for {@link Format#CUE_REPLACEMENT_BEHAVIOR_MERGE}.
    * With {@link Format#CUE_REPLACEMENT_BEHAVIOR_MERGE_WITH_IMPLICIT_END}, an unset duration means
-   * the cues end when the next sample starts.
+   * the cues end at the next strictly later sample start.
    */
   public final long durationUs;
 

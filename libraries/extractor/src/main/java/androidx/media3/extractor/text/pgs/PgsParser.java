@@ -101,13 +101,15 @@ public final class PgsParser implements SubtitleParser {
         buffer.reset(inflatedBuffer.getData(), inflatedBuffer.limit());
       }
     }
-    cueBuilder.reset();
     ArrayList<Cue> cues = new ArrayList<>();
-    while (buffer.bytesLeft() >= 3) {
-      readNextSection(buffer, cueBuilder, cues);
+    try {
+      while (buffer.bytesLeft() >= 3) {
+        readNextSection(buffer, cueBuilder, cues);
+      }
+    } finally {
+      buffer.reset(Util.EMPTY_BYTE_ARRAY);
+      cueBuilder.finishDisplaySet();
     }
-    buffer.reset(Util.EMPTY_BYTE_ARRAY);
-    cueBuilder.reset();
     output.accept(
         new CuesWithTiming(cues, /* startTimeUs= */ C.TIME_UNSET, /* durationUs= */ C.TIME_UNSET));
   }
@@ -136,7 +138,10 @@ public final class PgsParser implements SubtitleParser {
         break;
       case SECTION_TYPE_END:
         cueBuilder.addCues(cues);
-        cueBuilder.reset();
+        if (nextSectionPosition < buffer.limit()) {
+          // Another display set may follow in this sample.
+          cueBuilder.finishDisplaySet();
+        }
         break;
       default:
         break;
@@ -147,18 +152,24 @@ public final class PgsParser implements SubtitleParser {
 
   private static final class CueBuilder {
 
+    // PGS resources may be referenced again within the same epoch. Keep only encoded pixels
+    // between display sets and bound how much data a stream can retain.
+    private static final int MAX_OBJECTS = 64;
+    private static final int MAX_PALETTES = 8;
+    private static final int MAX_RETAINED_BYTES = 16 * 1024 * 1024;
+
     private final List<CompositionObject> compositionObjects;
     private final SparseArray<BitmapObject> bitmapObjects;
-    private final int[] colors;
+    private final SparseArray<int[]> palettes;
 
-    private boolean colorsSet;
+    private int paletteId;
     private int planeWidth;
     private int planeHeight;
 
     public CueBuilder() {
       compositionObjects = new ArrayList<>();
       bitmapObjects = new SparseArray<>();
-      colors = new int[256];
+      palettes = new SparseArray<>();
     }
 
     private void parsePaletteSection(ParsableByteArray buffer, int sectionLength) {
@@ -166,9 +177,17 @@ public final class PgsParser implements SubtitleParser {
         // Section must be two bytes then a whole number of (index, Y, Cr, Cb, alpha) entries.
         return;
       }
-      buffer.skipBytes(2);
-
-      Arrays.fill(colors, 0);
+      int id = buffer.readUnsignedByte();
+      buffer.skipBytes(1); // Palette version.
+      int[] colors = palettes.get(id);
+      if (colors == null) {
+        if (palettes.size() >= MAX_PALETTES) {
+          return;
+        }
+        colors = new int[256];
+        palettes.put(id, colors);
+      }
+      // Palette updates may change just a subset of the entries.
       int entryCount = sectionLength / 5;
       for (int i = 0; i < entryCount; i++) {
         int index = buffer.readUnsignedByte();
@@ -185,7 +204,6 @@ public final class PgsParser implements SubtitleParser {
                 | (Util.constrainValue(g, 0, 255) << 8)
                 | Util.constrainValue(b, 0, 255);
       }
-      colorsSet = true;
     }
 
     private void parseBitmapSection(ParsableByteArray buffer, int sectionLength) {
@@ -207,6 +225,9 @@ public final class PgsParser implements SubtitleParser {
         }
         int width = buffer.readUnsignedShort();
         int height = buffer.readUnsignedShort();
+        if (bitmapObjects.size() >= MAX_OBJECTS && bitmapObjects.get(objectId) == null) {
+          return;
+        }
         bitmapObjects.put(objectId, new BitmapObject(width, height, totalLength - 4));
         sectionLength -= 7;
       }
@@ -224,7 +245,14 @@ public final class PgsParser implements SubtitleParser {
       }
       planeWidth = buffer.readUnsignedShort();
       planeHeight = buffer.readUnsignedShort();
-      buffer.skipBytes(6); // Frame rate, composition number and state, palette update flag and id.
+      buffer.skipBytes(3); // Frame rate and composition number.
+      int compositionState = buffer.readUnsignedByte() >> 6;
+      if (compositionState != 0) {
+        // Only normal compositions can refer to resources from preceding display sets.
+        clearResources();
+      }
+      buffer.skipBytes(1); // Palette update flag.
+      paletteId = buffer.readUnsignedByte();
       int objectCount = buffer.readUnsignedByte();
       sectionLength -= 11;
       for (int i = 0; i < objectCount; i++) {
@@ -249,7 +277,8 @@ public final class PgsParser implements SubtitleParser {
     }
 
     public void addCues(List<Cue> cues) {
-      if (planeWidth == 0 || planeHeight == 0 || !colorsSet) {
+      int[] colors = palettes.get(paletteId);
+      if (planeWidth == 0 || planeHeight == 0 || colors == null) {
         return;
       }
       // Bitmap sections may arrive in a different order from the composition objects.
@@ -277,11 +306,31 @@ public final class PgsParser implements SubtitleParser {
     }
 
     public void reset() {
+      clearResources();
+      finishDisplaySet();
+    }
+
+    private void clearResources() {
+      bitmapObjects.clear();
+      palettes.clear();
+    }
+
+    private void finishDisplaySet() {
       planeWidth = 0;
       planeHeight = 0;
       compositionObjects.clear();
-      bitmapObjects.clear();
-      colorsSet = false;
+      int remainingBytes = MAX_RETAINED_BYTES;
+      for (int i = bitmapObjects.size() - 1; i >= 0; i--) {
+        BitmapObject object = bitmapObjects.valueAt(i);
+        // A later composition may select a different palette for the same encoded pixels.
+        object.bitmap = null;
+        int bytes = object.bitmapData.capacity();
+        if (object.bitmapData.limit() != object.dataLength || bytes > remainingBytes) {
+          bitmapObjects.removeAt(i);
+        } else {
+          remainingBytes -= bytes;
+        }
+      }
     }
   }
 
@@ -302,7 +351,7 @@ public final class PgsParser implements SubtitleParser {
     private final int bitmapHeight;
     private final int dataLength;
     private final ParsableByteArray bitmapData;
-    private @MonotonicNonNull Bitmap bitmap;
+    private @Nullable Bitmap bitmap;
 
     public BitmapObject(int width, int height, int dataLength) {
       bitmapWidth = width;
@@ -333,6 +382,7 @@ public final class PgsParser implements SubtitleParser {
           || bitmapData.limit() != dataLength) {
         return null;
       }
+      bitmapData.setPosition(0);
       int[] argbBitmapData = new int[bitmapWidth * bitmapHeight];
       int argbBitmapDataIndex = 0;
       while (argbBitmapDataIndex < argbBitmapData.length) {

@@ -102,6 +102,12 @@ public final class PgsParserTest {
         0x00
       };
 
+  private static final String normalComposition =
+      "1600130010000810000100000001" + "0000000000020001"; // Object 0, palette 0 at (2, 1).
+  private static final String whitePalette = "140007000001FF8080FF";
+  private static final String onePixelObject = "15000E000000C000000700010001010000";
+  private static final String end = "800000";
+
   @Rule public final Media3FlagsRule flagsRule = new Media3FlagsRule(this);
 
   @Test
@@ -250,6 +256,68 @@ public final class PgsParserTest {
     assertThat(secondCue.line).isEqualTo(0.25f);
     assertThat(secondCue.size).isEqualTo(0.125f);
     assertThat(secondCue.bitmapHeight).isEqualTo(0.25f);
+  }
+
+  @Test
+  public void parse_paletteChanges_recolorsCachedPixelsByPaletteId() {
+    PgsParser parser = new PgsParser();
+    List<Cue> original = parseHex(parser, normalComposition + whitePalette + onePixelObject + end);
+    List<Cue> black =
+        parseHex(
+            parser,
+            "1600130010000810000200000101"
+                + "0000000000040002" // Select palette 1, move object 0.
+                + "140007010001008080FF"
+                + end);
+    List<Cue> white = parseHex(parser, normalComposition + end);
+    List<Cue> updated = parseHex(parser, normalComposition + "140007000101008080FF" + end);
+
+    assertThat(Iterables.getOnlyElement(original).bitmap.getPixel(0, 0)).isEqualTo(0xFFFFFFFF);
+    assertThat(Iterables.getOnlyElement(black).bitmap.getPixel(0, 0)).isEqualTo(0xFF000000);
+    assertThat(Iterables.getOnlyElement(black).position).isEqualTo(0.25f);
+    assertThat(Iterables.getOnlyElement(white).bitmap.getPixel(0, 0)).isEqualTo(0xFFFFFFFF);
+    assertThat(Iterables.getOnlyElement(updated).bitmap.getPixel(0, 0)).isEqualTo(0xFF000000);
+  }
+
+  @Test
+  public void parse_clearHidesObjects_resetDiscardsResources() {
+    PgsParser parser = new PgsParser();
+    parseHex(parser, normalComposition + whitePalette + onePixelObject + end);
+
+    assertThat(parseHex(parser, "16000B0010000810000200000000" + end)).isEmpty();
+    assertThat(parseHex(parser, normalComposition + end)).hasSize(1);
+    parser.reset();
+    assertThat(parseHex(parser, normalComposition + whitePalette + end)).isEmpty();
+    parser.reset();
+    assertThat(parseHex(parser, normalComposition + onePixelObject + end)).isEmpty();
+  }
+
+  @Test
+  public void parse_newCompositionState_discardsObjectsAndPalettes(
+      @TestParameter({"40", "80", "C0"}) String state) {
+    PgsParser parser = new PgsParser();
+    String boundary = "16001300100008100002" + state + "0000010000000000020001";
+    parseHex(parser, normalComposition + whitePalette + onePixelObject + end);
+
+    assertThat(parseHex(parser, boundary + whitePalette + end)).isEmpty();
+    assertThat(parseHex(parser, boundary + onePixelObject + end)).isEmpty();
+  }
+
+  @Test
+  public void parse_incompleteReplacement_doesNotRevivePreviousBitmap() {
+    PgsParser parser = new PgsParser();
+    parseHex(parser, normalComposition + whitePalette + onePixelObject + end);
+
+    assertThat(parseHex(parser, normalComposition + "15000C000001800000070001000101" + end))
+        .isEmpty();
+    assertThat(parseHex(parser, normalComposition + end)).isEmpty();
+    assertThat(parseHex(parser, normalComposition + onePixelObject + end)).hasSize(1);
+  }
+
+  private static List<Cue> parseHex(PgsParser parser, String hex) {
+    List<CuesWithTiming> output = new ArrayList<>();
+    parser.parse(Util.getBytesFromHexString(hex), OutputOptions.allCues(), output::add);
+    return Iterables.getOnlyElement(output).cues;
   }
 
   private static byte[] deflate(byte[] input) throws Exception {

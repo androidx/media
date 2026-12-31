@@ -152,6 +152,29 @@ public final class MergingCuesResolverTest {
   }
 
   @Test
+  public void implicitEnds_sameStartTime_endTogetherAtNextDistinctTimestamp() {
+    MergingCuesResolver resolver = new MergingCuesResolver(/* allowImplicitEnds= */ true);
+    resolver.addCues(new CuesWithTiming(FIRST_CUES, 100, C.TIME_UNSET), 0);
+    resolver.addCues(new CuesWithTiming(ImmutableList.of(), 400, C.TIME_UNSET), 0);
+    resolver.addCues(new CuesWithTiming(THIRD_CUES, 100, C.TIME_UNSET), 0);
+
+    assertCueTextBetween(resolver, 100, 400, "first cue", "third cue");
+    resolver.discardCuesBeforeTimeUs(400);
+    assertCuesEndAt(resolver, 400);
+  }
+
+  @Test
+  public void implicitEnds_expiredSampleEndsUntimedCuesSharingStartWithTimedCues() {
+    MergingCuesResolver resolver = new MergingCuesResolver(/* allowImplicitEnds= */ true);
+    resolver.addCues(new CuesWithTiming(FIRST_CUES, 100, C.TIME_UNSET), 0);
+    resolver.addCues(new CuesWithTiming(THIRD_CUES, 100, 600), 0);
+
+    assertThat(resolver.addCues(new CuesWithTiming(SECOND_CUES, 100, 100), 500)).isFalse();
+    assertThat(resolver.addCues(new CuesWithTiming(SECOND_CUES, 300, 100), 500)).isTrue();
+    assertThat(resolver.getCuesAtTimeUs(500)).isEqualTo(THIRD_CUES);
+  }
+
+  @Test
   public void implicitEnds_mixedDurations_onlyReplaceUntimedSamples() {
     MergingCuesResolver resolver = new MergingCuesResolver(/* allowImplicitEnds= */ true);
     resolver.addCues(new CuesWithTiming(FIRST_CUES, 100, 500), 0);

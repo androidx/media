@@ -43,6 +43,36 @@ public final class PgsOverlapPlaybackTest {
 
   @Test
   public void play_overlappingPgsBlocks_expiresEachBitmapIndependently() throws Exception {
+    List<CueGroup> groups = play("sample_with_overlapping_pgs.mkv");
+
+    // The top bitmap lasts 100-900 ms. The bottom one lasts 300-600 ms, with BlockDuration
+    // preceding Block. The final pair of SimpleBlocks show and clear an untimed bitmap.
+    assertThat(groups).hasSize(6);
+    assertGroup(groups.get(0), 100_000, 0.1f);
+    assertGroup(groups.get(1), 300_000, 0.1f, 0.75f);
+    assertGroup(groups.get(2), 600_000, 0.1f);
+    assertGroup(groups.get(3), 900_000);
+    assertGroup(groups.get(4), 1_000_000, 0.75f);
+    assertGroup(groups.get(5), 1_200_000);
+  }
+
+  @Test
+  public void play_untimedPgs_reusesReferencedObjectsAndGroupsEqualTimestamps() throws Exception {
+    List<CueGroup> groups = play("sample_with_untimed_pgs.mkv");
+
+    // At 300 ms only the bottom bitmap is sent. At 600 and 800 ms neither is sent.
+    // Two independent display sets start at 1000 ms.
+    assertThat(groups).hasSize(7);
+    assertGroup(groups.get(0), 100_000, 0.1f);
+    assertGroup(groups.get(1), 300_000, 0.1f, 0.75f);
+    assertGroup(groups.get(2), 600_000, 0.1f);
+    assertGroup(groups.get(3), 800_000, 0.75f);
+    assertGroup(groups.get(4), 900_000);
+    assertGroup(groups.get(5), 1_000_000, 0.1f, 0.75f);
+    assertGroup(groups.get(6), 1_200_000);
+  }
+
+  private static List<CueGroup> play(String fileName) throws Exception {
     Context applicationContext = ApplicationProvider.getApplicationContext();
     FakeClock clock = new FakeClock(/* isAutoAdvancing= */ true);
     CapturingRenderersFactory capturingRenderersFactory =
@@ -65,7 +95,7 @@ public final class PgsOverlapPlaybackTest {
         });
 
     try {
-      player.setMediaItem(MediaItem.fromUri("asset:///media/mkv/sample_with_overlapping_pgs.mkv"));
+      player.setMediaItem(MediaItem.fromUri("asset:///media/mkv/" + fileName));
       player.prepare();
       advance(player).untilState(Player.STATE_READY);
       player.play();
@@ -74,15 +104,7 @@ public final class PgsOverlapPlaybackTest {
       player.release();
     }
 
-    // The top bitmap lasts 100-900 ms. The bottom one lasts 300-600 ms, with BlockDuration
-    // preceding Block. The final pair of SimpleBlocks show and clear an untimed bitmap.
-    assertThat(groups).hasSize(6);
-    assertGroup(groups.get(0), 100_000, 0.1f);
-    assertGroup(groups.get(1), 300_000, 0.1f, 0.75f);
-    assertGroup(groups.get(2), 600_000, 0.1f);
-    assertGroup(groups.get(3), 900_000);
-    assertGroup(groups.get(4), 1_000_000, 0.75f);
-    assertGroup(groups.get(5), 1_200_000);
+    return groups;
   }
 
   private static void assertGroup(CueGroup group, long timeUs, float... lines) {
