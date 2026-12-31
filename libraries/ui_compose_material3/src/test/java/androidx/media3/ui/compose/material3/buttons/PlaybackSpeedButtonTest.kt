@@ -162,11 +162,10 @@ class PlaybackSpeedButtonTest {
       PlaybackSpeedToggleButton(
         player,
         Modifier.testTag("toggle"),
-        speedSelection = speeds,
+        speedSelection = listOf(3.0f),
         onClick = {
           customOnClickCalled = true
-          val nextSpeed = speeds.firstOrNull { it > playbackSpeed } ?: speeds.first()
-          updatePlaybackSpeed(nextSpeed)
+          cyclePlaybackSpeed(speeds)
         },
       )
     }

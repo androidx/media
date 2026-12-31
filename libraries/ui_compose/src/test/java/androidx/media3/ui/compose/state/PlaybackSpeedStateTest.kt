@@ -150,6 +150,76 @@ class PlaybackSpeedStateTest {
   }
 
   @Test
+  fun cyclePlaybackSpeed_inSelection_cyclesAndWrapsAround() {
+    val player = FakePlayer()
+    player.playbackParameters = PlaybackParameters(1.0f, 0.8f)
+    val state = PlaybackSpeedState(player)
+    val speeds = listOf(0.5f, 1.0f, 2.0f)
+
+    state.cyclePlaybackSpeed(speeds)
+    assertThat(player.playbackParameters).isEqualTo(PlaybackParameters(2.0f, 0.8f))
+
+    state.cyclePlaybackSpeed(speeds)
+    assertThat(player.playbackParameters).isEqualTo(PlaybackParameters(0.5f, 0.8f))
+
+    state.cyclePlaybackSpeed(speeds)
+    assertThat(player.playbackParameters).isEqualTo(PlaybackParameters(1.0f, 0.8f))
+  }
+
+  @Test
+  fun cyclePlaybackSpeed_notInSelection_selectsNextGreater() {
+    val player = FakePlayer()
+    player.setPlaybackSpeed(1.1f)
+    val state = PlaybackSpeedState(player)
+
+    state.cyclePlaybackSpeed(listOf(0.5f, 1.0f, 1.5f, 2.0f))
+
+    assertThat(player.playbackParameters.speed).isEqualTo(1.5f)
+  }
+
+  @Test
+  fun cyclePlaybackSpeed_greaterThanAll_wrapsToFirst() {
+    val player = FakePlayer()
+    player.setPlaybackSpeed(3.0f)
+    val state = PlaybackSpeedState(player)
+
+    state.cyclePlaybackSpeed(listOf(0.5f, 1.0f, 2.0f))
+
+    assertThat(player.playbackParameters.speed).isEqualTo(0.5f)
+  }
+
+  @Test
+  fun cyclePlaybackSpeed_emptySelection_isNoOp() {
+    val player = FakePlayer()
+    player.setPlaybackSpeed(1.25f)
+    val state = PlaybackSpeedState(player)
+
+    state.cyclePlaybackSpeed(emptyList())
+
+    assertThat(player.playbackParameters.speed).isEqualTo(1.25f)
+  }
+
+  @Test
+  fun cyclePlaybackSpeed_commandNotAvailable_isNoOp() {
+    val player = FakePlayer(throwWhenCommandUnavailable = true)
+    val state = PlaybackSpeedState(player)
+    player.removeCommands(Player.COMMAND_SET_SPEED_AND_PITCH)
+
+    state.cyclePlaybackSpeed(listOf(0.5f, 1.0f, 2.0f))
+
+    assertThat(player.playbackParameters.speed).isEqualTo(1.0f)
+  }
+
+  @Test
+  fun cyclePlaybackSpeed_nullPlayer_isNoOp() {
+    val state = PlaybackSpeedState(player = null)
+
+    state.cyclePlaybackSpeed(listOf(0.5f, 1.0f, 2.0f))
+
+    assertThat(state.isEnabled).isFalse()
+  }
+
+  @Test
   fun playerIncreasesPlaybackSpeedBeforeEventListenerRegisters_observeGetsTheLatestValues_uiIconInSync() =
     runComposeUiTest {
       val player = FakePlayer()

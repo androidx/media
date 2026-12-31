@@ -94,6 +94,32 @@ class PlaybackSpeedState(private val player: Player?) {
   }
 
   /**
+   * Cycles to the next playback speed in [speedSelection].
+   *
+   * Selects the first speed in [speedSelection] strictly greater than the [Player]'s current
+   * playback speed, or wraps around to the first speed in [speedSelection] if none is greater.
+   *
+   * This method does nothing if [speedSelection] is empty or [Player.COMMAND_SET_SPEED_AND_PITCH]
+   * is not available.
+   *
+   * @param speedSelection The positive speeds (`> 0f`) to cycle through, in ascending order.
+   * @see [updatePlaybackSpeed]
+   * @see [Player.COMMAND_SET_SPEED_AND_PITCH]
+   */
+  fun cyclePlaybackSpeed(speedSelection: List<Float>) {
+    val currentPlayer = player ?: return
+    if (
+      !currentPlayer.isCommandAvailable(Player.COMMAND_SET_SPEED_AND_PITCH) ||
+        speedSelection.isEmpty()
+    ) {
+      return
+    }
+    val currentSpeed = currentPlayer.playbackParameters.speed
+    val nextSpeed = speedSelection.firstOrNull { it > currentSpeed } ?: speedSelection.first()
+    currentPlayer.playbackParameters = currentPlayer.playbackParameters.withSpeed(nextSpeed)
+  }
+
+  /**
    * Starts a temporary speed override, i.e. fast-forward or slow motion.
    *
    * If there isn't an ongoing override, remembers the current speed to restore later.

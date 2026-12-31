@@ -51,7 +51,9 @@ import androidx.media3.ui.compose.state.PlaybackSpeedState
  *
  * @param player The [Player] to control.
  * @param modifier The [Modifier] to be applied to the button.
- * @param speedSelection The sequence of speeds to cycle through when the button is clicked.
+ * @param speedSelection The positive speeds (`> 0f`) to cycle through when the button is clicked,
+ *   in ascending order. Used by the default [onClick] handler; ignored if a custom [onClick] is
+ *   provided.
  * @param shape Defines the shape of this button's container, border (when [border] is not null),
  *   and shadow (when using [elevation]). See [ButtonDefaults.textShape].
  * @param colors [ButtonColors] that will be used to resolve the colors for this button in different
@@ -68,11 +70,11 @@ import androidx.media3.ui.compose.state.PlaybackSpeedState
  * @param onClick The action to be performed when the button is clicked. This lambda has
  *   [PlaybackSpeedState] as its receiver, providing access to the button's current state (e.g.,
  *   [PlaybackSpeedState.playbackSpeed] and [PlaybackSpeedState.updatePlaybackSpeed]). The default
- *   behavior selects the next speed from [speedSelection] as described above and applies it with
- *   [PlaybackSpeedState.updatePlaybackSpeed]. Consumers can customize this behavior:
+ *   behavior calls [PlaybackSpeedState.cyclePlaybackSpeed] with [speedSelection]. Consumers can
+ *   customize this behavior:
  * * To apply a different speed, call `this.updatePlaybackSpeed(speed)` with the desired value.
- * * To add custom logic, such as logging, run it in the lambda alongside the call to
- *   `this.updatePlaybackSpeed(speed)`.
+ * * To add custom logic, such as logging, while keeping the cycling behavior, run it in the lambda
+ *   alongside a call to `this.cyclePlaybackSpeed(speedSelection)`.
  *
  * @param content A composable lambda with [PlaybackSpeedState] as its receiver, allowing the
  *   content of the button to be customized.
@@ -89,10 +91,7 @@ fun PlaybackSpeedToggleButton(
   border: BorderStroke? = null,
   contentPadding: PaddingValues = ButtonDefaults.TextButtonContentPadding,
   interactionSource: MutableInteractionSource? = null,
-  onClick: PlaybackSpeedState.() -> Unit = {
-    val nextSpeed = speedSelection.firstOrNull { it > playbackSpeed } ?: speedSelection.first()
-    updatePlaybackSpeed(nextSpeed)
-  },
+  onClick: PlaybackSpeedState.() -> Unit = { cyclePlaybackSpeed(speedSelection) },
   content: @Composable PlaybackSpeedState.() -> Unit = {
     Text(text = stringResource(R.string.playback_speed_format, playbackSpeed))
   },
