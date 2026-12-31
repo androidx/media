@@ -120,10 +120,9 @@ public final class CronetDataSourceTest {
   public void setUp() {
     executorService = Executors.newSingleThreadExecutor();
     dataSourceUnderTest =
-        (CronetDataSource)
-            createCronetDataSourceFactory()
-                .setTransferListener(mockTransferListener)
-                .createDataSource();
+        createCronetDataSourceFactory()
+            .setTransferListener(mockTransferListener)
+            .createDataSource();
     when(mockCronetEngine.newUrlRequestBuilder(
             anyString(), any(UrlRequest.Callback.class), any(Executor.class)))
         .thenReturn(mockUrlRequestBuilder);
@@ -449,8 +448,7 @@ public final class CronetDataSourceTest {
   @Test
   public void open_invalidResponseCodeWithBodyOverLimitAndLargeReadBuffer_truncatesToLimit() {
     dataSourceUnderTest =
-        (CronetDataSource)
-            createCronetDataSourceFactory().setReadBufferSize(128 * 1024).createDataSource();
+        createCronetDataSourceFactory().setReadBufferSize(128 * 1024).createDataSource();
     dataSourceUnderTest.addTransferListener(mockTransferListener);
     mockResponseStartSuccess();
     mockReadSuccess(/* position= */ 0, /* length= */ 65 * 1024);
@@ -492,13 +490,12 @@ public final class CronetDataSourceTest {
   public void requestOpenValidatesContentTypePredicate() throws Exception {
     ArrayList<String> testedContentTypes = new ArrayList<>();
     dataSourceUnderTest =
-        (CronetDataSource)
-            createCronetDataSourceFactory()
-                .setContentTypePredicate((String input) -> {
-                  testedContentTypes.add(input);
-                  return false;
-                })
-                .createDataSource();
+        createCronetDataSourceFactory()
+            .setContentTypePredicate((String input) -> {
+              testedContentTypes.add(input);
+              return false;
+            })
+            .createDataSource();
     mockResponseStartSuccess();
 
     try {
@@ -1234,13 +1231,12 @@ public final class CronetDataSourceTest {
       testRedirectParseAndAttachCookie_dataSourceHandlesSetCookie_andPreservesOriginalRequestHeaders()
           throws HttpDataSourceException {
     dataSourceUnderTest =
-        (CronetDataSource)
-            new CronetDataSource.Factory(mockCronetEngine, executorService)
-                .setConnectionTimeoutMs(TEST_CONNECT_TIMEOUT_MS)
-                .setReadTimeoutMs(TEST_READ_TIMEOUT_MS)
-                .setResetTimeoutOnRedirects(true)
-                .setHandleSetCookieRequests(true)
-                .createDataSource();
+        new CronetDataSource.Factory(mockCronetEngine, executorService)
+            .setConnectionTimeoutMs(TEST_CONNECT_TIMEOUT_MS)
+            .setReadTimeoutMs(TEST_READ_TIMEOUT_MS)
+            .setResetTimeoutOnRedirects(true)
+            .setHandleSetCookieRequests(true)
+            .createDataSource();
     dataSourceUnderTest.addTransferListener(mockTransferListener);
     dataSourceUnderTest.setRequestProperty("Content-Type", TEST_CONTENT_TYPE);
 
@@ -1262,13 +1258,12 @@ public final class CronetDataSourceTest {
           throws HttpDataSourceException {
     testDataSpec = new DataSpec(Uri.parse(TEST_URL), 1000, 5000);
     dataSourceUnderTest =
-        (CronetDataSource)
-            new CronetDataSource.Factory(mockCronetEngine, executorService)
-                .setConnectionTimeoutMs(TEST_CONNECT_TIMEOUT_MS)
-                .setReadTimeoutMs(TEST_READ_TIMEOUT_MS)
-                .setResetTimeoutOnRedirects(true)
-                .setHandleSetCookieRequests(true)
-                .createDataSource();
+        new CronetDataSource.Factory(mockCronetEngine, executorService)
+            .setConnectionTimeoutMs(TEST_CONNECT_TIMEOUT_MS)
+            .setReadTimeoutMs(TEST_READ_TIMEOUT_MS)
+            .setResetTimeoutOnRedirects(true)
+            .setHandleSetCookieRequests(true)
+            .createDataSource();
     dataSourceUnderTest.addTransferListener(mockTransferListener);
     dataSourceUnderTest.setRequestProperty("Content-Type", TEST_CONTENT_TYPE);
 
@@ -1289,13 +1284,12 @@ public final class CronetDataSourceTest {
   public void testRedirect_dataSourceHandlesSetCookie_previousRequestIsCanceled()
       throws HttpDataSourceException {
     dataSourceUnderTest =
-        (CronetDataSource)
-            new CronetDataSource.Factory(mockCronetEngine, executorService)
-                .setConnectionTimeoutMs(TEST_CONNECT_TIMEOUT_MS)
-                .setReadTimeoutMs(TEST_READ_TIMEOUT_MS)
-                .setResetTimeoutOnRedirects(true)
-                .setHandleSetCookieRequests(true)
-                .createDataSource();
+        new CronetDataSource.Factory(mockCronetEngine, executorService)
+            .setConnectionTimeoutMs(TEST_CONNECT_TIMEOUT_MS)
+            .setReadTimeoutMs(TEST_READ_TIMEOUT_MS)
+            .setResetTimeoutOnRedirects(true)
+            .setHandleSetCookieRequests(true)
+            .createDataSource();
     dataSourceUnderTest.setRequestProperty("Content-Type", TEST_CONTENT_TYPE);
 
     mockSingleRedirectSuccess(/* responseCode= */ 300);
@@ -1323,13 +1317,12 @@ public final class CronetDataSourceTest {
   public void redirectNoSetCookieFollowsRedirect_dataSourceHandlesSetCookie()
       throws HttpDataSourceException {
     dataSourceUnderTest =
-        (CronetDataSource)
-            new CronetDataSource.Factory(mockCronetEngine, executorService)
-                .setConnectionTimeoutMs(TEST_CONNECT_TIMEOUT_MS)
-                .setReadTimeoutMs(TEST_READ_TIMEOUT_MS)
-                .setResetTimeoutOnRedirects(true)
-                .setHandleSetCookieRequests(true)
-                .createDataSource();
+        new CronetDataSource.Factory(mockCronetEngine, executorService)
+            .setConnectionTimeoutMs(TEST_CONNECT_TIMEOUT_MS)
+            .setReadTimeoutMs(TEST_READ_TIMEOUT_MS)
+            .setResetTimeoutOnRedirects(true)
+            .setHandleSetCookieRequests(true)
+            .createDataSource();
     dataSourceUnderTest.addTransferListener(mockTransferListener);
     mockSingleRedirectSuccess(/* responseCode= */ 300);
     mockFollowRedirectSuccess();
@@ -1353,14 +1346,13 @@ public final class CronetDataSourceTest {
   @Test
   public void redirect302ChangesPostToGet() throws HttpDataSourceException {
     dataSourceUnderTest =
-        (CronetDataSource)
-            new CronetDataSource.Factory(mockCronetEngine, executorService)
-                .setConnectionTimeoutMs(TEST_CONNECT_TIMEOUT_MS)
-                .setReadTimeoutMs(TEST_READ_TIMEOUT_MS)
-                .setResetTimeoutOnRedirects(true)
-                .setKeepPostFor302Redirects(false)
-                .setHandleSetCookieRequests(true)
-                .createDataSource();
+        new CronetDataSource.Factory(mockCronetEngine, executorService)
+            .setConnectionTimeoutMs(TEST_CONNECT_TIMEOUT_MS)
+            .setReadTimeoutMs(TEST_READ_TIMEOUT_MS)
+            .setResetTimeoutOnRedirects(true)
+            .setKeepPostFor302Redirects(false)
+            .setHandleSetCookieRequests(true)
+            .createDataSource();
     mockSingleRedirectSuccess(/* responseCode= */ 302);
     dataSourceUnderTest.setRequestProperty("Content-Type", TEST_CONTENT_TYPE);
     testResponseHeader.put("Set-Cookie", "testcookie=testcookie; Path=/video");
@@ -1376,13 +1368,12 @@ public final class CronetDataSourceTest {
   @Test
   public void redirectKeeps302Post() throws HttpDataSourceException {
     dataSourceUnderTest =
-        (CronetDataSource)
-            new CronetDataSource.Factory(mockCronetEngine, executorService)
-                .setConnectionTimeoutMs(TEST_CONNECT_TIMEOUT_MS)
-                .setReadTimeoutMs(TEST_READ_TIMEOUT_MS)
-                .setResetTimeoutOnRedirects(true)
-                .setKeepPostFor302Redirects(true)
-                .createDataSource();
+        new CronetDataSource.Factory(mockCronetEngine, executorService)
+            .setConnectionTimeoutMs(TEST_CONNECT_TIMEOUT_MS)
+            .setReadTimeoutMs(TEST_READ_TIMEOUT_MS)
+            .setResetTimeoutOnRedirects(true)
+            .setKeepPostFor302Redirects(true)
+            .createDataSource();
     mockSingleRedirectSuccess(/* responseCode= */ 302);
     dataSourceUnderTest.setRequestProperty("Content-Type", TEST_CONTENT_TYPE);
 
@@ -1538,11 +1529,10 @@ public final class CronetDataSourceTest {
   @Test
   public void open_reuseRedirectInvalidContentType_clearsCacheAndThrows() throws Exception {
     dataSourceUnderTest =
-        (CronetDataSource)
-            createCronetDataSourceFactory()
-                .setContentTypePredicate(type -> type.startsWith("audio/"))
-                .setReuseRedirectedUri(true)
-                .createDataSource();
+        createCronetDataSourceFactory()
+            .setContentTypePredicate(type -> type.startsWith("audio/"))
+            .setReuseRedirectedUri(true)
+            .createDataSource();
     dataSourceUnderTest.addTransferListener(mockTransferListener);
     testResponseHeader.put("Content-Type", "audio/mpeg");
     String staleUrl = "http://cdn.example.com/stale";
@@ -1621,11 +1611,10 @@ public final class CronetDataSourceTest {
     try {
       List<Map<String, String>> capturedHeaders = mockCapturingUrlRequestBuilder();
       dataSourceUnderTest =
-          (CronetDataSource)
-              createCronetDataSourceFactory()
-                  .setHandleSetCookieRequests(true)
-                  .setReuseRedirectedUri(true)
-                  .createDataSource();
+          createCronetDataSourceFactory()
+              .setHandleSetCookieRequests(true)
+              .setReuseRedirectedUri(true)
+              .createDataSource();
       String hop1Url = "https://cdn.example.com/hop1";
       String hop2Url = "https://cdn.example.com/hop2";
       mockStartActions(
@@ -1894,8 +1883,7 @@ public final class CronetDataSourceTest {
     try {
       List<Map<String, String>> capturedHeaders = mockCapturingUrlRequestBuilder();
       dataSourceUnderTest =
-          (CronetDataSource)
-              createCronetDataSourceFactory().setHandleSetCookieRequests(true).createDataSource();
+          createCronetDataSourceFactory().setHandleSetCookieRequests(true).createDataSource();
       String perm1Url = "https://cdn.example.com/perm1";
       String perm2Url = "https://cdn.example.com/perm2";
       String perm3Url = "https://cdn.example.com/perm3";
@@ -1975,8 +1963,7 @@ public final class CronetDataSourceTest {
 
   @Test
   public void open_readTimeoutDuringSkip_throwsOpenExceptionWithTimeoutReason() {
-    dataSourceUnderTest =
-        (CronetDataSource) createCronetDataSourceFactory().setReadTimeoutMs(0).createDataSource();
+    dataSourceUnderTest = createCronetDataSourceFactory().setReadTimeoutMs(0).createDataSource();
     mockResponseStartSuccess();
     testUrlResponseInfo = createUrlResponseInfo(/* statusCode= */ 200);
     testDataSpec = new DataSpec(Uri.parse(TEST_URL), /* position= */ 1000, /* length= */ 5000);
@@ -2078,8 +2065,7 @@ public final class CronetDataSourceTest {
 
   private CronetDataSource createReuseRedirectedUriDataSource() {
     CronetDataSource dataSource =
-        (CronetDataSource)
-            createCronetDataSourceFactory().setReuseRedirectedUri(true).createDataSource();
+        createCronetDataSourceFactory().setReuseRedirectedUri(true).createDataSource();
     dataSource.addTransferListener(mockTransferListener);
     return dataSource;
   }

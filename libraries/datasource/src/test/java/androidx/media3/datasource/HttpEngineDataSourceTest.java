@@ -122,13 +122,12 @@ public final class HttpEngineDataSourceTest {
 
     executorService = Executors.newSingleThreadExecutor();
     dataSourceUnderTest =
-        (HttpEngineDataSource)
-            new HttpEngineDataSource.Factory(mockHttpEngine, executorService)
-                .setConnectionTimeoutMs(TEST_CONNECT_TIMEOUT_MS)
-                .setReadTimeoutMs(TEST_READ_TIMEOUT_MS)
-                .setResetTimeoutOnRedirects(true)
-                .setDefaultRequestProperties(defaultRequestProperties)
-                .createDataSource();
+        new HttpEngineDataSource.Factory(mockHttpEngine, executorService)
+            .setConnectionTimeoutMs(TEST_CONNECT_TIMEOUT_MS)
+            .setReadTimeoutMs(TEST_READ_TIMEOUT_MS)
+            .setResetTimeoutOnRedirects(true)
+            .setDefaultRequestProperties(defaultRequestProperties)
+            .createDataSource();
     dataSourceUnderTest.addTransferListener(mockTransferListener);
     when(mockHttpEngine.newUrlRequestBuilder(
             anyString(), any(Executor.class), any(UrlRequest.Callback.class)))
@@ -477,13 +476,12 @@ public final class HttpEngineDataSourceTest {
 
     ArrayList<String> testedContentTypes = new ArrayList<>();
     dataSourceUnderTest =
-        (HttpEngineDataSource)
-            new HttpEngineDataSource.Factory(mockHttpEngine, executorService)
-                .setContentTypePredicate((String input) -> {
-                  testedContentTypes.add(input);
-                  return false;
-                })
-                .createDataSource();
+        new HttpEngineDataSource.Factory(mockHttpEngine, executorService)
+            .setContentTypePredicate((String input) -> {
+              testedContentTypes.add(input);
+              return false;
+            })
+            .createDataSource();
 
     try {
       dataSourceUnderTest.open(testDataSpec);
@@ -1229,13 +1227,12 @@ public final class HttpEngineDataSourceTest {
       testRedirectParseAndAttachCookie_dataSourceHandlesSetCookie_andPreservesOriginalRequestHeaders()
           throws HttpDataSourceException {
     dataSourceUnderTest =
-        (HttpEngineDataSource)
-            new HttpEngineDataSource.Factory(mockHttpEngine, executorService)
-                .setConnectionTimeoutMs(TEST_CONNECT_TIMEOUT_MS)
-                .setReadTimeoutMs(TEST_READ_TIMEOUT_MS)
-                .setResetTimeoutOnRedirects(true)
-                .setHandleSetCookieRequests(true)
-                .createDataSource();
+        new HttpEngineDataSource.Factory(mockHttpEngine, executorService)
+            .setConnectionTimeoutMs(TEST_CONNECT_TIMEOUT_MS)
+            .setReadTimeoutMs(TEST_READ_TIMEOUT_MS)
+            .setResetTimeoutOnRedirects(true)
+            .setHandleSetCookieRequests(true)
+            .createDataSource();
     dataSourceUnderTest.addTransferListener(mockTransferListener);
     dataSourceUnderTest.setRequestProperty("Content-Type", TEST_CONTENT_TYPE);
 
@@ -1257,13 +1254,12 @@ public final class HttpEngineDataSourceTest {
           throws HttpDataSourceException {
     testDataSpec = new DataSpec(Uri.parse(TEST_URL), 1000, 5000);
     dataSourceUnderTest =
-        (HttpEngineDataSource)
-            new HttpEngineDataSource.Factory(mockHttpEngine, executorService)
-                .setConnectionTimeoutMs(TEST_CONNECT_TIMEOUT_MS)
-                .setReadTimeoutMs(TEST_READ_TIMEOUT_MS)
-                .setResetTimeoutOnRedirects(true)
-                .setHandleSetCookieRequests(true)
-                .createDataSource();
+        new HttpEngineDataSource.Factory(mockHttpEngine, executorService)
+            .setConnectionTimeoutMs(TEST_CONNECT_TIMEOUT_MS)
+            .setReadTimeoutMs(TEST_READ_TIMEOUT_MS)
+            .setResetTimeoutOnRedirects(true)
+            .setHandleSetCookieRequests(true)
+            .createDataSource();
     dataSourceUnderTest.addTransferListener(mockTransferListener);
     dataSourceUnderTest.setRequestProperty("Content-Type", TEST_CONTENT_TYPE);
 
@@ -1294,13 +1290,12 @@ public final class HttpEngineDataSourceTest {
   public void redirectNoSetCookieFollowsRedirect_dataSourceHandlesSetCookie()
       throws HttpDataSourceException {
     dataSourceUnderTest =
-        (HttpEngineDataSource)
-            new HttpEngineDataSource.Factory(mockHttpEngine, executorService)
-                .setConnectionTimeoutMs(TEST_CONNECT_TIMEOUT_MS)
-                .setReadTimeoutMs(TEST_READ_TIMEOUT_MS)
-                .setResetTimeoutOnRedirects(true)
-                .setHandleSetCookieRequests(true)
-                .createDataSource();
+        new HttpEngineDataSource.Factory(mockHttpEngine, executorService)
+            .setConnectionTimeoutMs(TEST_CONNECT_TIMEOUT_MS)
+            .setReadTimeoutMs(TEST_READ_TIMEOUT_MS)
+            .setResetTimeoutOnRedirects(true)
+            .setHandleSetCookieRequests(true)
+            .createDataSource();
     dataSourceUnderTest.addTransferListener(mockTransferListener);
     mockSingleRedirectSuccess(/* responseCode= */ 300);
     mockFollowRedirectSuccess();
@@ -1324,14 +1319,13 @@ public final class HttpEngineDataSourceTest {
   @Test
   public void redirect302ChangesPostToGet() throws HttpDataSourceException {
     dataSourceUnderTest =
-        (HttpEngineDataSource)
-            new HttpEngineDataSource.Factory(mockHttpEngine, executorService)
-                .setConnectionTimeoutMs(TEST_CONNECT_TIMEOUT_MS)
-                .setReadTimeoutMs(TEST_READ_TIMEOUT_MS)
-                .setResetTimeoutOnRedirects(true)
-                .setKeepPostFor302Redirects(false)
-                .setHandleSetCookieRequests(true)
-                .createDataSource();
+        new HttpEngineDataSource.Factory(mockHttpEngine, executorService)
+            .setConnectionTimeoutMs(TEST_CONNECT_TIMEOUT_MS)
+            .setReadTimeoutMs(TEST_READ_TIMEOUT_MS)
+            .setResetTimeoutOnRedirects(true)
+            .setKeepPostFor302Redirects(false)
+            .setHandleSetCookieRequests(true)
+            .createDataSource();
     mockSingleRedirectSuccess(/* responseCode= */ 302);
     dataSourceUnderTest.setRequestProperty("Content-Type", TEST_CONTENT_TYPE);
     testResponseHeader.put("Set-Cookie", TEST_RESPONSE_SET_COOKIE);
@@ -1347,13 +1341,12 @@ public final class HttpEngineDataSourceTest {
   @Test
   public void redirectKeeps302Post() throws HttpDataSourceException {
     dataSourceUnderTest =
-        (HttpEngineDataSource)
-            new HttpEngineDataSource.Factory(mockHttpEngine, executorService)
-                .setConnectionTimeoutMs(TEST_CONNECT_TIMEOUT_MS)
-                .setReadTimeoutMs(TEST_READ_TIMEOUT_MS)
-                .setResetTimeoutOnRedirects(true)
-                .setKeepPostFor302Redirects(true)
-                .createDataSource();
+        new HttpEngineDataSource.Factory(mockHttpEngine, executorService)
+            .setConnectionTimeoutMs(TEST_CONNECT_TIMEOUT_MS)
+            .setReadTimeoutMs(TEST_READ_TIMEOUT_MS)
+            .setResetTimeoutOnRedirects(true)
+            .setKeepPostFor302Redirects(true)
+            .createDataSource();
     mockSingleRedirectSuccess(/* responseCode= */ 302);
     dataSourceUnderTest.setRequestProperty("Content-Type", TEST_CONTENT_TYPE);
 
@@ -1512,13 +1505,12 @@ public final class HttpEngineDataSourceTest {
   @Test
   public void open_reuseRedirectInvalidContentType_clearsCacheAndThrows() throws Exception {
     dataSourceUnderTest =
-        (HttpEngineDataSource)
-            new HttpEngineDataSource.Factory(mockHttpEngine, executorService)
-                .setConnectionTimeoutMs(TEST_CONNECT_TIMEOUT_MS)
-                .setReadTimeoutMs(TEST_READ_TIMEOUT_MS)
-                .setContentTypePredicate(type -> type.startsWith("audio/"))
-                .setReuseRedirectedUri(true)
-                .createDataSource();
+        new HttpEngineDataSource.Factory(mockHttpEngine, executorService)
+            .setConnectionTimeoutMs(TEST_CONNECT_TIMEOUT_MS)
+            .setReadTimeoutMs(TEST_READ_TIMEOUT_MS)
+            .setContentTypePredicate(type -> type.startsWith("audio/"))
+            .setReuseRedirectedUri(true)
+            .createDataSource();
     dataSourceUnderTest.addTransferListener(mockTransferListener);
     testResponseHeader.put("Content-Type", "audio/mpeg");
     String staleUrl = "http://cdn.example.com/stale";
@@ -1573,13 +1565,12 @@ public final class HttpEngineDataSourceTest {
   public void open_reusedRedirectWithSetCookie_forwardsCookieAndUpdatesCache() throws Exception {
     List<Map<String, String>> capturedHeaders = mockCapturingUrlRequestBuilder();
     dataSourceUnderTest =
-        (HttpEngineDataSource)
-            new HttpEngineDataSource.Factory(mockHttpEngine, executorService)
-                .setConnectionTimeoutMs(TEST_CONNECT_TIMEOUT_MS)
-                .setReadTimeoutMs(TEST_READ_TIMEOUT_MS)
-                .setHandleSetCookieRequests(true)
-                .setReuseRedirectedUri(true)
-                .createDataSource();
+        new HttpEngineDataSource.Factory(mockHttpEngine, executorService)
+            .setConnectionTimeoutMs(TEST_CONNECT_TIMEOUT_MS)
+            .setReadTimeoutMs(TEST_READ_TIMEOUT_MS)
+            .setHandleSetCookieRequests(true)
+            .setReuseRedirectedUri(true)
+            .createDataSource();
     String hop1Url = "https://cdn.example.com/hop1";
     String hop2Url = "https://cdn.example.com/hop2";
     mockStartActions(
@@ -1787,12 +1778,11 @@ public final class HttpEngineDataSourceTest {
   public void open_permanentRedirectWithSetCookie_stopsBeforeCookieHop() throws Exception {
     List<Map<String, String>> capturedHeaders = mockCapturingUrlRequestBuilder();
     dataSourceUnderTest =
-        (HttpEngineDataSource)
-            new HttpEngineDataSource.Factory(mockHttpEngine, executorService)
-                .setConnectionTimeoutMs(TEST_CONNECT_TIMEOUT_MS)
-                .setReadTimeoutMs(TEST_READ_TIMEOUT_MS)
-                .setHandleSetCookieRequests(true)
-                .createDataSource();
+        new HttpEngineDataSource.Factory(mockHttpEngine, executorService)
+            .setConnectionTimeoutMs(TEST_CONNECT_TIMEOUT_MS)
+            .setReadTimeoutMs(TEST_READ_TIMEOUT_MS)
+            .setHandleSetCookieRequests(true)
+            .createDataSource();
     String perm1Url = "https://cdn.example.com/perm1";
     String perm2Url = "https://cdn.example.com/perm2";
     String perm3Url = "https://cdn.example.com/perm3";
@@ -1875,11 +1865,10 @@ public final class HttpEngineDataSourceTest {
   @Test
   public void open_readTimeoutDuringSkip_throwsOpenExceptionWithTimeoutReason() {
     dataSourceUnderTest =
-        (HttpEngineDataSource)
-            new HttpEngineDataSource.Factory(mockHttpEngine, executorService)
-                .setConnectionTimeoutMs(TEST_CONNECT_TIMEOUT_MS)
-                .setReadTimeoutMs(0)
-                .createDataSource();
+        new HttpEngineDataSource.Factory(mockHttpEngine, executorService)
+            .setConnectionTimeoutMs(TEST_CONNECT_TIMEOUT_MS)
+            .setReadTimeoutMs(0)
+            .createDataSource();
     mockResponseStartSuccess();
     testUrlResponseInfo = createUrlResponseInfo(/* statusCode= */ 200);
     testDataSpec = new DataSpec(Uri.parse(TEST_URL), /* position= */ 1000, /* length= */ 5000);
@@ -2159,12 +2148,11 @@ public final class HttpEngineDataSourceTest {
 
   private HttpEngineDataSource createReuseRedirectedUriDataSource() {
     HttpEngineDataSource dataSource =
-        (HttpEngineDataSource)
-            new HttpEngineDataSource.Factory(mockHttpEngine, executorService)
-                .setConnectionTimeoutMs(TEST_CONNECT_TIMEOUT_MS)
-                .setReadTimeoutMs(TEST_READ_TIMEOUT_MS)
-                .setReuseRedirectedUri(true)
-                .createDataSource();
+        new HttpEngineDataSource.Factory(mockHttpEngine, executorService)
+            .setConnectionTimeoutMs(TEST_CONNECT_TIMEOUT_MS)
+            .setReadTimeoutMs(TEST_READ_TIMEOUT_MS)
+            .setReuseRedirectedUri(true)
+            .createDataSource();
     dataSource.addTransferListener(mockTransferListener);
     return dataSource;
   }

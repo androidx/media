@@ -313,7 +313,7 @@ public final class HttpEngineDataSource extends BaseDataSource implements HttpDa
 
     @UnstableApi
     @Override
-    public HttpDataSource createDataSource() {
+    public HttpEngineDataSource createDataSource() {
       HttpEngineDataSource dataSource =
           new HttpEngineDataSource(
               httpEngine,

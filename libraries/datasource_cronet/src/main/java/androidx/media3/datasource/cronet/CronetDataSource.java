@@ -345,7 +345,7 @@ public class CronetDataSource extends BaseDataSource implements HttpDataSource {
 
     @UnstableApi
     @Override
-    public HttpDataSource createDataSource() {
+    public CronetDataSource createDataSource() {
       CronetDataSource dataSource =
           new CronetDataSource(
               cronetEngine,
