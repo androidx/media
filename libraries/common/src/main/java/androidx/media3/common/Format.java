@@ -24,6 +24,7 @@ import android.hardware.HardwareBuffer;
 import android.os.Bundle;
 import android.text.TextUtils;
 import androidx.annotation.IntDef;
+import androidx.annotation.RestrictTo;
 import androidx.media3.common.util.BundleCollectionUtil;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
@@ -932,6 +933,7 @@ public final class Format {
   @IntDef({
     CUE_REPLACEMENT_BEHAVIOR_MERGE,
     CUE_REPLACEMENT_BEHAVIOR_REPLACE,
+    CUE_REPLACEMENT_BEHAVIOR_MERGE_WITH_IMPLICIT_END,
   })
   public @interface CueReplacementBehavior {}
 
@@ -950,6 +952,13 @@ public final class Format {
    * duration (but the duration may also be set to a 'real' value).
    */
   @UnstableApi public static final int CUE_REPLACEMENT_BEHAVIOR_REPLACE = 2;
+
+  /**
+   * Merge cues with explicit durations. A cue with no duration ends at the next sample's start, or
+   * at the end of playback if there is no next sample.
+   */
+  @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+  public static final int CUE_REPLACEMENT_BEHAVIOR_MERGE_WITH_IMPLICIT_END = 3;
 
   /** A value for various fields to indicate that the field's value is unknown or not applicable. */
   public static final int NO_VALUE = -1;

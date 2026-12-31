@@ -18,6 +18,7 @@ package androidx.media3.extractor;
 import static java.lang.annotation.ElementType.TYPE_USE;
 
 import androidx.annotation.IntDef;
+import androidx.annotation.RestrictTo;
 import androidx.media3.common.C;
 import androidx.media3.common.DataReader;
 import androidx.media3.common.Format;
@@ -217,4 +218,16 @@ public interface TrackOutput {
    */
   void sampleMetadata(
       long timeUs, @C.BufferFlags int flags, int size, int offset, @Nullable CryptoData cryptoData);
+
+  /** Like {@link #sampleMetadata(long, int, int, int, CryptoData)}, with a container duration. */
+  @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+  default void sampleMetadata(
+      long timeUs,
+      @C.BufferFlags int flags,
+      int size,
+      int offset,
+      @Nullable CryptoData cryptoData,
+      long durationUs) {
+    sampleMetadata(timeUs, flags, size, offset, cryptoData);
+  }
 }

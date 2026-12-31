@@ -850,6 +850,8 @@ public class MatroskaExtractor implements Extractor {
         }
         break;
       case ID_BLOCK_GROUP:
+        // BlockDuration may precede or follow Block within a BlockGroup.
+        blockDurationUs = C.TIME_UNSET;
         blockHasReferenceBlock = false;
         blockGroupDiscardPaddingNs = 0L;
         break;
@@ -1550,7 +1552,9 @@ public class MatroskaExtractor implements Extractor {
         if (blockState == BLOCK_STATE_START) {
           blockTrackNumber = (int) varintReader.readUnsignedVarint(input, false, true, 8);
           blockTrackNumberLength = varintReader.getLastLength();
-          blockDurationUs = C.TIME_UNSET;
+          if (id == ID_SIMPLE_BLOCK) {
+            blockDurationUs = C.TIME_UNSET;
+          }
           blockState = BLOCK_STATE_HEADER;
           scratch.reset(/* limit= */ 0);
         }
@@ -1824,7 +1828,11 @@ public class MatroskaExtractor implements Extractor {
           size += supplementalDataSize;
         }
       }
-      track.output.sampleMetadata(timeUs, flags, size, offset, track.cryptoData);
+      if (CODEC_ID_PGS.equals(codecId) && blockSampleCount == 1 && blockDurationUs > 0) {
+        track.output.sampleMetadata(timeUs, flags, size, offset, track.cryptoData, blockDurationUs);
+      } else {
+        track.output.sampleMetadata(timeUs, flags, size, offset, track.cryptoData);
+      }
     }
     haveOutputSample = true;
   }

@@ -329,8 +329,11 @@ public final class TextRenderer extends BaseRenderer implements Callback {
       } else {
         initSubtitleDecoder();
       }
+    } else if (streamFormat.cueReplacementBehavior
+        == Format.CUE_REPLACEMENT_BEHAVIOR_MERGE_WITH_IMPLICIT_END) {
+      cuesResolver = new MergingCuesResolver(/* allowImplicitEnds= */ true);
     } else {
-      this.cuesResolver =
+      cuesResolver =
           streamFormat.cueReplacementBehavior == Format.CUE_REPLACEMENT_BEHAVIOR_MERGE
               ? new MergingCuesResolver()
               : new ReplacingCuesResolver();
