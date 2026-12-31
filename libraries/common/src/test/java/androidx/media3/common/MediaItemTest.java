@@ -438,7 +438,6 @@ public class MediaItemTest {
   }
 
   @Test
-  @SuppressWarnings("deprecation") // Testing deprecated field
   public void builderSetClippingConfiguration() {
     MediaItem mediaItem =
         new MediaItem.Builder()
@@ -460,7 +459,6 @@ public class MediaItemTest {
     assertThat(mediaItem.clippingConfiguration.relativeToDefaultPosition).isTrue();
     assertThat(mediaItem.clippingConfiguration.startsAtKeyFrame).isTrue();
     assertThat(mediaItem.clippingConfiguration.allowUnseekableMedia).isTrue();
-    assertThat(mediaItem.clippingConfiguration).isEqualTo(mediaItem.clippingProperties);
   }
 
   @Test

@@ -70,9 +70,7 @@ public final class MediaItem {
     private @Nullable String mediaId;
     private @Nullable Uri uri;
     private @Nullable String mimeType;
-    // TODO: Change this to ClippingProperties once all the deprecated individual setters are
-    // removed.
-    private ClippingConfiguration.Builder clippingConfiguration;
+    private ClippingConfiguration clippingConfiguration;
     // TODO: Change this to @Nullable DrmConfiguration once all the deprecated individual setters
     // are removed.
     private DrmConfiguration.Builder drmConfiguration;
@@ -91,7 +89,7 @@ public final class MediaItem {
     /** Creates a builder. */
     @SuppressWarnings("deprecation") // Temporarily uses DrmConfiguration.Builder() constructor.
     public Builder() {
-      clippingConfiguration = new ClippingConfiguration.Builder();
+      clippingConfiguration = ClippingConfiguration.UNSET;
       drmConfiguration = new DrmConfiguration.Builder();
       streamKeys = Collections.emptyList();
       subtitleConfigurations = ImmutableList.of();
@@ -104,7 +102,7 @@ public final class MediaItem {
     @SuppressWarnings("deprecation")
     private Builder(MediaItem mediaItem) {
       this();
-      clippingConfiguration = mediaItem.clippingConfiguration.buildUpon();
+      clippingConfiguration = mediaItem.clippingConfiguration;
       mediaId = mediaItem.mediaId;
       mediaMetadata = mediaItem.mediaMetadata;
       liveConfiguration = mediaItem.liveConfiguration.buildUpon();
@@ -180,7 +178,7 @@ public final class MediaItem {
     /** Sets the {@link ClippingConfiguration}, defaults to {@link ClippingConfiguration#UNSET}. */
     @CanIgnoreReturnValue
     public Builder setClippingConfiguration(ClippingConfiguration clippingConfiguration) {
-      this.clippingConfiguration = clippingConfiguration.buildUpon();
+      this.clippingConfiguration = checkNotNull(clippingConfiguration);
       return this;
     }
 
@@ -508,7 +506,6 @@ public final class MediaItem {
     }
 
     /** Returns a new {@link MediaItem} instance with the current builder values. */
-    @SuppressWarnings("deprecation") // Building deprecated ClippingProperties type
     public MediaItem build() {
       // TODO: remove this check once all the deprecated individual DRM setters are removed.
       checkState(drmConfiguration.licenseUri == null || drmConfiguration.scheme != null);
@@ -529,7 +526,7 @@ public final class MediaItem {
       }
       return new MediaItem(
           mediaId != null ? mediaId : DEFAULT_MEDIA_ID,
-          clippingConfiguration.buildClippingProperties(),
+          clippingConfiguration,
           localConfiguration,
           liveConfiguration.build(),
           mediaMetadata != null ? mediaMetadata : MediaMetadata.EMPTY,
@@ -1815,8 +1812,7 @@ public final class MediaItem {
   }
 
   /** Optionally clips the media item to a custom start and end position. */
-  // TODO: Mark this final when ClippingProperties is deleted.
-  public static class ClippingConfiguration {
+  public static final class ClippingConfiguration {
 
     /** A clipping configuration with default values. */
     public static final ClippingConfiguration UNSET = new ClippingConfiguration.Builder().build();
@@ -1940,16 +1936,6 @@ public final class MediaItem {
        */
       public ClippingConfiguration build() {
         return new ClippingConfiguration(this);
-      }
-
-      /**
-       * @deprecated Use {@link #build()} instead.
-       */
-      @SuppressWarnings("deprecation") // Building deprecated type to support deprecated methods
-      @UnstableApi
-      @Deprecated
-      public ClippingProperties buildClippingProperties() {
-        return new ClippingProperties(this);
       }
     }
 
@@ -2077,10 +2063,9 @@ public final class MediaItem {
       return bundle;
     }
 
-    /** Restores a {@code ClippingProperties} from a {@link Bundle}. */
-    @SuppressWarnings("deprecation") // Building deprecated type for backwards compatibility
+    /** Restores a {@code ClippingConfiguration} from a {@link Bundle}. */
     @UnstableApi
-    public static ClippingProperties fromBundle(Bundle bundle) {
+    public static ClippingConfiguration fromBundle(Bundle bundle) {
       ClippingConfiguration.Builder clippingConfiguration =
           new ClippingConfiguration.Builder()
               .setStartPositionMs(
@@ -2113,22 +2098,7 @@ public final class MediaItem {
       if (endPositionUs != UNSET.endPositionUs) {
         clippingConfiguration.setEndPositionUs(endPositionUs);
       }
-      return clippingConfiguration.buildClippingProperties();
-    }
-  }
-
-  /**
-   * @deprecated Use {@link ClippingConfiguration} instead.
-   */
-  @UnstableApi
-  @Deprecated
-  public static final class ClippingProperties extends ClippingConfiguration {
-    @SuppressWarnings("deprecation") // Using deprecated type
-    public static final ClippingProperties UNSET =
-        new ClippingConfiguration.Builder().buildClippingProperties();
-
-    private ClippingProperties(Builder builder) {
-      super(builder);
+      return clippingConfiguration.build();
     }
   }
 
@@ -2295,25 +2265,16 @@ public final class MediaItem {
   /** The media metadata. */
   public final MediaMetadata mediaMetadata;
 
-  /** The clipping properties. */
+  /** The clipping configuration. */
   public final ClippingConfiguration clippingConfiguration;
-
-  /**
-   * @deprecated Use {@link #clippingConfiguration} instead.
-   */
-  @SuppressWarnings("deprecation") // Keeping deprecated field with deprecated type
-  @UnstableApi
-  @Deprecated
-  public final ClippingProperties clippingProperties;
 
   /** The media {@link RequestMetadata}. */
   public final RequestMetadata requestMetadata;
 
-  // Using ClippingProperties until they're deleted.
-  @SuppressWarnings("deprecation")
+  @SuppressWarnings("deprecation") // Setting deprecated playbackProperties field.
   private MediaItem(
       String mediaId,
-      ClippingProperties clippingConfiguration,
+      ClippingConfiguration clippingConfiguration,
       @Nullable LocalConfiguration localConfiguration,
       LiveConfiguration liveConfiguration,
       MediaMetadata mediaMetadata,
@@ -2324,7 +2285,6 @@ public final class MediaItem {
     this.liveConfiguration = liveConfiguration;
     this.mediaMetadata = mediaMetadata;
     this.clippingConfiguration = clippingConfiguration;
-    this.clippingProperties = clippingConfiguration;
     this.requestMetadata = requestMetadata;
   }
 
@@ -2366,7 +2326,7 @@ public final class MediaItem {
   private static final String FIELD_MEDIA_ID = Util.intToStringMaxRadix(0);
   private static final String FIELD_LIVE_CONFIGURATION = Util.intToStringMaxRadix(1);
   private static final String FIELD_MEDIA_METADATA = Util.intToStringMaxRadix(2);
-  private static final String FIELD_CLIPPING_PROPERTIES = Util.intToStringMaxRadix(3);
+  private static final String FIELD_CLIPPING_CONFIGURATION = Util.intToStringMaxRadix(3);
   private static final String FIELD_REQUEST_METADATA = Util.intToStringMaxRadix(4);
   private static final String FIELD_LOCAL_CONFIGURATION = Util.intToStringMaxRadix(5);
 
@@ -2383,7 +2343,7 @@ public final class MediaItem {
       bundle.putBundle(FIELD_MEDIA_METADATA, mediaMetadata.toBundle(interfaceVersion));
     }
     if (!clippingConfiguration.equals(ClippingConfiguration.UNSET)) {
-      bundle.putBundle(FIELD_CLIPPING_PROPERTIES, clippingConfiguration.toBundle());
+      bundle.putBundle(FIELD_CLIPPING_CONFIGURATION, clippingConfiguration.toBundle());
     }
     if (!requestMetadata.equals(RequestMetadata.EMPTY)) {
       bundle.putBundle(FIELD_REQUEST_METADATA, requestMetadata.toBundle());
@@ -2454,7 +2414,6 @@ public final class MediaItem {
    * @param interfaceVersion The {@link MediaLibraryInfo#INTERFACE_VERSION} of the sending process.
    */
   @UnstableApi
-  @SuppressWarnings("deprecation") // Unbundling to ClippingProperties while it still exists.
   public static MediaItem fromBundle(Bundle bundle, int interfaceVersion) {
     String mediaId = checkNotNull(bundle.getString(FIELD_MEDIA_ID, DEFAULT_MEDIA_ID));
     @Nullable Bundle liveConfigurationBundle = bundle.getBundle(FIELD_LIVE_CONFIGURATION);
@@ -2471,10 +2430,10 @@ public final class MediaItem {
     } else {
       mediaMetadata = MediaMetadata.fromBundle(mediaMetadataBundle, interfaceVersion);
     }
-    @Nullable Bundle clippingConfigurationBundle = bundle.getBundle(FIELD_CLIPPING_PROPERTIES);
-    ClippingProperties clippingConfiguration;
+    @Nullable Bundle clippingConfigurationBundle = bundle.getBundle(FIELD_CLIPPING_CONFIGURATION);
+    ClippingConfiguration clippingConfiguration;
     if (clippingConfigurationBundle == null) {
-      clippingConfiguration = ClippingProperties.UNSET;
+      clippingConfiguration = ClippingConfiguration.UNSET;
     } else {
       clippingConfiguration = ClippingConfiguration.fromBundle(clippingConfigurationBundle);
     }

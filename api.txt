@@ -314,7 +314,7 @@ package androidx.media3.common {
     method public setUri(_: String?): androidx.media3.common.MediaItem.Builder;
   }
 
-  public static class MediaItem.ClippingConfiguration {
+  public static final class MediaItem.ClippingConfiguration {
     method public buildUpon(): androidx.media3.common.MediaItem.ClippingConfiguration.Builder;
     field public static final UNSET: androidx.media3.common.MediaItem.ClippingConfiguration;
     field public final endPositionMs: long;
