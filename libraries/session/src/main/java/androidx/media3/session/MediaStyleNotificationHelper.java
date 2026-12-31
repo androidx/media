@@ -137,17 +137,6 @@ public class MediaStyleNotificationHelper {
     }
 
     /**
-     * @deprecated This method is a no-op and usages can be safely removed. There is no recommended
-     *     alternative (it was previously only operational on API &lt; 21).
-     */
-    @CanIgnoreReturnValue
-    @Deprecated
-    @SuppressWarnings("unused")
-    public MediaStyle setCancelButtonIntent(PendingIntent pendingIntent) {
-      return this;
-    }
-
-    /**
      * For media notifications associated with playback on a remote device, provide device
      * information that will replace the default values for the output switcher chip on the media
      * control, as well as an intent to use when the output switcher chip is tapped, on devices
