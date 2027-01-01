@@ -32,8 +32,10 @@ import androidx.media3.common.util.UnstableApi
  * It invokes [onRangeEnterWindow] when items should be prepared/loaded, and [onRangeLeaveWindow]
  * when they fall outside the managed window boundaries and should be evicted.
  *
- * The effect guarantees that all indices passed to [onRangeEnterWindow] and [onRangeLeaveWindow]
- * will always be within the valid range of `0 until itemCountProvider()`.
+ * The effect guarantees that all indices passed to [onRangeEnterWindow] will always be within the
+ * valid range of `0 until itemCountProvider()`, and all indices passed to [onRangeLeaveWindow] were
+ * previously passed to [onRangeEnterWindow] (though they may be out-of-bounds if
+ * [itemCountProvider] decreased).
  *
  * @param itemCountProvider A lambda returning the total number of items available to scroll
  *   through.
@@ -99,53 +101,36 @@ fun SlidingWindowEffect(
         val lastValidIndex = maxOf(0, currentCount - 1)
         val clampedIndex = currentIndex.coerceIn(0, lastValidIndex)
 
+        val effectiveEnd = minOf(windowEnd, currentCount)
+        val inWindow = currentCount > 0 && clampedIndex in windowStart until effectiveEnd
         val backEdge = windowStart
-        val frontEdge = windowEnd - 1
+        val frontEdge = effectiveEnd - 1
 
-        val approachingFront =
-          windowStart != windowEnd &&
-            currentCount > 0 &&
-            frontEdge - clampedIndex in 0..prefetchDistance
-        val approachingBack =
-          windowStart != windowEnd &&
-            currentCount > 0 &&
-            clampedIndex - backEdge in 0..prefetchDistance
+        val approachingFront = inWindow && frontEdge - clampedIndex <= prefetchDistance
+        val approachingBack = inWindow && clampedIndex - backEdge <= prefetchDistance
 
-        if (approachingFront && !approachingBack) {
-          val start = windowEnd
-          val end = minOf(currentCount, start + batchSize)
-          if (start < end) {
-            currentOnEnter(start until end)
-            windowEnd = end
-            // Evict from behind based on maxLookbehind
-            val targetStart = maxOf(0, clampedIndex - maxLookbehind)
-            if (windowStart < targetStart) {
-              currentOnLeave(windowStart until targetStart)
-              windowStart = targetStart
+        val newRange =
+          when {
+            approachingFront && !approachingBack -> {
+              val newStart = maxOf(windowStart, clampedIndex - maxLookbehind)
+              val newEnd = minOf(currentCount, effectiveEnd + batchSize)
+              newStart until newEnd
+            }
+            approachingBack && !approachingFront -> {
+              val newStart = maxOf(0, windowStart - batchSize)
+              val newEnd = minOf(effectiveEnd, clampedIndex + maxLookahead + 1)
+              newStart until newEnd
+            }
+            else -> {
+              // Empty window, or both approaching, or jump/out-of-bounds
+              val targetStart = maxOf(0, clampedIndex - maxLookbehind)
+              val targetEnd = minOf(currentCount, clampedIndex + maxLookahead + 1)
+              targetStart until targetEnd
             }
           }
-        } else if (approachingBack && !approachingFront) {
-          val end = windowStart
-          val start = maxOf(0, end - batchSize)
-          if (start < end) {
-            currentOnEnter(start until end)
-            windowStart = start
-            // Evict from ahead based on maxLookahead
-            val targetEnd = minOf(currentCount, clampedIndex + maxLookahead + 1)
-            if (windowEnd > targetEnd) {
-              currentOnLeave(targetEnd until windowEnd)
-              windowEnd = targetEnd
-            }
-          }
-        } else {
-          // Empty window, or both approaching, or jump/out-of-bounds
-          val targetStart = maxOf(0, clampedIndex - maxLookbehind)
-          val targetEnd = minOf(currentCount, clampedIndex + maxLookahead + 1)
-          val oldRange = windowStart until windowEnd
-          val newRange = targetStart until targetEnd
-          reconcile(oldRange, newRange, currentOnEnter, currentOnLeave)
-          setWindowBoundsFromRange(newRange)
-        }
+
+        reconcile(windowStart until windowEnd, newRange, currentOnEnter, currentOnLeave)
+        setWindowBoundsFromRange(newRange)
       }
   }
 }
