@@ -242,6 +242,11 @@
     *   MPEG-TS: Read the DVB supplementary audio descriptor, so audio
         description and clean audio tracks get the right role flags and language
         ([#3574](https://github.com/androidx/media/issues/3574)).
+    *   MPEG-TS: Output a new `Format` when the `channel_configuration` of an
+        ADTS audio stream changes mid-stream (for example from mono to stereo),
+        so that the decoder is reconfigured instead of failing on every
+        following frame
+        ([#3547](https://github.com/androidx/media/issues/3547)).
 *   Inspector:
     *   Fix `MediaExtractorCompat.setDataSource()` to throw `IOException`
         instead of `IllegalStateException` when a data source has already been
