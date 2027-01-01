@@ -165,6 +165,21 @@ import java.nio.ByteOrder;
     this.pendingExpectedDurationUs = expectedDurationUs;
   }
 
+  /**
+   * Updates the expected duration after {@link #flush(StreamMetadata)} when no samples have been
+   * queued yet.
+   */
+  public void updateExpectedDurationUs(long expectedDurationUs) {
+    checkArgument(expectedDurationUs >= 0 || expectedDurationUs == C.TIME_UNSET);
+    checkState(framesCopiedToOutput == 0);
+    this.expectedDurationUs = expectedDurationUs;
+    this.pendingExpectedDurationUs = expectedDurationUs;
+    this.expectedFrameCount =
+        expectedDurationUs == C.TIME_UNSET
+            ? 0
+            : Util.durationUsToSampleCount(expectedDurationUs, audioFormat.sampleRate);
+  }
+
   private void populateSilenceBuffer(long bytes) {
     checkState(bytes >= 0);
     if (silenceBuffer.capacity() == 0) {

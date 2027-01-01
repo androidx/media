@@ -110,6 +110,7 @@ import java.util.concurrent.atomic.AtomicLong;
   private boolean receivedEndOfStreamFromInput;
   private boolean inputBlocked;
   private long currentItemExpectedInputDurationUs;
+  private boolean adjustedExpectedDurationForStartTime;
   private boolean isCurrentItemLast;
   private boolean isReleased;
   private boolean isEndLogged;
@@ -334,6 +335,7 @@ import java.util.concurrent.atomic.AtomicLong;
     receivedEndOfStreamFromInput = false;
     startTimeUs.set(C.TIME_UNSET);
     currentItemExpectedInputDurationUs = C.TIME_UNSET;
+    adjustedExpectedDurationForStartTime = false;
     isCurrentItemLast = false;
     DebugTraceUtil.logEvent(
         COMPONENT_AUDIO_GRAPH_INPUT,
@@ -398,6 +400,25 @@ import java.util.concurrent.atomic.AtomicLong;
     // For a looping sequence, currentItemExpectedInputDurationUs is unset, and
     // there isn't a last item -- end of stream is passed through directly.
     return receivedEndOfStreamFromInput;
+  }
+
+  private void maybeAdjustExpectedDurationForStartTime() {
+    if (adjustedExpectedDurationForStartTime
+        || currentItemExpectedInputDurationUs == C.TIME_UNSET) {
+      return;
+    }
+    long startUs = startTimeUs.get();
+    if (startUs == C.TIME_UNSET) {
+      return;
+    }
+    adjustedExpectedDurationForStartTime = true;
+    if (startUs <= 0) {
+      return;
+    }
+    // The mixer places this stream at startUs, so pad only up to the remaining item duration.
+    currentItemExpectedInputDurationUs =
+        Math.max(0, currentItemExpectedInputDurationUs - startUs);
+    silenceAppendingAudioProcessor.updateExpectedDurationUs(currentItemExpectedInputDurationUs);
   }
 
   private void maybeLogIsEnded() {
@@ -550,6 +571,7 @@ import java.util.concurrent.atomic.AtomicLong;
     }
 
     silenceAppendingAudioProcessor.setExpectedDurationUs(currentItemExpectedInputDurationUs);
+    adjustedExpectedDurationForStartTime = false;
 
     if (processedFirstMediaItemChange) {
       // APP is configured in constructor for first media item.
