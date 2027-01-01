@@ -68,6 +68,7 @@ public class TestExoPlayerBuilder {
   private int stuckPlayingDetectionTimeoutMs;
   private int stuckSuppressedDetectionTimeoutMs;
   private boolean enforceAdPlaybackOnTimelineRefresh;
+  private boolean enforceAdPlaybackOnSeek;
 
   public TestExoPlayerBuilder(Context context) {
     this.context = context;
@@ -87,6 +88,7 @@ public class TestExoPlayerBuilder {
     stuckSuppressedDetectionTimeoutMs =
         ExoPlayer.Builder.DEFAULT_STUCK_SUPPRESSED_DETECTION_TIMEOUT_MS;
     enforceAdPlaybackOnTimelineRefresh = true;
+    enforceAdPlaybackOnSeek = true;
   }
 
   /**
@@ -438,6 +440,18 @@ public class TestExoPlayerBuilder {
     return this;
   }
 
+  /**
+   * See {@link ExoPlayer.Builder#setEnforceAdPlaybackOnSeek(boolean)} for details.
+   *
+   * @param enforceAdPlaybackOnSeek Whether to enforce ad playback when seeking.
+   * @return This builder.
+   */
+  @CanIgnoreReturnValue
+  public TestExoPlayerBuilder setEnforceAdPlaybackOnSeek(boolean enforceAdPlaybackOnSeek) {
+    this.enforceAdPlaybackOnSeek = enforceAdPlaybackOnSeek;
+    return this;
+  }
+
   /** Builds an {@link ExoPlayer} using the provided values or their defaults. */
   public ExoPlayer build() {
     checkNotNull(
@@ -479,7 +493,8 @@ public class TestExoPlayerBuilder {
             .setSuppressPlaybackOnUnsuitableOutput(suppressPlaybackWhenUnsuitableOutput)
             .setStuckPlayingDetectionTimeoutMs(stuckPlayingDetectionTimeoutMs)
             .setStuckSuppressedDetectionTimeoutMs(stuckSuppressedDetectionTimeoutMs)
-            .setEnforceAdPlaybackOnTimelineRefresh(enforceAdPlaybackOnTimelineRefresh);
+            .setEnforceAdPlaybackOnTimelineRefresh(enforceAdPlaybackOnTimelineRefresh)
+            .setEnforceAdPlaybackOnSeek(enforceAdPlaybackOnSeek);
     if (suitableOutputChecker != null) {
       builder.setSuitableOutputChecker(suitableOutputChecker);
     }

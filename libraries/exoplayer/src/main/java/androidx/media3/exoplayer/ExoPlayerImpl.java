@@ -209,6 +209,7 @@ import org.jspecify.annotations.Nullable;
   private PreloadConfiguration preloadConfiguration;
   private boolean pauseAtEndOfMediaItems;
   private boolean enforceAdPlaybackOnTimelineRefresh;
+  private boolean enforceAdPlaybackOnSeek;
   private Commands availableCommands;
   private MediaMetadata mediaMetadata;
   private MediaMetadata playlistMetadata;
@@ -320,6 +321,7 @@ import org.jspecify.annotations.Nullable;
           Flags.isEnabled(Flags.FLAG_KEEP_TRACKS_SELECTED_DURING_SCRUBBING);
       this.pauseAtEndOfMediaItems = builder.pauseAtEndOfMediaItems;
       this.enforceAdPlaybackOnTimelineRefresh = builder.enforceAdPlaybackOnTimelineRefresh;
+      this.enforceAdPlaybackOnSeek = builder.enforceAdPlaybackOnSeek;
       this.applicationLooper = builder.looper;
       this.clock = builder.clock;
       this.lastReturnedPositionUs = C.TIME_UNSET;
@@ -406,7 +408,8 @@ import org.jspecify.annotations.Nullable;
               builder.playbackLooperProvider,
               preloadConfiguration,
               frameMetadataListener,
-              builder.enforceAdPlaybackOnTimelineRefresh);
+              builder.enforceAdPlaybackOnTimelineRefresh,
+              builder.enforceAdPlaybackOnSeek);
       Looper playbackLooper = internalPlayer.getPlaybackLooper();
 
       volume = 1;
@@ -897,6 +900,16 @@ import org.jspecify.annotations.Nullable;
     }
     this.enforceAdPlaybackOnTimelineRefresh = enforceAdPlaybackOnTimelineRefresh;
     internalPlayer.setEnforceAdPlaybackOnTimelineRefresh(enforceAdPlaybackOnTimelineRefresh);
+  }
+
+  @Override
+  public void setEnforceAdPlaybackOnSeek(boolean enforceAdPlaybackOnSeek) {
+    verifyApplicationThread();
+    if (this.enforceAdPlaybackOnSeek == enforceAdPlaybackOnSeek) {
+      return;
+    }
+    this.enforceAdPlaybackOnSeek = enforceAdPlaybackOnSeek;
+    internalPlayer.setEnforceAdPlaybackOnSeek(enforceAdPlaybackOnSeek);
   }
 
   @Override
