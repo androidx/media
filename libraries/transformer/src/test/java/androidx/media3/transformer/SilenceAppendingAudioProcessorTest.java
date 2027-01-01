@@ -143,6 +143,20 @@ public class SilenceAppendingAudioProcessorTest {
   }
 
   @Test
+  public void updateExpectedDurationUs_changesPaddingWithoutFlush() throws Exception {
+    SilenceAppendingAudioProcessor generator = new SilenceAppendingAudioProcessor();
+    generator.setExpectedDurationUs(/* expectedDurationUs= */ 3_000_000);
+    AudioFormat unused = generator.configure(INPUT_AUDIO_FORMAT);
+    generator.flush(StreamMetadata.DEFAULT);
+    generator.updateExpectedDurationUs(/* expectedDurationUs= */ 1_000_000);
+    generator.queueEndOfStream();
+
+    ImmutableList<Byte> outputBytes = drainProcessor(generator);
+    assertThat(outputBytes).hasSize(44100 * INPUT_AUDIO_FORMAT.bytesPerFrame);
+    assertThat(ImmutableSet.copyOf(outputBytes)).containsExactly((byte) 0);
+  }
+
+  @Test
   public void setExpectedDurationUs_modifiesPreexistingDurationAfterFlush() throws Exception {
     SilenceAppendingAudioProcessor generator = new SilenceAppendingAudioProcessor();
     generator.setExpectedDurationUs(/* expectedDurationUs= */ 3_000_000);
