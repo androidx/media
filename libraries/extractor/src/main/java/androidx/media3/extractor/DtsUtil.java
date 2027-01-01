@@ -408,8 +408,14 @@ public final class DtsUtil {
         fsize = (((data[5] & 0x03) << 12) | ((data[6] & 0xFF) << 4) | ((data[7] & 0xF0) >> 4)) + 1;
     }
 
-    // If the frame is stored in 14-bit mode, adjust the frame size to reflect the actual byte size.
-    return uses14BitPerWord ? fsize * 16 / 14 : fsize;
+    if (!uses14BitPerWord) {
+      return fsize;
+    }
+    // Each 14-bit word is stored in a 16-bit (2-byte) container, so physical frame sizes are
+    // always even. Truncate to whole 14-bit words before multiplying by 2 (rather than rounding up
+    // or computing fsize * 16 / 14) to handle DTS-CD streams that set FSIZE = 3584 (fsize = 3585)
+    // for 2048-word (4096-byte) frames without overshooting into the next sync word.
+    return (fsize * C.BITS_PER_BYTE / 14) * 2;
   }
 
   /**
