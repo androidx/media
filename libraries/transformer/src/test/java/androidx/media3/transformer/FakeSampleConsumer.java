@@ -15,21 +15,32 @@
  */
 package androidx.media3.transformer;
 
+import static com.google.common.base.Preconditions.checkNotNull;
+
 import android.graphics.Bitmap;
+import android.view.Surface;
 import androidx.media3.common.OnInputFrameProcessedListener;
 import androidx.media3.common.util.TimestampIterator;
 import androidx.media3.decoder.DecoderInputBuffer;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import org.jspecify.annotations.Nullable;
 
 /** Fake {@link SampleConsumer} implementation for tests. */
 /* package */ final class FakeSampleConsumer implements SampleConsumer {
 
   /* package */ final List<Long> queuedTimestamps;
   /* package */ volatile boolean isEnded;
+  /* package */ int registeredVideoFrameCount;
   private final DecoderInputBuffer inputBuffer;
+  private final @Nullable Surface inputSurface;
 
   /* package */ FakeSampleConsumer() {
+    this(/* inputSurface= */ null);
+  }
+
+  /* package */ FakeSampleConsumer(@Nullable Surface inputSurface) {
+    this.inputSurface = inputSurface;
     queuedTimestamps = new CopyOnWriteArrayList<>();
     inputBuffer = new DecoderInputBuffer(DecoderInputBuffer.BUFFER_REPLACEMENT_MODE_NORMAL);
     inputBuffer.ensureSpaceForWrite(0);
@@ -72,7 +83,18 @@ import java.util.concurrent.CopyOnWriteArrayList;
   public void setOnInputFrameProcessedListener(OnInputFrameProcessedListener listener) {}
 
   @Override
+  public Surface getInputSurface() {
+    return checkNotNull(inputSurface);
+  }
+
+  @Override
+  public int getPendingVideoFrameCount() {
+    return 0;
+  }
+
+  @Override
   public boolean registerVideoFrame(long presentationTimeUs) {
+    registeredVideoFrameCount++;
     queuedTimestamps.add(presentationTimeUs);
     return true;
   }

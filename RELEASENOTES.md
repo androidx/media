@@ -162,6 +162,9 @@
         limiting the output video frame rate after a slower segment in a
         variable-speed `SpeedProvider`
         ([#3539](https://github.com/androidx/media/issues/3539)).
+    *   Fix a flash of unwanted frames at the end of a trimmed MP4 when frames
+        are decoded in a different order from their presentation order
+        ([#3647](https://github.com/androidx/media/issues/3647)).
 *   Track Selection:
     *   Fix an issue in `AdaptiveTrackSelection` where zero-duration chunks
         (such as LL-HLS preload hints) caused bandwidth allocation to select the

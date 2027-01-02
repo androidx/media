@@ -34,6 +34,7 @@ import android.media.metrics.LogSessionId;
 import android.os.Handler;
 import android.os.Looper;
 import androidx.media3.common.C;
+import androidx.media3.common.MediaItem;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
 import androidx.media3.common.Timeline;
@@ -57,6 +58,7 @@ import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
 import androidx.media3.exoplayer.trackselection.TrackSelector;
 import androidx.media3.exoplayer.video.VideoRendererEventListener;
 import androidx.media3.extractor.DefaultExtractorsFactory;
+import androidx.media3.extractor.ExtractorsFactory;
 import androidx.media3.extractor.amr.AmrExtractor;
 import androidx.media3.extractor.mp4.Mp4Extractor;
 import androidx.media3.extractor.ts.AdtsExtractor;
@@ -216,12 +218,27 @@ public final class ExoPlayerAssetLoader implements AssetLoader {
         CompositionSettings compositionSettings) {
       // TODO: b/512407542 - Avoid creating a new factory for each EditedMediaItem and assert that
       // SEF is not used more than once within a Composition.
+      MediaSource.@Nullable Factory sourceFactory = mediaSourceFactory;
+      if (sourceFactory == null) {
+        ExtractorsFactory extractorsFactory =
+            createExtractorsFactory(editedMediaItem.flattenForSlowMotion);
+        MediaItem.ClippingConfiguration clip = editedMediaItem.mediaItem.clippingConfiguration;
+        if (compositionSettings.ensureExactVideoEnd
+            && !editedMediaItem.removeVideo
+            && clip.endPositionUs != C.TIME_END_OF_SOURCE) {
+          ClippingAssetLoaderListener clippingListener =
+              new ClippingAssetLoaderListener(listener, clip);
+          extractorsFactory = clippingListener.wrapExtractorsFactory(extractorsFactory);
+          listener = clippingListener;
+        }
+        sourceFactory =
+            new DefaultMediaSourceFactory(context, extractorsFactory)
+                .setEnableClippingInMediaPeriod(true);
+      }
       return new ExoPlayerAssetLoader(
           context,
           editedMediaItem,
-          mediaSourceFactory != null
-              ? mediaSourceFactory
-              : createMediaSourceFactory(context, editedMediaItem.flattenForSlowMotion),
+          sourceFactory,
           decoderFactory,
           compositionSettings,
           looper,
@@ -232,8 +249,7 @@ public final class ExoPlayerAssetLoader implements AssetLoader {
           loadControlSupplier.get());
     }
 
-    private static MediaSource.Factory createMediaSourceFactory(
-        Context context, boolean shouldEnableSef) {
+    private static ExtractorsFactory createExtractorsFactory(boolean shouldEnableSef) {
       DefaultExtractorsFactory defaultExtractorsFactory =
           new DefaultExtractorsFactory()
               .setAdtsExtractorFlags(AdtsExtractor.FLAG_ENABLE_CONSTANT_BITRATE_SEEKING)
@@ -241,8 +257,7 @@ public final class ExoPlayerAssetLoader implements AssetLoader {
       if (shouldEnableSef) {
         defaultExtractorsFactory.setMp4ExtractorFlags(Mp4Extractor.FLAG_READ_SEF_DATA);
       }
-      return new DefaultMediaSourceFactory(context, defaultExtractorsFactory)
-          .setEnableClippingInMediaPeriod(true);
+      return defaultExtractorsFactory;
     }
   }
 

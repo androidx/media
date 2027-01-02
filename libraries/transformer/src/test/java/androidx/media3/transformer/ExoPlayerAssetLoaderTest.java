@@ -16,6 +16,7 @@
 package androidx.media3.transformer;
 
 import static androidx.media3.test.utils.AssetInfo.IT35_MP4_ASSET;
+import static androidx.media3.test.utils.AssetInfo.MP4_ADVANCED_ASSET;
 import static androidx.media3.test.utils.robolectric.RobolectricUtil.runLooperUntil;
 import static androidx.media3.transformer.TestUtil.getIt35SampleDataByTimeUs;
 import static com.google.common.base.Preconditions.checkNotNull;
@@ -32,6 +33,7 @@ import androidx.media3.exoplayer.trackselection.TrackSelector;
 import androidx.media3.test.utils.TestSpeedProvider;
 import androidx.media3.test.utils.robolectric.ShadowMediaCodecConfig;
 import androidx.media3.transformer.AssetLoader.CompositionSettings;
+import androidx.media3.transformer.TestUtil.FakeImageReaderAdapter;
 import androidx.media3.transformer.TestUtil.MetadataRecordingAssetLoaderListener;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
@@ -83,6 +85,22 @@ public class ExoPlayerAssetLoaderTest {
         });
 
     assertThat(listener.exceptionRef.get()).isNull();
+  }
+
+  @Test
+  public void exoPlayerAssetLoader_clipEndInsideReorderedFrames_keepsOnlyFramesInClip()
+      throws Exception {
+    // In decode order, 834166 and 767433 precede 734066. Both must be decoded, but neither
+    // should be rendered when the exclusive end is 767433.
+    assertClippedVideo(
+        /* endPositionUs= */ 767_433, /* expectedFrameCount= */ 23, /* expectDecoded= */ true);
+  }
+
+  @Test
+  public void exoPlayerAssetLoader_clipEndAfterReorderedFrames_keepsEncodedVideo()
+      throws Exception {
+    assertClippedVideo(
+        /* endPositionUs= */ 850_000, /* expectedFrameCount= */ 26, /* expectDecoded= */ false);
   }
 
   @Test
@@ -287,6 +305,49 @@ public class ExoPlayerAssetLoaderTest {
             1_201_253L,
             1_234_680L)
         .inOrder();
+  }
+
+  private void assertClippedVideo(long endPositionUs, int expectedFrameCount, boolean expectDecoded)
+      throws Exception {
+    shadowMediaCodecConfig.addDecoders(ShadowMediaCodecConfig.CODEC_INFO_AVC);
+    MediaItem mediaItem =
+        new MediaItem.Builder()
+            .setUri(MP4_ADVANCED_ASSET.uri)
+            .setClippingConfiguration(
+                new MediaItem.ClippingConfiguration.Builder()
+                    .setEndPositionUs(endPositionUs)
+                    .build())
+            .build();
+    FakeImageReaderAdapter imageReader = new FakeImageReaderAdapter();
+    FakeSampleConsumer consumer = new FakeSampleConsumer(imageReader.getSurface());
+    FakeAssetLoaderListener listener =
+        new FakeAssetLoaderListener(/* audioSampleConsumer= */ null, consumer);
+    AssetLoader assetLoader =
+        getAssetLoader(
+            listener,
+            Clock.DEFAULT,
+            new EditedMediaItem.Builder(mediaItem).setRemoveAudio(true).build(),
+            /* trackSelectorFactory= */ null);
+
+    try {
+      assetLoader.start();
+      runLooperUntil(
+          Looper.myLooper(),
+          () -> {
+            ShadowSystemClock.advanceBy(Duration.ofMillis(10));
+            return consumer.isEnded || listener.exceptionRef.get() != null;
+          });
+
+      assertThat(listener.exceptionRef.get()).isNull();
+      assertThat(consumer.queuedTimestamps)
+          .containsExactlyElementsIn(
+              checkNotNull(MP4_ADVANCED_ASSET.videoTimestampsUs).subList(0, expectedFrameCount));
+      assertThat(consumer.registeredVideoFrameCount)
+          .isEqualTo(expectDecoded ? expectedFrameCount : 0);
+    } finally {
+      assetLoader.release();
+      imageReader.close();
+    }
   }
 
   private static AssetLoader getAssetLoader(

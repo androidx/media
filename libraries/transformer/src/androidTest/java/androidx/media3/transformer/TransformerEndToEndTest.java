@@ -1582,6 +1582,31 @@ public class TransformerEndToEndTest {
   }
 
   @Test
+  public void clippedMedia_endInsideReorderedFrames_transcodesOnlyVideo() throws Exception {
+    assumeFormatsSupported(
+        context,
+        testId,
+        /* inputFormat= */ MP4_ADVANCED_ASSET.videoFormat,
+        /* outputFormat= */ MP4_ADVANCED_ASSET.videoFormat);
+    Transformer transformer = new Transformer.Builder(context).build();
+    MediaItem mediaItem =
+        new MediaItem.Builder()
+            .setUri(MP4_ADVANCED_ASSET.uri)
+            .setClippingConfiguration(
+                new MediaItem.ClippingConfiguration.Builder().setEndPositionUs(767_433).build())
+            .build();
+
+    ExportTestResult result =
+        new TransformerAndroidTestRunner.Builder(context, transformer)
+            .build()
+            .run(testId, mediaItem);
+
+    assertThat(result.exportResult.videoFrameCount).isEqualTo(23);
+    assertThat(result.exportResult.videoConversionProcess).isEqualTo(CONVERSION_PROCESS_TRANSCODED);
+    assertThat(result.exportResult.audioConversionProcess).isEqualTo(CONVERSION_PROCESS_TRANSMUXED);
+  }
+
+  @Test
   public void clippedMedia_outOfOrderFrames_processesCorrectFrames() throws Exception {
     assumeFormatsSupported(
         context,
