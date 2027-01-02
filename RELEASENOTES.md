@@ -239,6 +239,10 @@
     *   Matroska: Add support for WebVTT subtitle and caption tracks
         (`D_WEBVTT/SUBTITLES` and `D_WEBVTT/CAPTIONS`) in WebM files
         ([#3594](https://github.com/androidx/media/pull/3594)).
+    *   Matroska: Fix `MatroskaExtractor` requesting the same seek forever, or
+        failing to prepare, when the `Cues` position named by a `SeekHead`
+        holds another element or lies at or beyond the known end of the input.
+        Such files now play, and are reported as unseekable.
     *   MPEG-TS: Read the DVB supplementary audio descriptor, so audio
         description and clean audio tracks get the right role flags and language
         ([#3574](https://github.com/androidx/media/issues/3574)).
