@@ -242,6 +242,11 @@
     *   MPEG-TS: Read the DVB supplementary audio descriptor, so audio
         description and clean audio tracks get the right role flags and language
         ([#3574](https://github.com/androidx/media/issues/3574)).
+    *   MPEG-TS: Keep searching for the first PCR value in further windows when
+        none is found in the first `timestampSearchBytes` of the stream, so that
+        streams whose PCR PID starts late (for example when audio starts well
+        before video) report a duration and are seekable
+        ([#3573](https://github.com/androidx/media/issues/3573)).
 *   Inspector:
     *   Fix `MediaExtractorCompat.setDataSource()` to throw `IOException`
         instead of `IllegalStateException` when a data source has already been

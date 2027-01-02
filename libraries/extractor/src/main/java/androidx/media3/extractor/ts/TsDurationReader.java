@@ -40,6 +40,16 @@ import java.io.IOException;
 
   private static final String TAG = "TsDurationReader";
 
+  /**
+   * The maximum number of {@code timestampSearchBytes}-sized windows searched from the start of the
+   * stream for the first PCR value.
+   *
+   * <p>The first PCR may not be in the first window, for example if the PCR PID only starts after
+   * other streams (like audio) have already been sending data for a while. The number of windows is
+   * bounded so that streams without any usable PCR don't cause the whole stream to be read.
+   */
+  private static final int MAX_FIRST_PCR_SEARCH_WINDOWS = 8;
+
   private final int timestampSearchBytes;
   private final TimestampAdjuster pcrTimestampAdjuster;
   private final ParsableByteArray packetBuffer;
@@ -48,6 +58,7 @@ import java.io.IOException;
   private boolean isFirstPcrValueRead;
   private boolean isLastPcrValueRead;
 
+  private long firstPcrSearchPosition;
   private long firstPcrValue;
   private long lastPcrValue;
   private long durationUs;
@@ -128,10 +139,10 @@ import java.io.IOException;
 
   private int readFirstPcrValue(ExtractorInput input, PositionHolder seekPositionHolder, int pcrPid)
       throws IOException {
-    int bytesToSearch = (int) min(timestampSearchBytes, input.getLength());
-    int searchStartPosition = 0;
-    if (input.getPosition() != searchStartPosition) {
-      seekPositionHolder.position = searchStartPosition;
+    long inputLength = input.getLength();
+    int bytesToSearch = (int) min(timestampSearchBytes, inputLength - firstPcrSearchPosition);
+    if (input.getPosition() != firstPcrSearchPosition) {
+      seekPositionHolder.position = firstPcrSearchPosition;
       return Extractor.RESULT_SEEK;
     }
 
@@ -140,6 +151,18 @@ import java.io.IOException;
     input.peekFully(packetBuffer.getData(), /* offset= */ 0, bytesToSearch);
 
     firstPcrValue = readFirstPcrValueFromBuffer(packetBuffer, pcrPid);
+    // Continue with the next window if no PCR was found and there is more data left to search.
+    // Consecutive windows overlap by one TS packet, so a PCR packet that straddles the end of this
+    // window is fully contained in the next one.
+    long maxFirstPcrSearchEndPosition =
+        min(inputLength, (long) MAX_FIRST_PCR_SEARCH_WINDOWS * timestampSearchBytes);
+    long nextSearchPosition = firstPcrSearchPosition + bytesToSearch - TsExtractor.TS_PACKET_SIZE;
+    if (firstPcrValue == C.TIME_UNSET
+        && nextSearchPosition > firstPcrSearchPosition
+        && firstPcrSearchPosition + bytesToSearch < maxFirstPcrSearchEndPosition) {
+      firstPcrSearchPosition = nextSearchPosition;
+      return Extractor.RESULT_CONTINUE;
+    }
     isFirstPcrValueRead = true;
     return Extractor.RESULT_CONTINUE;
   }
