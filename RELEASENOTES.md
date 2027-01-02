@@ -492,6 +492,13 @@
     *   Fix overlapping text cues with unset or line-number positioning in the
         subtitles of the `Player` composable in `media3-ui-compose-material3`
         ([#2237](https://github.com/androidx/media/issues/2237)).
+    *   Stack simultaneous auto-positioned text cues in document order (first
+        cue on top) in `SubtitleView`, the `Player` composable in
+        `media3-ui-compose-material3` and the WebVTT parser, instead of in
+        reverse order
+        ([#3618](https://github.com/androidx/media/issues/3618)). This is
+        guarded by `Flags.FLAG_AVOID_OVERLAPPING_SUBTITLE_CUES`, which is
+        enabled in canary mode.
     *   Update the subtitles of the `Player` composable in
         `media3-ui-compose-material3` when the user changes the system caption
         style or font scale, using the new `CaptioningState` and
