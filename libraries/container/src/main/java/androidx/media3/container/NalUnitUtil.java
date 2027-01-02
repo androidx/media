@@ -141,6 +141,11 @@ public final class NalUnitUtil {
   /** VVC prefixed supplemental enhancement information (PREFIX_SEI_NUT). */
   public static final int VVC_NAL_UNIT_TYPE_PREFIX_SEI = 23;
 
+  // Plausible range for a frame rate signalled in H.264 VUI timing information. Values outside it
+  // are treated as unsignalled.
+  private static final float MIN_SIGNALLED_FRAME_RATE = 1;
+  private static final float MAX_SIGNALLED_FRAME_RATE = 480;
+
   /** Holds data parsed from a H.264 sequence parameter set NAL unit. */
   public static final class SpsData {
 
@@ -165,6 +170,18 @@ public final class NalUnitUtil {
     public final @C.ColorTransfer int colorTransfer;
     public final int maxNumReorderFrames;
 
+    /**
+     * The frame rate derived from the VUI timing information (time_scale / (2 *
+     * num_units_in_tick)), or {@link Format#NO_VALUE} if the SPS doesn't contain plausible timing
+     * information.
+     */
+    public final float frameRate;
+
+    /**
+     * @deprecated Use {@link #SpsData(int, int, int, int, int, int, int, float, int, int, boolean,
+     *     boolean, int, int, int, boolean, int, int, int, int, float)} instead.
+     */
+    @Deprecated
     public SpsData(
         int profileIdc,
         int constraintsFlagsAndReservedZero2Bits,
@@ -186,6 +203,52 @@ public final class NalUnitUtil {
         @C.ColorRange int colorRange,
         @C.ColorTransfer int colorTransfer,
         int maxNumReorderFrames) {
+      this(
+          profileIdc,
+          constraintsFlagsAndReservedZero2Bits,
+          levelIdc,
+          seqParameterSetId,
+          maxNumRefFrames,
+          width,
+          height,
+          pixelWidthHeightRatio,
+          bitDepthLumaMinus8,
+          bitDepthChromaMinus8,
+          separateColorPlaneFlag,
+          frameMbsOnlyFlag,
+          frameNumLength,
+          picOrderCountType,
+          picOrderCntLsbLength,
+          deltaPicOrderAlwaysZeroFlag,
+          colorSpace,
+          colorRange,
+          colorTransfer,
+          maxNumReorderFrames,
+          /* frameRate= */ Format.NO_VALUE);
+    }
+
+    public SpsData(
+        int profileIdc,
+        int constraintsFlagsAndReservedZero2Bits,
+        int levelIdc,
+        int seqParameterSetId,
+        int maxNumRefFrames,
+        int width,
+        int height,
+        float pixelWidthHeightRatio,
+        int bitDepthLumaMinus8,
+        int bitDepthChromaMinus8,
+        boolean separateColorPlaneFlag,
+        boolean frameMbsOnlyFlag,
+        int frameNumLength,
+        int picOrderCountType,
+        int picOrderCntLsbLength,
+        boolean deltaPicOrderAlwaysZeroFlag,
+        @C.ColorSpace int colorSpace,
+        @C.ColorRange int colorRange,
+        @C.ColorTransfer int colorTransfer,
+        int maxNumReorderFrames,
+        float frameRate) {
       this.profileIdc = profileIdc;
       this.constraintsFlagsAndReservedZero2Bits = constraintsFlagsAndReservedZero2Bits;
       this.levelIdc = levelIdc;
@@ -206,6 +269,7 @@ public final class NalUnitUtil {
       this.colorRange = colorRange;
       this.colorTransfer = colorTransfer;
       this.maxNumReorderFrames = maxNumReorderFrames;
+      this.frameRate = frameRate;
     }
   }
 
@@ -898,6 +962,7 @@ public final class NalUnitUtil {
     @C.ColorRange int colorRange = Format.NO_VALUE;
     @C.ColorTransfer int colorTransfer = Format.NO_VALUE;
     float pixelWidthHeightRatio = 1;
+    float frameRate = Format.NO_VALUE;
     // Initialize to the default value defined in section E.2.1 of the H.264 spec. Precisely
     // calculating MaxDpbFrames is complicated, so we short-circuit to the max value of 16 here
     // instead.
@@ -950,7 +1015,19 @@ public final class NalUnitUtil {
         data.readUnsignedExpGolombCodedInt(); // chroma_sample_loc_type_bottom_field
       }
       if (data.readBit()) { // timing_info_present_flag
-        data.skipBits(65); // num_units_in_tick (32), time_scale (32), fixed_frame_rate_flag (1)
+        long numUnitsInTick = readUnsignedInt32(data); // num_units_in_tick
+        long timeScale = readUnsignedInt32(data); // time_scale
+        data.skipBit(); // fixed_frame_rate_flag
+        // Section E.2.1: a frame lasts two clock ticks (one tick per field). Encoders commonly
+        // leave fixed_frame_rate_flag unset for constant frame rate content, so the flag is not
+        // required. Implausible values (e.g. a 90 kHz tick for variable frame rate) are ignored.
+        if (numUnitsInTick > 0 && timeScale > 0) {
+          float signalledFrameRate = (float) (timeScale / (2.0 * numUnitsInTick));
+          if (signalledFrameRate >= MIN_SIGNALLED_FRAME_RATE
+              && signalledFrameRate <= MAX_SIGNALLED_FRAME_RATE) {
+            frameRate = signalledFrameRate;
+          }
+        }
       }
       boolean nalHrdParametersPresent = data.readBit(); // nal_hrd_parameters_present_flag
       if (nalHrdParametersPresent) {
@@ -995,7 +1072,8 @@ public final class NalUnitUtil {
         colorSpace,
         colorRange,
         colorTransfer,
-        maxNumReorderFrames);
+        maxNumReorderFrames,
+        frameRate);
   }
 
   /**
@@ -2492,6 +2570,11 @@ public final class NalUnitUtil {
   }
 
   /** Skip HRD parameters in {@code data}, as defined in E.1.2 of the H.264 spec. */
+  /** Reads a 32-bit unsigned value without overflowing the {@code int} returned by readBits. */
+  private static long readUnsignedInt32(ParsableNalUnitBitArray data) {
+    return ((long) data.readBits(16) << 16) | data.readBits(16);
+  }
+
   private static void skipHrdParameters(ParsableNalUnitBitArray data) {
     int codedPictureBufferCount = data.readUnsignedExpGolombCodedInt() + 1; // cpb_cnt_minus1
     data.skipBits(8); // bit_rate_scale (4), cpb_size_scale (4)

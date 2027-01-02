@@ -14,6 +14,7 @@ track 256:
     maxNumReorderSamples = 2
     width = 640
     height = 426
+    frameRate = 29.97
     colorInfo:
       lumaBitdepth = 8
       chromaBitdepth = 8
