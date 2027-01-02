@@ -43,6 +43,7 @@ import com.google.common.base.Ascii;
 import com.google.common.primitives.Bytes;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.Arrays;
 import org.jspecify.annotations.Nullable;
 import org.junit.Rule;
@@ -308,6 +309,98 @@ public final class Mp3ExtractorTest {
         "media/mp3/bear-vbr-no-seek-table.mp3",
         /* peekLimit= */ 1500,
         simulationConfig);
+  }
+
+  @Test
+  public void read_infoWithoutFrameCount_usesFirstAudioFrameForCbrEstimate(
+      @TestParameter boolean withId3v1) throws Exception {
+    byte[] info = buildMpeg1Layer3Frames(/* frameCount= */ 1, /* bitrateKbps= */ 128);
+    ByteBuffer.wrap(info, 36, 4).put("Info".getBytes(ISO_8859_1));
+    byte[] audio = buildMpeg1Layer3Frames(/* frameCount= */ 20, /* bitrateKbps= */ 32);
+    byte[] tag = withId3v1 ? Arrays.copyOf("TAG".getBytes(ISO_8859_1), 128) : new byte[0];
+
+    FakeExtractorOutput output =
+        extractUntilSeekMap(
+            new Mp3Extractor(Mp3Extractor.FLAG_READ_TRAILING_METADATA),
+            Bytes.concat(info, audio, tag),
+            /* simulateUnknownLength= */ false);
+
+    assertThat(((Seeker) output.seekMap).getAverageBitrate()).isEqualTo(32_000);
+    assertThat(output.seekMap.getDurationUs()).isEqualTo(480_000);
+    assertThat(((Seeker) output.seekMap).getDataEndPosition())
+        .isEqualTo(info.length + audio.length);
+  }
+
+  @Test
+  public void read_cbrWithTrailingApeTag_excludesTagFromFirstSeekMap(
+      @TestParameter boolean withHeader, @TestParameter boolean withId3v1) throws Exception {
+    // This file has a leading ID3v2 tag, an unpadded first frame and a padded last frame.
+    byte[] mp3 =
+        TestUtil.getByteArray(
+            ApplicationProvider.getApplicationContext(),
+            "media/mp3/sine-wave-cbr-trailing-id3v1.mp3");
+    byte[] withoutTrailer = Arrays.copyOf(mp3, mp3.length - 128);
+    byte[] comment = new byte[753];
+    Arrays.fill(comment, (byte) 'x');
+    // Without a following ID3v1 tag this places "TAG" exactly 128 bytes from EOF.
+    ByteBuffer.wrap(comment, comment.length - 96, 3).put("TAG".getBytes(ISO_8859_1));
+    // The APEv2 size covers the Comment item and footer, but not the optional header.
+    int tagSize = 8 + 8 + comment.length + 32;
+    ByteBuffer tag =
+        ByteBuffer.allocate(tagSize + (withHeader ? 32 : 0)).order(ByteOrder.LITTLE_ENDIAN);
+    byte[] signature = "APETAGEX".getBytes(ISO_8859_1);
+    if (withHeader) {
+      tag.put(signature).putInt(2000).putInt(tagSize).putInt(1).putInt(0xA0000000).putLong(0);
+    }
+    tag.putInt(comment.length).putInt(0).put("Comment\0".getBytes(ISO_8859_1)).put(comment);
+    tag.put(signature).putInt(2000).putInt(tagSize).putInt(1).putInt(withHeader ? 0x80000000 : 0);
+    byte[] id3v1 =
+        withId3v1 ? Arrays.copyOfRange(mp3, withoutTrailer.length, mp3.length) : new byte[0];
+
+    FakeExtractorOutput output =
+        extractUntilSeekMap(
+            new Mp3Extractor(Mp3Extractor.FLAG_READ_TRAILING_METADATA),
+            Bytes.concat(withoutTrailer, tag.array(), id3v1),
+            /* simulateUnknownLength= */ false);
+
+    assertThat(output.seekMap.isSeekable()).isTrue();
+    assertThat(output.seekMap.getDurationUs()).isEqualTo(1_044_875); // 8359 bytes at 64 kb/s.
+    assertThat(((Seeker) output.seekMap).getDataEndPosition()).isEqualTo(withoutTrailer.length);
+  }
+
+  @Test
+  public void read_cbrWithId3v1SignatureInsideAudio_keepsFullDuration() throws Exception {
+    byte[] audio = buildMpeg1Layer3Frames(/* frameCount= */ 20, /* bitrateKbps= */ 32);
+    ByteBuffer.wrap(audio, audio.length - 128, 3).put("TAG".getBytes(ISO_8859_1));
+
+    FakeExtractorOutput output =
+        extractUntilSeekMap(
+            new Mp3Extractor(Mp3Extractor.FLAG_READ_TRAILING_METADATA),
+            audio,
+            /* simulateUnknownLength= */ false);
+
+    assertThat(output.seekMap.getDurationUs()).isEqualTo(480_000);
+  }
+
+  @Test
+  public void read_cbrWithDefaultFlagsOrUnknownLength_doesNotSeekForTrailingTags(
+      @TestParameter boolean unknownLength) throws Exception {
+    byte[] audio = buildMpeg1Layer3Frames(/* frameCount= */ 20, /* bitrateKbps= */ 32);
+    byte[] id3v1 = Arrays.copyOf("TAG".getBytes(ISO_8859_1), 128);
+    Mp3Extractor extractor =
+        new Mp3Extractor(unknownLength ? Mp3Extractor.FLAG_READ_TRAILING_METADATA : 0);
+    FakeExtractorOutput output = new FakeExtractorOutput();
+    extractor.init(output);
+    FakeExtractorInput input =
+        new FakeExtractorInput.Builder()
+            .setData(Bytes.concat(audio, id3v1))
+            .setSimulateUnknownLength(unknownLength)
+            .build();
+
+    int result = extractor.read(input, new PositionHolder());
+
+    assertThat(result).isEqualTo(Extractor.RESULT_CONTINUE);
+    assertThat(output.seekMap.getDurationUs()).isEqualTo(unknownLength ? C.TIME_UNSET : 512_000);
   }
 
   @Test
@@ -1304,7 +1397,11 @@ public final class Mp3ExtractorTest {
     PositionHolder positionHolder = new PositionHolder();
 
     while (output.seekMap == null) {
-      assertThat(extractor.read(input, positionHolder)).isNotEqualTo(Extractor.RESULT_END_OF_INPUT);
+      int result = extractor.read(input, positionHolder);
+      assertThat(result).isNotEqualTo(Extractor.RESULT_END_OF_INPUT);
+      if (result == Extractor.RESULT_SEEK) {
+        input.setPosition((int) positionHolder.position);
+      }
     }
     return output;
   }

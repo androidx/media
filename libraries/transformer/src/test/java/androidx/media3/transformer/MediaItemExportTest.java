@@ -24,6 +24,7 @@ import static androidx.media3.test.utils.robolectric.RobolectricUtil.runLooperUn
 import static androidx.media3.test.utils.robolectric.ShadowMediaCodecConfig.CODEC_INFO_AAC;
 import static androidx.media3.test.utils.robolectric.ShadowMediaCodecConfig.CODEC_INFO_AMR_NB;
 import static androidx.media3.test.utils.robolectric.ShadowMediaCodecConfig.CODEC_INFO_AV1;
+import static androidx.media3.test.utils.robolectric.ShadowMediaCodecConfig.CODEC_INFO_MPEG;
 import static androidx.media3.test.utils.robolectric.ShadowMediaCodecConfig.CODEC_INFO_RAW;
 import static androidx.media3.transformer.AssetLoader.SUPPORTED_OUTPUT_TYPE_DECODED;
 import static androidx.media3.transformer.AssetLoader.SUPPORTED_OUTPUT_TYPE_ENCODED;
@@ -129,6 +130,8 @@ import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Iterables;
 import com.google.common.util.concurrent.Uninterruptibles;
 import com.google.testing.junit.testparameterinjector.TestParameter;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.time.Duration;
@@ -189,6 +192,61 @@ public final class MediaItemExportTest {
   @Rule
   public ShadowMediaCodecConfig shadowMediaCodecConfig =
       ShadowMediaCodecConfig.withNoDefaultSupportedCodecs();
+
+  @Test
+  public void start_localMp3WithTrailingId3v1Tag_exportsOnlyAudioSamples() throws Exception {
+    // MPEG-1 Layer III at 32 kb/s and 32 kHz. The ID3v1 tag adds 32 ms to a size-based estimate.
+    int frameCount = 336;
+    int frameSize = 144;
+    byte[] pcmFrame = new byte[1152 * 2]; // Mono PCM16.
+    ByteBuffer mp3 = ByteBuffer.allocate(frameCount * frameSize + 128);
+    for (int i = 0; i < frameCount; i++) {
+      mp3.putInt(i * frameSize, 0xFFFB18C0);
+    }
+    mp3.putInt(frameCount * frameSize, 0x54414700); // "TAG" followed by a zero byte.
+    File input = outputDir.newFile("input.mp3");
+    try (FileOutputStream stream = new FileOutputStream(input)) {
+      stream.write(mp3.array());
+    }
+    shadowMediaCodecConfig.addCodec(
+        CODEC_INFO_MPEG,
+        /* isEncoder= */ false,
+        new ShadowMediaCodec.CodecConfig(
+            /* inputBufferSize= */ 100_000,
+            /* outputBufferSize= */ 100_000,
+            new ShadowMediaCodec.CodecConfig.Codec() {
+              @Override
+              public void onConfigured(
+                  MediaFormat format, Surface surface, MediaCrypto crypto, int flags) {
+                format.setString(MediaFormat.KEY_MIME, MimeTypes.AUDIO_RAW);
+              }
+
+              @Override
+              public void process(ByteBuffer in, ByteBuffer out) {
+                if (in.hasRemaining()) {
+                  in.position(in.limit());
+                  out.put(pcmFrame);
+                }
+              }
+            }));
+    shadowMediaCodecConfig.addEncoders(CODEC_INFO_RAW);
+    AtomicInteger outputBytes = new AtomicInteger();
+    Composition composition =
+        new Composition.Builder(
+                EditedMediaItemSequence.withAudioFrom(
+                    ImmutableList.of(
+                        new EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(input)))
+                            .build())))
+            .setEffects(createAudioEffects(createByteCountingAudioProcessor(outputBytes)))
+            .build();
+    Transformer transformer =
+        new TestTransformerBuilder(context).setMuxerFactory(new WavMuxerFactory()).build();
+
+    transformer.start(composition, outputDir.newFile().getPath());
+    TransformerTestRunner.runLooper(transformer);
+
+    assertThat(outputBytes.get()).isEqualTo(frameCount * pcmFrame.length);
+  }
 
   @Test
   public void start_gapOnlyExport_outputsSilence() throws Exception {
