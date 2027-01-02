@@ -35,6 +35,7 @@ import android.media.AudioTrack;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
 import androidx.media3.common.Flags;
+import androidx.media3.common.util.Util;
 import androidx.media3.exoplayer.audio.AudioOutputProvider.OutputConfig;
 import androidx.media3.test.utils.BindFlag;
 import androidx.media3.test.utils.FakeClock;
@@ -213,6 +214,37 @@ public final class AudioTrackAudioOutputTest {
     clock.advanceTime(TIME_TO_ADVANCE_MS);
 
     assertThat(audioTrackAudioOutput.getPositionUs()).isEqualTo(2_000_000L);
+  }
+
+  @Test
+  public void write_eac3BufferWithSeveralAccessUnits_countsFramesOfEachAccessUnitOnce()
+      throws Exception {
+    ShadowAudioTrack.addAllowedNonPcmEncoding(AudioFormat.ENCODING_E_AC3);
+    initializeAudioTrackAudioOutput(
+        /* listener= */ null,
+        /* audioFormatEncoding= */ AudioFormat.ENCODING_E_AC3,
+        /* encoding= */ C.ENCODING_E_AC3,
+        /* channelMask= */ AudioFormat.CHANNEL_OUT_STEREO,
+        /* sampleRate= */ 48_000);
+    audioTrackAudioOutput.play();
+    // Two access units, each made of two 3-block syncframes of 16 bytes: 3072 frames (64 ms).
+    byte[] syncframe = Arrays.copyOf(Util.getBytesFromHexString("0B7700072F80"), 16);
+    ByteBuffer buffer = createByteBuffer(64);
+    for (int i = 0; i < 4; i++) {
+      buffer.put(syncframe);
+    }
+    buffer.flip();
+
+    boolean fullyWritten =
+        audioTrackAudioOutput.write(
+            buffer, /* encodedAccessUnitCount= */ 2, /* presentationTimeUs= */ 0);
+    // After the stop, the position advances with the clock up to the duration of the written
+    // frames.
+    audioTrackAudioOutput.stop();
+    clock.advanceTime(TIME_TO_ADVANCE_MS);
+
+    assertThat(fullyWritten).isTrue();
+    assertThat(audioTrackAudioOutput.getPositionUs()).isEqualTo(64_000L);
   }
 
   @Test

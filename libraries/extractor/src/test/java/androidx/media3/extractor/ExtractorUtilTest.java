@@ -24,6 +24,7 @@ import androidx.media3.common.util.Util;
 import androidx.media3.datasource.DataSpec;
 import androidx.media3.test.utils.FakeDataSource;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
+import com.google.common.primitives.Bytes;
 import java.io.EOFException;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
@@ -297,6 +298,30 @@ public class ExtractorUtilTest {
     ByteBuffer buffer = ByteBuffer.wrap(ac3SyncframeHeader);
 
     int sampleCount = ExtractorUtil.getFramesPerEncodedSample(C.ENCODING_AC3, buffer);
+
+    assertThat(sampleCount).isEqualTo(1536);
+  }
+
+  @Test
+  public void getFramesPerEncodedSample_eac3SampleWithSeveralSyncframes_returnsSampleCount() {
+    // Two syncframes of 16 bytes with 3 audio blocks each.
+    byte[] syncframe = Arrays.copyOf(Util.getBytesFromHexString("0B7700072F80"), 16);
+    ByteBuffer buffer = ByteBuffer.wrap(Bytes.concat(syncframe, syncframe));
+
+    int sampleCount = ExtractorUtil.getFramesPerEncodedSample(C.ENCODING_E_AC3, buffer);
+
+    assertThat(sampleCount).isEqualTo(1536);
+  }
+
+  @Test
+  public void getFramesPerEncodedSample_severalEac3Samples_returnsSampleCountOfOne() {
+    // Four syncframes of 16 bytes with 3 audio blocks each, two to a sample.
+    byte[] syncframe = Arrays.copyOf(Util.getBytesFromHexString("0B7700072F80"), 16);
+    ByteBuffer buffer = ByteBuffer.wrap(Bytes.concat(syncframe, syncframe, syncframe, syncframe));
+
+    int sampleCount =
+        ExtractorUtil.getFramesPerEncodedSample(
+            C.ENCODING_E_AC3, buffer, /* encodedSampleCount= */ 2);
 
     assertThat(sampleCount).isEqualTo(1536);
   }
